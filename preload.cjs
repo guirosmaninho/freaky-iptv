@@ -1,5 +1,9 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
+// Keep optional provider metadata within the host's IPC limits. Long artwork URLs
+// cannot be shortened without changing the resource, so let Discord use the app icon.
+const activityText = value => typeof value === 'string' ? value.trim().slice(0, 256) : '';
+
 contextBridge.exposeInMainWorld('electron', {
   platform: process.platform,
   loadSettings: () => ipcRenderer.invoke('load-settings'),
@@ -72,7 +76,8 @@ contextBridge.exposeInMainWorld('electron', {
     ipcRenderer.on('window-fullscreen-changed', listener);
     return () => ipcRenderer.removeListener('window-fullscreen-changed', listener);
   },
-  setDiscordActivity: (channelName, startTimeIso, logoUrl, programTitle) => ipcRenderer.invoke('set-discord-activity', channelName, startTimeIso, logoUrl, programTitle),
+  setDiscordActivity: (channelName, startTimeIso, logoUrl, programTitle) => ipcRenderer.invoke('set-discord-activity',
+    activityText(channelName), startTimeIso, typeof logoUrl === 'string' && logoUrl.length <= 256 ? logoUrl : '', activityText(programTitle)),
   clearDiscordActivity: () => ipcRenderer.invoke('clear-discord-activity'),
   onAppBeforeClose: (callback) => {
     const listener = () => callback();

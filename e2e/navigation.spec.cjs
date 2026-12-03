@@ -241,3 +241,29 @@ test('offers a retry when initial statistics loading fails', async () => {
   await page.getByRole('button', { name: 'Retry', exact: true }).click();
   await expect(page.locator('.stats-page')).toBeVisible();
 });
+
+// Native confirmation sheets belong to the navigation fixture, which is isolated
+// from the player fixture that exercises macOS window transitions.
+test('confirms discarding settings and clearing the cache', async () => {
+  await page.getByRole('button', { name: 'Settings', exact: true }).click();
+  await page.getByRole('button', { name: 'Sources', exact: true }).click();
+  await page.getByLabel('Refresh sources every (hours)').fill('6');
+  page.once('dialog', async dialog => {
+    expect(dialog.message()).toContain('Discard unsaved settings changes');
+    await dialog.dismiss();
+  });
+  await page.getByRole('button', { name: 'Home', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'Settings', level: 2 })).toBeVisible();
+
+  page.once('dialog', dialog => dialog.accept());
+  await page.getByRole('button', { name: 'Home', exact: true }).click();
+  await expect(page.locator('.home-greeting-hero')).toBeVisible();
+
+  await page.getByRole('button', { name: 'Settings' }).click();
+  page.once('dialog', async dialog => {
+    expect(dialog.message()).toContain('cannot be undone');
+    await dialog.dismiss();
+  });
+  await page.getByRole('button', { name: 'Privacy', exact: true }).click();
+  await page.getByRole('button', { name: 'Clear cache' }).click();
+});

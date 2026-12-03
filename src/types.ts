@@ -217,6 +217,8 @@ export interface CacheSnapshot {
   epgUrlHash: string;
   parserVersion: string;
   savedAtUtc: string;
+  /** Older snapshots used the playlist timestamp for both sources. */
+  guideUpdatedAtUtc?: string | null;
   channels: Channel[];
   programs: EPGProgram[];
   epgChannelDisplayNames: Record<string, string>;

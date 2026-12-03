@@ -1,6 +1,9 @@
 import { SaxesParser } from 'saxes';
 import type { EpgGuide, EPGProgram, ParserIssue, Channel } from '../types';
+import { parseXmlTvDate } from './programmeTime';
 import { normalizeKey } from './utils';
+
+export { parseXmlTvDate };
 
 // Only http(s) icon URLs are kept: an untrusted XMLTV document must not be
 // able to smuggle javascript:/data: URLs into the renderer.
@@ -35,6 +38,8 @@ export function parseEPG(xmlText: string): EpgGuide {
   let depth = 0;
   let channelIndex = 0;
   let programmeIndex = 0;
+  const missingStops = new Map<EPGProgram, number>();
+  const channelsWithMissingStops = new Set<string>();
   const textFields = new Set(['display-name', 'title', 'sub-title', 'desc', 'category']);
   const parser = new SaxesParser({ xmlns: false });
 
@@ -60,19 +65,24 @@ export function parseEPG(xmlText: string): EpgGuide {
     const rawStop = attributes.stop?.trim() || '';
     const start = parseXmlTvDate(rawStart);
     const stop = parseXmlTvDate(rawStop);
-    if (!start || !stop || stop <= start) {
+    if (!start || (rawStop && (!stop || stop <= start))) {
       issue(`Programme at index ${index} has invalid start/stop timestamps.`);
       return;
     }
-    (programsByChannel[channelId] ||= []).push({
+    const programme: EPGProgram = {
       channelId,
       title: fields.title?.trim() || 'Untitled programme',
       subTitle: fields['sub-title']?.trim() || '',
       description: fields.desc?.trim() || '',
       category: fields.category?.trim() || '',
       iconUrl: sanitizeIconUrl(fields.icon?.trim() || ''),
-      startUtc: start, stopUtc: stop, rawStart, rawStop
-    });
+      startUtc: start, stopUtc: stop || '', rawStart, rawStop
+    };
+    (programsByChannel[channelId] ||= []).push(programme);
+    if (!stop) {
+      channelsWithMissingStops.add(channelId);
+      missingStops.set(programme, index);
+    }
   };
 
   parser.on('opentag', tag => {
@@ -104,68 +114,23 @@ export function parseEPG(xmlText: string): EpgGuide {
   try { parser.write(xmlText).close(); }
   catch (error) { throw new Error(`XML parsing error: ${error instanceof Error ? error.message : 'invalid XMLTV document'}`, { cause: error }); }
 
-  for (const programs of Object.values(programsByChannel)) {
+  for (const [id, programs] of Object.entries(programsByChannel)) {
     programs.sort((a, b) => a.startUtc < b.startUtc ? -1 : a.startUtc > b.startUtc ? 1 : 0);
+    if (!channelsWithMissingStops.has(id)) continue;
+    // Infer only from a strictly later start on this channel, including unsorted feeds and simultaneous entries.
+    let nextStart = '';
+    for (let i = programs.length - 1; i >= 0; i--) {
+      const current = programs[i];
+      if (i + 1 < programs.length && programs[i + 1].startUtc > current.startUtc) nextStart = programs[i + 1].startUtc;
+      if (current.stopUtc) continue;
+      current.stopUtc = nextStart;
+      if (!nextStart) {
+        issues.push({ sourceType: 'XMLTV', lineNumber: missingStops.get(current)! + 1, message: 'Programme has no stop or later start on this channel.' });
+      }
+    }
+    programsByChannel[id] = programs.filter(programme => programme.stopUtc);
   }
   return { programsByChannel, displayNames, normalizedNames, issues };
-}
-
-export function parseXmlTvDate(value: string): string | null {
-  if (!value) return null;
-  
-  // Format: yyyyMMddHHmmss [+-]HHmm or yyyyMMddHHmmss Z
-  const match = value.trim().match(/^(\d{14})(?:\s*(Z|[+-]\d{2}:?\d{2}))?$/i);
-  if (!match) return null;
-  
-  const dateStr = match[1];
-  const year = parseInt(dateStr.slice(0, 4));
-  const month = parseInt(dateStr.slice(4, 6)) - 1; // 0-based month in JS
-  const day = parseInt(dateStr.slice(6, 8));
-  const hour = parseInt(dateStr.slice(8, 10));
-  const min = parseInt(dateStr.slice(10, 12));
-  const sec = parseInt(dateStr.slice(12, 14));
-  
-  const offsetStr = match[2];
-  
-  if (month < 0 || month > 11 || day < 1 || day > 31 || hour > 23 || min > 59 || sec > 59) {
-    return null;
-  }
-
-  const hasValidCalendarDate = (utcMs: number) => {
-    const date = new Date(utcMs);
-    return date.getUTCFullYear() === year && date.getUTCMonth() === month && date.getUTCDate() === day &&
-      date.getUTCHours() === hour && date.getUTCMinutes() === min && date.getUTCSeconds() === sec;
-  };
-
-  if (!offsetStr || offsetStr.toUpperCase() === 'Z') {
-    if (!offsetStr) {
-      // No offset, treat as local time
-      const date = new Date(year, month, day, hour, min, sec);
-      if (date.getFullYear() !== year || date.getMonth() !== month || date.getDate() !== day ||
-        date.getHours() !== hour || date.getMinutes() !== min || date.getSeconds() !== sec) return null;
-      return date.toISOString();
-    } else {
-      // Z means UTC
-      const utcMs = Date.UTC(year, month, day, hour, min, sec);
-      if (!hasValidCalendarDate(utcMs)) return null;
-      const date = new Date(utcMs);
-      return date.toISOString();
-    }
-  }
-  
-  // Parse offset: +0100, -0500, +01:00
-  const cleanOffset = offsetStr.replace(':', '');
-  const sign = cleanOffset[0] === '-' ? -1 : 1;
-  const offsetHours = parseInt(cleanOffset.slice(1, 3));
-  const offsetMins = parseInt(cleanOffset.slice(3, 5)) || 0;
-  if (offsetHours > 14 || offsetMins > 59 || (offsetHours === 14 && offsetMins !== 0)) return null;
-  
-  const utcTime = Date.UTC(year, month, day, hour, min, sec);
-  if (!hasValidCalendarDate(utcTime)) return null;
-  const offsetMs = sign * (offsetHours * 60 + offsetMins) * 60 * 1000;
-  const adjustedTime = utcTime - offsetMs;
-  
-  return new Date(adjustedTime).toISOString();
 }
 
 export function findProgramsForChannel(channel: Channel, guide: EpgGuide): EPGProgram[] {

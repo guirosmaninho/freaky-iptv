@@ -206,26 +206,6 @@ test('renders the main screens at supported window sizes', async () => {
   await playlistField.blur();
   await expect(playlistField).toHaveAttribute('type', 'password');
   await page.screenshot({ animations: 'disabled', path: 'output/playwright/settings-desktop.png' });
-
-  await page.getByLabel('Refresh sources every (hours)').fill('6');
-  page.once('dialog', async dialog => {
-    expect(dialog.message()).toContain('Discard unsaved settings changes');
-    await dialog.dismiss();
-  });
-  await page.getByRole('button', { name: 'Home', exact: true }).click();
-  await expect(page.getByRole('heading', { name: 'Settings', level: 2 })).toBeVisible();
-
-  page.once('dialog', dialog => dialog.accept());
-  await page.getByRole('button', { name: 'Home', exact: true }).click();
-  await expect(page.locator('.home-greeting-hero')).toBeVisible();
-
-  await page.getByRole('button', { name: 'Settings' }).click();
-  page.once('dialog', async dialog => {
-    expect(dialog.message()).toContain('cannot be undone');
-    await dialog.dismiss();
-  });
-  await page.getByRole('button', { name: 'Privacy', exact: true }).click();
-  await page.getByRole('button', { name: 'Clear cache' }).click();
 });
 
 test('checks for updates only after an explicit About action', async () => {
@@ -478,10 +458,11 @@ test('records and gracefully finalizes a source MKV', async () => {
   await page.getByRole('button', { name: 'Stop recording' }).click();
   await expect(page.getByRole('button', { name: 'Start recording' })).toBeVisible({ timeout: 8000 });
   await expect.poll(() => fs.readdirSync(mediaDirectory).filter((name) => name.endsWith('.mkv')).length).toBe(1);
+  await expect(page.locator('.player-media-notice')).toHaveText('MKV recording saved.');
   const file = fs.readdirSync(mediaDirectory).find((name) => name.endsWith('.mkv'));
   const output = path.join(mediaDirectory, file);
   expect(fs.statSync(output).size).toBeGreaterThan(1024);
-  execFileSync(ffmpegPath, ['-hide_banner', '-loglevel', 'error', '-i', output, '-map', '0:v:0', '-map', '0:a:0', '-f', 'null', '-']);
+  execFileSync(ffmpegPath, ['-hide_banner', '-loglevel', 'error', '-xerror', '-i', output, '-map', '0:v:0', '-map', '0:a:0', '-f', 'null', '-']);
 });
 
 test('creates a fixed-size statistics card and copies it to the clipboard', async () => {

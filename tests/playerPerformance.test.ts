@@ -100,11 +100,10 @@ test('skips the full Live TV filter scan when no category, search, or favourites
 
 test('indexes favorites before rebuilding refreshed playlist rows', () => {
   const appSource = readProjectFile('src/App.tsx');
-  const refreshStart = appSource.indexOf('const refreshSourcesInternal = useCallback');
-  const refreshEnd = appSource.indexOf('\n  useEffect(() => {\n    refreshSourcesInternalRef.current', refreshStart);
+  const refreshStart = appSource.indexOf('const refreshSources = async');
+  const refreshEnd = appSource.indexOf('const checkSourceRefresh', refreshStart);
   const refreshSource = appSource.slice(refreshStart, refreshEnd);
 
-  assert.match(refreshSource, /const favoriteIds = new Set\(favorites\);/);
-  assert.match(refreshSource, /isFavorite: favoriteIds\.has\(ch\.id\)/);
-  assert.doesNotMatch(refreshSource, /isFavorite: favorites\.includes\(ch\.id\)/);
+  assert.match(appSource, /\[favoriteChannelIds, setFavoriteChannelIds\] = useState<Set<string>>/);
+  assert.match(refreshSource, /isFavorite: favoriteChannelIds\.has\(channel\.id\)/);
 });

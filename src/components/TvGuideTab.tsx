@@ -11,6 +11,7 @@ import { getChannelInitials, isUsableChannelLogo } from '../services/channelArtw
 import '../navigation.css';
 
 interface TvGuideTabProps {
+  notice: string;
   channels: Channel[];
   qualityMappings?: Record<string, string>;
   onNavigate: (section: string) => void;
@@ -174,6 +175,7 @@ const TvGuideRow = memo(TvGuideRowComponent, (prevProps, nextProps) => {
 });
 
 const TvGuideTabComponent: React.FC<TvGuideTabProps> = ({
+  notice,
   channels,
   qualityMappings,
   onPlayChannel,
@@ -290,6 +292,7 @@ const TvGuideTabComponent: React.FC<TvGuideTabProps> = ({
         </label>
       </div>
 
+      {notice && <div role="status">{t(notice)}</div>}
       <div className="navigation-guide-filters">
         <label htmlFor="guide-category" className="field-label">{t('Category')}</label>
         <select id="guide-category" className="text-input" value={effectiveSelectedCategory} onChange={(event) => { resetScroll(); updateState({ selectedCategory: event.target.value, scrollTop: 0 }); }}>

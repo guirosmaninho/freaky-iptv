@@ -53,7 +53,7 @@ export function buildChannelProgramLookup(channels: Channel[], guide: EpgGuide, 
     let result: EPGProgram[] | undefined;
     let foundConflict = false;
     for (const variant of variants) {
-      if (variant.tvgId && guide.programsByChannel[variant.tvgId]) {
+      if (variant.tvgId && Object.hasOwn(guide.programsByChannel, variant.tvgId) && guide.programsByChannel[variant.tvgId].length) {
         if (conflictingGuideIds.has(variant.tvgId) && !matchesConflictingGuideId(
           variant.name, variant.tvgId, guide.displayNames[variant.tvgId], qualityMappings
         )) {
@@ -66,8 +66,12 @@ export function buildChannelProgramLookup(channels: Channel[], guide: EpgGuide, 
     }
     if (!result) {
       for (const variant of variants) {
-        const id = guide.normalizedNames[normalizeKey(variant.name)];
-        if (id && guide.programsByChannel[id]) {
+        for (const label of [variant.attributes?.['tvg-name'], variant.name]) {
+          if (!label) continue;
+          const key = normalizeKey(label);
+          if (!Object.hasOwn(guide.normalizedNames, key)) continue;
+          const id = guide.normalizedNames[key];
+          if (!Object.hasOwn(guide.programsByChannel, id) || !guide.programsByChannel[id].length) continue;
           if (conflictingGuideIds.has(id)) {
             foundConflict = true;
             continue;
@@ -75,6 +79,7 @@ export function buildChannelProgramLookup(channels: Channel[], guide: EpgGuide, 
           result = guide.programsByChannel[id];
           break;
         }
+        if (result) break;
       }
     }
     for (const variant of variants) {

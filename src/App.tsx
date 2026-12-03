@@ -1,11 +1,12 @@
 import { useI18n } from './hooks/useI18n';
 import { setAppLanguage } from './services/i18n';
-import React, { lazy, startTransition, Suspense, useCallback, useState, useEffect, useMemo, useRef } from 'react';
+import React, { lazy, startTransition, Suspense, useCallback, useState, useEffect, useEffectEvent, useMemo, useRef } from 'react';
 import { Sidebar } from './components/Sidebar';
 import { HomeTab } from './components/HomeTab';
 import type { SettingsSavePayload } from './components/SettingsTab';
 import type { AvailableReview, Channel, EPGProgram, EpgGuide, AppSettings, WatchSession, CacheSnapshot, StorageInfo, PlaybackSessionEvent, UiTheme, AppLanguage, Reminder } from './types';
 import { downloadAndParseM3U } from './services/m3uParser';
+import { CACHE_PARSER_VERSION, CACHE_SCHEMA_VERSION, emptyGuide, guideEndsAt, restoreSourceCache, retainMissingSchedules, sourceRefreshNeeds, type CachedSources } from './services/sourceCache';
 import { downloadAndParseEPG } from './services/epgDownload';
 import { computeStats } from './services/statsCalculator';
 import type { ComputedStats } from './services/statsCalculator';
@@ -27,15 +28,6 @@ import {
   type HomeGreetingSelection
 } from './services/homeGreeting';
 
-type RefreshSourcesInternal = (
-  targetPlaylistUrl: string,
-  targetEpgUrl: string,
-  favorites: string[],
-  navigateToLive?: boolean,
-  targetQualityMappings?: Record<string, string>,
-  options?: { persistSettings?: boolean }
-) => Promise<void>;
-
 const LiveGrid = lazy(() => import('./components/LiveGrid').then(module => ({ default: module.LiveGrid })));
 const TvGuideTab = lazy(() => import('./components/TvGuideTab').then(module => ({ default: module.TvGuideTab })));
 const AboutTab = lazy(() => import('./components/AboutTab').then(module => ({ default: module.AboutTab })));
@@ -47,8 +39,6 @@ const VideoPlayer = lazy(() => import('./components/VideoPlayer').then(module =>
 const StatsTab = lazy(() => import('./components/StatsTab').then(module => ({ default: module.StatsTab })));
 const AnnualReview = lazy(() => import('./components/AnnualReview').then(module => ({ default: module.AnnualReview })));
 
-const CACHE_SCHEMA_VERSION = 1;
-const CACHE_PARSER_VERSION = 'react-ts-v1';
 const VOLUME_PERSIST_DEBOUNCE_MS = 400;
 
 async function finishActiveRecording() {
@@ -178,20 +168,6 @@ const getErrorMessage = (err: unknown, fallback: string) => {
   return err instanceof Error && err.message ? err.message : fallback;
 };
 
-const isUsableCacheSnapshot = (
-  cache: CacheSnapshot,
-  playlistUrl: string,
-  epgUrl: string
-) => {
-  const playlistHash = sha256Short(playlistUrl.trim());
-  const epgHash = epgUrl ? sha256Short(epgUrl.trim()) : '';
-
-  return cache.schemaVersion === CACHE_SCHEMA_VERSION &&
-    cache.parserVersion === CACHE_PARSER_VERSION &&
-    cache.playlistUrlHash === playlistHash &&
-    (!epgUrl || cache.epgUrlHash === epgHash);
-};
-
 const pruneWatchHistory = (history: WatchSession[], retentionDays: number) => {
   if (retentionDays <= 0) return history;
 
@@ -240,12 +216,8 @@ export const App: React.FC = () => {
   // Channels and EPG guide data
   const [channels, setChannels] = useState<Channel[]>([]);
   const [categories, setCategories] = useState<string[]>(['All channels']);
-  const [epgGuide, setEpgGuide] = useState<EpgGuide>({
-    programsByChannel: {},
-    displayNames: {},
-    normalizedNames: {},
-    issues: []
-  });
+  const [epgGuide, setEpgGuide] = useState<EpgGuide>(emptyGuide);
+  const [sourcesReady, setSourcesReady] = useState(false);
 
   // Active video channel & controls
   const [activeChannel, setActiveChannel] = useState<Channel | null>(null);
@@ -267,7 +239,7 @@ export const App: React.FC = () => {
 
   // Status and logs
   const [cacheStatusText, setCacheStatusText] = useState('No cache loaded');
-  const [guideStatusText, setGuideStatusText] = useState('No guide loaded');
+  const [guideStatus, setGuideStatus] = useState({ text: 'No guide loaded', warning: false });
   const [statusText, setStatusText] = useState(() => {
     const importNotice = sessionStorage.getItem('freaky-import-notice');
     if (importNotice) sessionStorage.removeItem('freaky-import-notice');
@@ -285,10 +257,11 @@ export const App: React.FC = () => {
   const watchHistoryRef = useRef<WatchSession[]>([]);
   const openedReviewIdsRef = useRef<string[]>([]);
   const dismissedReviewIdsRef = useRef<string[]>([]);
-  const refreshSourcesInternalRef = useRef<RefreshSourcesInternal | null>(null);
+  const cachedSourcesRef = useRef<CachedSources | null>(null);
+  const syncInProgressRef = useRef(false);
+  const lastSyncAttemptRef = useRef(0);
   const endCurrentSessionRef = useRef<() => Promise<void>>(async () => {});
   const playChannelRef = useRef<((channel: Channel, saveState?: boolean, preserveExpanded?: boolean) => Promise<void>) | null>(null);
-  const settingsVersionRef = useRef(0);
   const volumeSaveTimerRef = useRef<number | null>(null);
   const pendingVolumeSaveRef = useRef<(() => Promise<void>) | null>(null);
   const activeChannelRef = useRef<Channel | null>(null);
@@ -461,12 +434,7 @@ export const App: React.FC = () => {
       setStatusText('Initializing app...');
       let greetingWasSelected = false;
       let loadedChannels: Channel[] = [];
-      let loadedGuide: EpgGuide = {
-        programsByChannel: {},
-        displayNames: {},
-        normalizedNames: {},
-        issues: []
-      };
+      let loadedGuide = emptyGuide();
       try {
         // A. Load Settings
         const [settings, cache, history, loadedReminders] = await Promise.all([
@@ -506,53 +474,24 @@ export const App: React.FC = () => {
         setDiscordClientId(settings.discordClientId || '1514411481259577364');
 
         // B. Load Cache
-        let cacheValid = false;
-        let shouldRefresh = true;
-        
-        if (cache && settings.playlistUrl && isUsableCacheSnapshot(cache, settings.playlistUrl, settings.epgUrl || '')) {
-            // Rebuild EpgGuide from cache programs list
-            const programsByChannel: Record<string, EPGProgram[]> = {};
-            for (const prog of cache.programs || []) {
-              if (!programsByChannel[prog.channelId]) {
-                programsByChannel[prog.channelId] = [];
-              }
-              programsByChannel[prog.channelId].push(prog);
-            }
-            
-            const guide: EpgGuide = {
-              programsByChannel,
-              displayNames: cache.epgChannelDisplayNames || {},
-              normalizedNames: cache.epgNormalizedNameMap || {},
-              issues: []
-            };
-
-            const cachedRaw = cache.channels || [];
-            setRawChannels(cachedRaw);
-
-            const grouped = groupChannelsByQuality(cachedRaw, mappings);
-            loadedChannels = grouped;
-            loadedGuide = guide;
-            setChannels(grouped);
-            setEpgGuide(guide);
-            setCategories(buildCategoryList(grouped));
-            
-            setCacheStatusText(`Loaded cache from ${new Date(cache.savedAtUtc).toLocaleString()}.`);
-            setGuideStatusText(cache.programs?.length 
-              ? `${cache.programs.length.toLocaleString()} cached programmes.` 
-              : 'No cached guide programmes.'
-            );
-            cacheValid = true;
-            
-            const cacheAgeMs = Date.now() - new Date(cache.savedAtUtc).getTime();
-            const refreshIntervalMs = loadedAutoRefreshHours * 60 * 60 * 1000;
-            if (loadedAutoRefreshHours <= 0 || cacheAgeMs <= refreshIntervalMs) {
-              shouldRefresh = false;
-            }
-        }
-        
-        if (!cacheValid) {
+        const cached = restoreSourceCache(cache, settings.playlistUrl, settings.epgUrl || '');
+        cachedSourcesRef.current = cached;
+        if (cached) {
+          loadedGuide = cached.guide;
+          loadedChannels = groupChannelsByQuality(cached.channels, mappings);
+          setRawChannels(cached.channels);
+          setChannels(loadedChannels);
+          setCategories(buildCategoryList(loadedChannels));
+          setEpgGuide(loadedGuide);
+          setCacheStatusText(`Loaded cache from ${new Date(cached.savedAtUtc).toLocaleString()}.`);
+          const count = countEpgPrograms(loadedGuide.programsByChannel);
+          const expired = count > 0 && cached.guideEndsAtMs <= Date.now();
+          const text = expired ? 'The cached guide has expired.' : count ? `${count.toLocaleString()} cached programmes.` : 'No cached guide programmes.';
+          setGuideStatus({ text, warning: expired });
+        } else {
           setCacheStatusText('No valid cache matching current settings found.');
         }
+        setSourcesReady(true);
 
         // C. Retain history; dashboard statistics are computed when opened.
         setReminders(loadedReminders);
@@ -584,26 +523,12 @@ export const App: React.FC = () => {
         setHomeGreetingSelection(greetingSelection);
         greetingWasSelected = true;
 
-        setStatusText(cacheValid ? 'Ready (Loaded from cache)' : 'Ready');
+        setStatusText(cached ? 'Ready (Loaded from cache)' : 'Ready');
         void refreshStorageInfo();
 
-        // D. Trigger Background Refresh
-        if (settings.playlistUrl && shouldRefresh) {
-          const capturedSettingsVersion = settingsVersionRef.current;
-          // Delay background sync to let the UI boot and render smoothly first
-          const backgroundRefreshTimer = window.setTimeout(() => {
-            const refreshSourcesInternal = refreshSourcesInternalRef.current;
-            if (!refreshSourcesInternal || settingsVersionRef.current !== capturedSettingsVersion) return;
-
-            refreshSourcesInternal(settings.playlistUrl, settings.epgUrl, settings.favoriteChannelIds || [], false, mappings, { persistSettings: false })
-              .catch((e) => console.warn('Background sync failed:', e));
-          }, 4000);
-          startupTimerIdsRef.current.push(backgroundRefreshTimer);
-        }
-
-        // E. AutoPlay last watched channel
-        if (loadedAutoplayLastChannel && settings.lastPlayedChannelId && cacheValid) {
-          const found = (cache?.channels || []).find((c: Channel) => c.id === settings.lastPlayedChannelId);
+        // AutoPlay last watched channel from this playlist.
+        if (loadedAutoplayLastChannel && settings.lastPlayedChannelId && cached) {
+          const found = cached.channels.find(channel => channel.id === settings.lastPlayedChannelId);
           if (found) {
             const autoplayTimer = window.setTimeout(() => {
               void playChannelRef.current?.(found, false);
@@ -706,7 +631,6 @@ export const App: React.FC = () => {
       dismissedReviewIds: dismissedReviewIdsRef.current
     };
     ensureIpcSuccess(await window.electron.saveSettings(settings), 'Failed to save settings.');
-    settingsVersionRef.current += 1;
     await refreshStorageInfo();
   }, [appearance, autoRefreshHours, autoplayLastChannel, historyRetentionDays, discordRpcEnabled, discordShowArtwork, discordShowChannel, discordShowProgram, discordClientId, language, recordingDirectory, refreshStorageInfo]);
 
@@ -764,132 +688,126 @@ export const App: React.FC = () => {
     if (save) await save();
   }, []);
 
-  // Manual refresh logic
-  const handleRefresh = async (payload?: SettingsSavePayload) => {
-    setIsLoading(true);
-    setStatusText('Reloading files...');
+  const refreshSources = async (
+    targetPlaylistUrl: string, targetEpgUrl: string, mappings: Record<string, string>,
+    needs: { playlist: boolean; guide: boolean }
+  ) => {
+    const operationId = ++sourceSyncSequenceRef.current;
+    const isCurrent = () => sourceSyncSequenceRef.current === operationId;
+    const progress = (message: string) => { if (isCurrent()) setStatusText(message); };
+    const previous = cachedSourcesRef.current?.playlistUrl === targetPlaylistUrl ? cachedSourcesRef.current : null;
+    const previousGuide = previous?.epgUrl === targetEpgUrl ? previous : null;
+    let channelList = previous?.channels;
+    let savedAtUtc = previous?.savedAtUtc || '';
+    let guide = previousGuide?.guide || emptyGuide();
+    let guideUpdatedAtUtc = previousGuide?.guideUpdatedAtUtc ?? null;
+    let guideEndsAtMs = previousGuide?.guideEndsAtMs ?? 0;
+    let playlistFailed = false;
+    let guideFailure = '';
+    syncInProgressRef.current = true;
+    lastSyncAttemptRef.current = Date.now();
     try {
-      const targetPlaylistUrl = payload?.playlistUrl ?? playlistUrl;
-      const targetEpgUrl = payload?.epgUrl ?? epgUrl;
-      const targetMappings = payload?.qualityMappings ?? qualityMappings;
-      await refreshSourcesInternal(
-        targetPlaylistUrl,
-        targetEpgUrl,
-        Array.from(favoriteChannelIds),
-        true,
-        targetMappings,
-        { persistSettings: !payload }
-      );
-    } catch (err: unknown) {
-      console.error('Refresh failed:', err);
-      setStatusText(getErrorMessage(err, 'Refresh failed. Check your network connection.'));
-      throw err;
+      if (needs.playlist) {
+        try {
+          const playlist = await downloadAndParseM3U(targetPlaylistUrl, progress);
+          if (!isCurrent()) return;
+          if (!playlist.channels.length) throw new Error('Empty playlist');
+          channelList = playlist.channels.map(channel => ({ ...channel, isFavorite: favoriteChannelIds.has(channel.id) }));
+          savedAtUtc = new Date().toISOString();
+          setCacheStatusText(`Playlist refreshed at ${new Date().toLocaleTimeString()}. ${playlist.issues.length} warnings.`);
+        } catch {
+          if (!isCurrent()) return;
+          playlistFailed = true;
+          setCacheStatusText('Playlist refresh failed.');
+        }
+      }
+      if (!channelList?.length) throw new Error('No channels could be loaded. Check your playlist sources and network connection.');
+
+      if (needs.guide && targetEpgUrl) {
+        try {
+          const downloaded = await downloadAndParseEPG(targetEpgUrl, progress);
+          if (!isCurrent()) return;
+          const now = Date.now();
+          if (guideEndsAt(downloaded) <= now) {
+            guideFailure = 'The guide source has no current or upcoming programmes.';
+          } else {
+            guide = retainMissingSchedules(downloaded, guide, now);
+            guideEndsAtMs = guideEndsAt(guide);
+            guideUpdatedAtUtc = new Date(now).toISOString();
+            setGuideStatus({ text: `${countEpgPrograms(guide.programsByChannel).toLocaleString()} programmes loaded.`, warning: false });
+          }
+        } catch (error) {
+          if (!isCurrent()) return;
+          guideFailure = error instanceof Error && error.message.includes('ECONNRESET')
+            ? 'The guide source closed the connection.' : 'Guide refresh failed.';
+        }
+        if (guideFailure) {
+          guideUpdatedAtUtc = null;
+          setGuideStatus({ text: guideFailure, warning: true });
+        }
+      } else if (!targetEpgUrl) {
+        setGuideStatus({ text: 'No guide URL configured.', warning: false });
+      }
+
+      if (channelList !== previous?.channels) {
+        const grouped = groupChannelsByQuality(channelList, mappings);
+        setRawChannels(channelList);
+        setChannels(grouped);
+        setCategories(buildCategoryList(grouped));
+      }
+      setEpgGuide(guide);
+      setEpgTickMs(Date.now());
+      const updated: CachedSources = {
+        playlistUrl: targetPlaylistUrl, epgUrl: targetEpgUrl, channels: channelList, savedAtUtc,
+        guide, guideUpdatedAtUtc, guideEndsAtMs
+      };
+      if (channelList !== previous?.channels || guide !== previous?.guide || guideUpdatedAtUtc !== previous?.guideUpdatedAtUtc) {
+        const snapshot: CacheSnapshot = {
+          schemaVersion: CACHE_SCHEMA_VERSION, parserVersion: CACHE_PARSER_VERSION,
+          playlistUrlHash: sha256Short(targetPlaylistUrl), epgUrlHash: targetEpgUrl ? sha256Short(targetEpgUrl) : '',
+          savedAtUtc, guideUpdatedAtUtc, channels: channelList, programs: Object.values(guide.programsByChannel).flat(),
+          epgChannelDisplayNames: guide.displayNames, epgNormalizedNameMap: guide.normalizedNames
+        };
+        ensureIpcSuccess(await window.electron.saveCache(snapshot), 'Failed to save cache.');
+        if (!isCurrent()) return;
+        cachedSourcesRef.current = updated;
+        await refreshStorageInfo();
+      }
+      if (playlistFailed || guideFailure) {
+        progress(guideFailure || 'Playlist refresh failed.');
+      } else {
+        progress(`Refresh complete. ${channelList.length.toLocaleString()} channels available.`);
+      }
+    } catch (error) {
+      if (!isCurrent()) return;
+      progress(getErrorMessage(error, 'Refresh failed. Check your network connection.'));
+      throw error;
     } finally {
-      setIsLoading(false);
+      if (isCurrent()) syncInProgressRef.current = false;
     }
   };
 
-  // Core M3U and EPG downloader and parser worker
-  const refreshSourcesInternal = useCallback(async (
-    targetPlaylistUrl: string,
-    targetEpgUrl: string,
-    favorites: string[],
-    navigateToLive = false,
-    targetQualityMappings?: Record<string, string>,
-    options: { persistSettings?: boolean } = {}
-  ) => {
-    const operationId = ++sourceSyncSequenceRef.current;
-    const isCurrentOperation = () => sourceSyncSequenceRef.current === operationId;
-    const reportStatus = (message: string) => {
-      if (isCurrentOperation()) setStatusText(message);
-    };
-    const playlistError = validateSourceUrl(targetPlaylistUrl, true);
-    const epgError = validateSourceUrl(targetEpgUrl, false);
-    if (playlistError || epgError) {
-      reportStatus(playlistError || epgError || 'Invalid source URL.');
-      if (navigateToLive) {
-        startTransition(() => setActiveSection('Settings'));
-      }
-      return;
-    }
-
-    // A. Download and Parse Playlist
-    reportStatus('Refreshing playlist...');
-    const playlist = await downloadAndParseM3U(targetPlaylistUrl, reportStatus);
-    if (!isCurrentOperation()) return;
-    
-    // B. Download and Parse EPG Guide
-    let guide: EpgGuide = { programsByChannel: {}, displayNames: {}, normalizedNames: {}, issues: [] };
-    if (targetEpgUrl.trim()) {
-      try {
-        reportStatus('Refreshing guide...');
-        guide = await downloadAndParseEPG(targetEpgUrl, reportStatus);
-        if (!isCurrentOperation()) return;
-        if (countEpgPrograms(guide.programsByChannel) === 0) {
-          throw new Error('The TV guide contains no valid programmes.');
-        }
-        setGuideStatusText(`Guide refreshed at ${new Date().toLocaleTimeString()}. ${countEpgPrograms(guide.programsByChannel).toLocaleString()} programmes loaded.`);
-      } catch (epgErr) {
-        if (!isCurrentOperation()) return;
-        console.error('Guide download/parse failed:', epgErr);
-        setGuideStatusText('Guide refresh failed. The last valid guide is being kept.');
-        guide = epgGuide;
-      }
-    } else {
-      setGuideStatusText('No guide URL configured.');
-    }
-
-    if (!isCurrentOperation()) return;
-
-    // Rebuild channels with favorite flags
-    const favoriteIds = new Set(favorites);
-    const updatedChannels = playlist.channels.map(ch => ({
-      ...ch,
-      isFavorite: favoriteIds.has(ch.id)
-    }));
-
-    setRawChannels(updatedChannels);
-
-    const activeMappings = normalizeQualityMappings(targetQualityMappings || qualityMappings);
-
-    const grouped = groupChannelsByQuality(updatedChannels, activeMappings);
-    setChannels(grouped);
-    setEpgGuide(guide);
-    setCategories(buildCategoryList(grouped));
-
-    setCacheStatusText(`Playlist refreshed at ${new Date().toLocaleTimeString()}. ${playlist.issues.length} warnings.`);
-    reportStatus(`Refresh complete. ${updatedChannels.length.toLocaleString()} channels available.`);
-
-    // C. Save Cache Snapshot
-    const snapshot: CacheSnapshot = {
-      schemaVersion: CACHE_SCHEMA_VERSION,
-      playlistUrlHash: sha256Short(targetPlaylistUrl.trim()),
-      epgUrlHash: targetEpgUrl ? sha256Short(targetEpgUrl.trim()) : '',
-      parserVersion: CACHE_PARSER_VERSION,
-      savedAtUtc: new Date().toISOString(),
-      channels: updatedChannels,
-      programs: Object.values(guide.programsByChannel).flat(),
-      epgChannelDisplayNames: guide.displayNames,
-      epgNormalizedNameMap: guide.normalizedNames
-    };
-    ensureIpcSuccess(await window.electron.saveCache(snapshot), 'Failed to save cache.');
-    if (!isCurrentOperation()) return;
-
-    // Save settings configuration
-    if (options.persistSettings !== false) {
-      await saveSettingsInternal(targetPlaylistUrl, targetEpgUrl, volume, favorites, recentChannelIds, activeChannel?.id || '', activeMappings);
-    } else {
-      await refreshStorageInfo();
-    }
-
-    if (navigateToLive) {
-      startTransition(() => setActiveSection('Live'));
-    }
-  }, [activeChannel?.id, epgGuide, qualityMappings, recentChannelIds, refreshStorageInfo, saveSettingsInternal, volume]);
-
+  const checkSourceRefresh = useEffectEvent(() => {
+    if (syncInProgressRef.current) return;
+    const now = Date.now();
+    // Bound retries of an offline or still-incomplete provider, including after waking from sleep.
+    if (lastSyncAttemptRef.current && (autoRefreshHours === 0 || now - lastSyncAttemptRef.current < 5 * 60000)) return;
+    const needs = sourceRefreshNeeds(cachedSourcesRef.current, playlistUrl, epgUrl, autoRefreshHours, now);
+    if (!needs.playlist && !needs.guide) return;
+    // The operation reports failures to the UI before the next retry.
+    void refreshSources(playlistUrl, epgUrl, qualityMappings, needs).catch(() => {});
+  });
   useEffect(() => {
-    refreshSourcesInternalRef.current = refreshSourcesInternal;
-  }, [refreshSourcesInternal]);
+    if (!sourcesReady || !playlistUrl) return;
+    const startup = window.setTimeout(checkSourceRefresh, 1000);
+    const interval = window.setInterval(checkSourceRefresh, 60000);
+    window.addEventListener('online', checkSourceRefresh);
+    return () => {
+      window.clearTimeout(startup);
+      window.clearInterval(interval);
+      window.removeEventListener('online', checkSourceRefresh);
+    };
+  }, [sourcesReady, playlistUrl, epgUrl, autoRefreshHours]);
 
   const handleSaveSettings = async (payload: SettingsSavePayload) => {
     const mappingsObj = normalizeQualityMappings(payload.qualityMappings);
@@ -910,6 +828,24 @@ export const App: React.FC = () => {
       ensureIpcSuccess(await window.electron.saveHistory(retainedHistory), 'Failed to save pruned history.');
     }
 
+    if (payload.playlistUrl !== playlistUrl || payload.epgUrl !== epgUrl) {
+      sourceSyncSequenceRef.current++;
+      syncInProgressRef.current = false;
+      lastSyncAttemptRef.current = 0;
+      const clearedGuide = emptyGuide();
+      setEpgGuide(clearedGuide);
+      setGuideStatus({ text: 'No guide loaded', warning: false });
+      if (payload.playlistUrl !== playlistUrl) {
+        cachedSourcesRef.current = null;
+        setRawChannels([]);
+        setChannels([]);
+        setCategories(buildCategoryList([]));
+        setCacheStatusText('No cache loaded');
+      } else if (cachedSourcesRef.current) {
+        cachedSourcesRef.current = { ...cachedSourcesRef.current, epgUrl: payload.epgUrl, guide: clearedGuide,
+          guideUpdatedAtUtc: null, guideEndsAtMs: 0 };
+      }
+    }
     setPlaylistUrl(payload.playlistUrl);
     setEpgUrl(payload.epgUrl);
     // Only replace the mappings when the content actually changed: a new
@@ -918,7 +854,7 @@ export const App: React.FC = () => {
     if (mappingsChanged) {
       setQualityMappings(mappingsObj);
 
-      const grouped = groupChannelsByQuality(rawChannels, mappingsObj);
+      const grouped = groupChannelsByQuality(payload.playlistUrl === playlistUrl ? rawChannels : [], mappingsObj);
       setChannels(grouped);
       setCategories(buildCategoryList(grouped));
     }
@@ -944,7 +880,13 @@ export const App: React.FC = () => {
 
   const handleSaveAndRefresh = async (payload: SettingsSavePayload) => {
     await handleSaveSettings(payload);
-    await handleRefresh(payload);
+    setIsLoading(true);
+    try {
+      await refreshSources(payload.playlistUrl, payload.epgUrl, normalizeQualityMappings(payload.qualityMappings), { playlist: true, guide: true });
+      startTransition(() => setActiveSection('Live'));
+    } finally {
+      setIsLoading(false);
+    }
   };
 
   const handleTestSources = async (targetPlaylistUrl: string, targetEpgUrl: string) => {
@@ -956,6 +898,7 @@ export const App: React.FC = () => {
 
     setStatusText('Testing playlist source...');
     const playlist = await downloadAndParseM3U(targetPlaylistUrl, (message) => setStatusText(message));
+    if (!playlist.channels.length) throw new Error(t('The playlist contains no playable channels.'));
     const playlistMessage = t('Playlist connected: {count} channels.', { count: playlist.channels.length.toLocaleString() });
     if (!targetEpgUrl.trim()) {
       setStatusText('Source test complete.');
@@ -1432,6 +1375,7 @@ export const App: React.FC = () => {
       case 'Guide':
         return (
           <TvGuideTab
+            notice={guideStatus.warning ? guideStatus.text : ''}
             onNavigate={handleNavigate}
             channels={channels}
             qualityMappings={qualityMappings}
@@ -1486,8 +1430,8 @@ export const App: React.FC = () => {
             initialAppearance={appearance}
             initialLanguage={language}
             initialRecordingDirectory={recordingDirectory}
-            cacheStatus={cacheStatusText}
-            guideStatus={guideStatusText}
+            cacheStatus={t(cacheStatusText)}
+            guideStatus={t(guideStatus.text)}
             statusText={t(statusText)}
             isLoading={isLoading}
             storageInfo={storageInfo}

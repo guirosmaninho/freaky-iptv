@@ -279,8 +279,9 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   }, []);
 
   const toggleRecording = useCallback(async () => {
+    if (recordingState.status === 'finalizing') return;
     try {
-      if (recordingState.status === 'recording' || recordingState.status === 'finalizing') {
+      if (recordingState.status === 'recording') {
         setRecordingState(current => ({ ...current, status: 'finalizing' }));
         const state = await window.electron.stopSourceRecording();
         setRecordingState(state);
@@ -379,13 +380,14 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       return;
     }
 
+    // Restart auto-hide even when entering fullscreen from the already expanded player.
     const revealTimer = window.setTimeout(revealImmersiveControls, 0);
 
     return () => {
       window.clearTimeout(revealTimer);
       clearControlsHideTimer();
     };
-  }, [clearControlsHideTimer, isImmersive, revealImmersiveControls]);
+  }, [clearControlsHideTimer, isFullscreen, isImmersive, revealImmersiveControls]);
 
   useEffect(() => {
     if (!isImmersive) return;
@@ -1697,6 +1699,9 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     onPlayChannel(variants[(currentIndex + 1 + variants.length) % variants.length]);
   }, [channel, onPlayChannel]);
 
+  const finalizingRecording = recordingState.status === 'finalizing';
+  const recordingAction = finalizingRecording ? 'Finalizing' : recordingState.status === 'recording' ? 'Stop recording' : 'Start recording';
+
   const renderMediaActions = (size: number) => (
     <>
       <button onClick={captureFrame} className="player-ghost-button player-capture-button" title={t("Take screenshot")} aria-label={t("Take screenshot")}>
@@ -1708,8 +1713,10 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       <button
         onClick={toggleRecording}
         className={`player-ghost-button player-record-button ${recordingState.status === 'recording' ? 'is-recording' : ''}`}
-        title={t(recordingState.status === 'recording' ? 'Stop recording' : 'Record source as MKV')}
-        aria-label={t(recordingState.status === 'recording' ? 'Stop recording' : 'Start recording')}
+        disabled={finalizingRecording}
+        aria-busy={finalizingRecording}
+        title={t(recordingAction === 'Start recording' ? 'Record source as MKV' : recordingAction)}
+        aria-label={t(recordingAction)}
       >
         <span className="player-record-dot" />
       </button>

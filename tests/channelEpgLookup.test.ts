@@ -97,3 +97,9 @@ test('restores a shared guide when its ID and display name both identify the cha
   assert.equal(result.programs.get('hq'), schedule);
   assert.deepEqual([...result.ambiguousIds], ['alias', 'foreign']);
 });
+
+test('uses the playlist guide name when the displayed channel label is different', () => {
+  const alias = channel('alias', 'Preset 1', '');
+  alias.attributes['tvg-name'] = 'PT: RTP 1 HD';
+  assert.equal(buildChannelProgramLookup([alias], guide).programs.get('alias'), schedule);
+});
