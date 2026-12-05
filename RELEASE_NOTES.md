@@ -1,12 +1,9 @@
-## Fixes and improvements
+## What's new
 
-- **TV guide** now refreshes expired listings even when the channel list is up to date or you start watching as soon as the app opens. If the guide source goes offline, the app keeps valid cached listings and retries when automatic refresh is enabled.
-- **XMLTV support** now matches channels by their playlist guide name and reads schedules with minute-precision times or missing time zones. When a programme has no end time, the guide uses the start of the next programme on that channel.
-- **Discord Rich Presence** now updates the shared title when the guide recovers or the next programme starts. Long titles and logo URLs no longer prevent the update.
-- **Player controls** now hide again after entering fullscreen on macOS. The recording button also shows when an MKV is being finalised and becomes available again once the file is ready.
-- **Build tools** now use patched versions of four dependencies used to build and test the app.
-
-Discord can show the current programme when programme sharing is enabled and the guide source provides a listing for that time.
+- **System Now Playing integration** now shares the active channel logo, cleaned channel name, current TV guide programme, and programme progress with the operating system via the Media Session API (macOS Control Center, notch widgets, Lock Screen, Windows media controls, and Linux MPRIS).
+- **Channel artwork normalisation** fetches channel logos safely through the host process and formats raster and SVG artwork into crisp 512×512 tiles so wide, small, or dark logos remain legible on system overlays.
+- **Media controls** now support play/pause, previous/next channel switching, and stop from system media keys and overlays, and clear Now Playing metadata when playback stops.
+- **Recordings playback** also shares the recording title and thumbnail with system media controls without interfering with live playback.
 
 ## Downloads
 

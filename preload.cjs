@@ -62,6 +62,7 @@ contextBridge.exposeInMainWorld('electron', {
     return () => ipcRenderer.removeListener('recording-state-changed', listener);
   },
   downloadText: (url) => ipcRenderer.invoke('download-url-text', url),
+  fetchMediaArtwork: (url) => ipcRenderer.invoke('fetch-media-artwork', typeof url === 'string' && url.length <= 2048 ? url : ''),
   startVlcProxy: (url, options) => ipcRenderer.invoke('start-vlc-proxy', url, options),
   stopVlcProxy: () => ipcRenderer.invoke('stop-vlc-proxy'),
   getProxyTraffic: () => ipcRenderer.invoke('get-proxy-traffic'),

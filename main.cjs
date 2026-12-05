@@ -26,7 +26,7 @@ const { autoUpdater } = require('electron-updater');
 const { normalizeHistoryList } = require('./historyStorage.cjs');
 const { decryptBackup, encryptBackup, mergeImportedData, validateBackupPassword } = require('./electron/backupCore.cjs');
 const { getDiscordIpcPaths } = require('./electron/discordRpcCore.cjs');
-const { assertWritableDirectory, clampCaptureBounds, createUniqueMediaPath, decodePngDataUrl, sanitizeFilePart, validatePngBuffer } = require('./electron/mediaCore.cjs');
+const { assertWritableDirectory, clampCaptureBounds, createUniqueMediaPath, decodePngDataUrl, detectArtworkMimeType, sanitizeFilePart, validatePngBuffer } = require('./electron/mediaCore.cjs');
 const { createPortableReplacementPlan, isSafePortableExecutablePath } = require('./electron/portableUpdate.cjs');
 const { createFileSnapshot, migrateLegacyData, restoreFileSnapshot } = require('./electron/storageCore.cjs');
 const { createDataStore } = require('./electron/dataStore.cjs');
@@ -65,6 +65,8 @@ const DNS_CACHE_FAILURE_TTL_MS = 5 * 1000;
 const MAX_DISCORD_PACKET_BYTES = 1024 * 1024;
 const MAX_DISCORD_ASSET_LENGTH = 256;
 const MAX_PNG_BYTES = 16 * 1024 * 1024;
+const MAX_MEDIA_ARTWORK_BYTES = 2 * 1024 * 1024;
+const MEDIA_ARTWORK_TIMEOUT_MS = 6000;
 const MAX_RECORDING_THUMBNAIL_BYTES = 4 * 1024 * 1024;
 const queueThumbnail = createTaskQueue(2);
 const MAX_UPDATE_DOWNLOAD_BYTES = 2 * 1024 * 1024 * 1024;
@@ -2181,6 +2183,99 @@ async function requestHttpUrl(urlText) {
     finalUrl: response.finalUrl
   };
 }
+
+async function decodeArtworkBody(buffer, contentEncoding) {
+  const encoding = String(contentEncoding || '').toLowerCase();
+  const looksGzipped = buffer.length >= 2 && buffer[0] === 0x1f && buffer[1] === 0x8b;
+  const decompress = encoding.includes('br')
+    ? zlib.brotliDecompress
+    : encoding.includes('gzip') || looksGzipped
+      ? zlib.gunzip
+      : encoding.includes('deflate')
+        ? zlib.inflate
+        : null;
+  if (!decompress) return buffer;
+  return new Promise((resolve, reject) => {
+    decompress(buffer, { maxOutputLength: MAX_MEDIA_ARTWORK_BYTES }, (error, result) => {
+      if (error) reject(error);
+      else resolve(result);
+    });
+  });
+}
+
+async function fetchMediaArtwork(urlText) {
+  let parsedUrl;
+  try {
+    parsedUrl = new URL(urlText);
+  } catch {
+    return { ok: false };
+  }
+  if (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') {
+    return { ok: false };
+  }
+
+  let response = null;
+  let timer = null;
+  try {
+    response = await openStreamingHttpRequest(urlText, {
+      allowPrivateNetwork: false,
+      maxRedirects: MAX_REDIRECTS,
+      resolveTarget: resolveNetworkTarget,
+      timeoutMs: MEDIA_ARTWORK_TIMEOUT_MS,
+      userAgent: 'FreakyIPTV/1.2 (+https://github.com/guirosmaninho/freaky-iptv)',
+      accept: 'image/avif,image/webp,image/png,image/svg+xml,image/*;q=0.8,*/*;q=0.5'
+    });
+    const statusCode = response.statusCode || 0;
+    if (statusCode < 200 || statusCode >= 300) {
+      response.destroy();
+      return { ok: false };
+    }
+
+    const chunks = [];
+    let byteLength = 0;
+    let timedOut = false;
+    timer = setTimeout(() => {
+      timedOut = true;
+      response?.destroy(new Error('Timed out downloading media artwork.'));
+    }, MEDIA_ARTWORK_TIMEOUT_MS);
+
+    for await (const chunk of response) {
+      byteLength += chunk.length;
+      if (byteLength > MAX_MEDIA_ARTWORK_BYTES) {
+        response.destroy();
+        return { ok: false };
+      }
+      chunks.push(chunk);
+    }
+    if (timedOut || byteLength === 0) return { ok: false };
+
+    const rawBody = Buffer.concat(chunks, byteLength);
+    const decodedBody = await decodeArtworkBody(rawBody, firstHeaderValue(response.headers, 'content-encoding'));
+    if (decodedBody.length === 0 || decodedBody.length > MAX_MEDIA_ARTWORK_BYTES) {
+      return { ok: false };
+    }
+    const mimeType = detectArtworkMimeType(decodedBody, firstHeaderValue(response.headers, 'content-type'));
+    if (!mimeType) return { ok: false };
+
+    return {
+      ok: true,
+      dataUrl: `data:${mimeType};base64,${decodedBody.toString('base64')}`,
+      mimeType
+    };
+  } catch {
+    response?.destroy();
+    return { ok: false };
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+registerTrustedHandle('fetch-media-artwork', async (_event, url) => {
+  assertBoundedString(url, 'Channel artwork URL', 2048, true);
+  const trimmed = typeof url === 'string' ? url.trim() : '';
+  if (!trimmed) return { ok: false };
+  return fetchMediaArtwork(trimmed);
+});
 
 registerTrustedHandle('download-url-text', async (event, url) => {
   assertBoundedString(url, 'Download URL', MAX_URL_LENGTH);

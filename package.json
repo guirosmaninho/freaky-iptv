@@ -1,7 +1,7 @@
 {
   "name": "freaky-iptv",
   "private": true,
-  "version": "1.2.2",
+  "version": "1.2.3",
   "description": "Desktop IPTV player with programme guide, favourites and playback statistics.",
   "author": "Freaky IPTV",
   "license": "MIT",
@@ -86,7 +86,10 @@
   },
   "overrides": {
     "minimatch@>=7.0.0 <11.0.10": "11.0.10",
-    "tar@^7": "8.1.0"
+    "tar@^7": "8.1.0",
+    "@electron/asar": "4.3.4",
+    "rimraf": "6.1.4",
+    "glob": "14.0.7"
   },
   "build": {
     "appId": "com.guiro.freakyiptv",

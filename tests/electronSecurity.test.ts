@@ -272,6 +272,9 @@ describe('Electron security contract', () => {
     assert.match(mainSource, /registerTrustedHandle\('capture-playback-frame'/);
     assert.match(mainSource, /registerTrustedHandle\('start-source-recording'/);
     assert.match(mainSource, /registerTrustedHandle\('get-recording-thumbnail'/);
+    assert.match(mainSource, /registerTrustedHandle\('fetch-media-artwork'/);
+    assert.match(mainSource, /MAX_MEDIA_ARTWORK_BYTES/);
+    assert.match(mainSource, /detectArtworkMimeType\(/);
     assert.match(mainSource, /notification\.once\('failed', showFallback\)/);
     assert.match(mainSource, /registerTrustedHandle\('start-playback-relay'/);
     assert.match(mainSource, /registerTrustedHandle\('stop-playback-relay'/);
@@ -285,6 +288,7 @@ describe('Electron security contract', () => {
     assert.match(preloadSource, /exportBackup/);
     assert.match(preloadSource, /capturePlaybackFrame/);
     assert.match(preloadSource, /getRecordingThumbnail/);
+    assert.match(preloadSource, /fetchMediaArtwork/);
     assert.match(preloadSource, /startPlaybackRelay/);
     assert.match(preloadSource, /stopPlaybackRelay/);
     assert.match(preloadSource, /copyStatisticsCard/);

@@ -8,7 +8,8 @@ function openStreamingHttpRequest(urlText, {
   redirectCount = 0,
   resolveTarget,
   timeoutMs = 30_000,
-  userAgent = 'VLC/3.0.18 LibVLC/3.0.18'
+  userAgent = 'VLC/3.0.18 LibVLC/3.0.18',
+  accept = '*/*'
 } = {}) {
   if (typeof resolveTarget !== 'function') {
     return Promise.reject(new TypeError('resolveTarget must be provided.'));
@@ -38,7 +39,7 @@ function openStreamingHttpRequest(urlText, {
       createConnection: createCompatibleConnection(parsedUrl, target, timeoutMs),
       headers: {
         'User-Agent': userAgent,
-        Accept: '*/*',
+        Accept: accept,
         Connection: 'keep-alive',
         ...(basicAuth ? { Authorization: basicAuth } : {})
       },
@@ -71,7 +72,8 @@ function openStreamingHttpRequest(urlText, {
           redirectCount: redirectCount + 1,
           resolveTarget,
           timeoutMs,
-          userAgent
+          userAgent,
+          accept
         }));
         return;
       }

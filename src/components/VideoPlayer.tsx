@@ -4,6 +4,8 @@ import { createPlaybackSessionReporter } from '../services/playbackSessionReport
 import { classifyPlaybackFailure, playbackFailureMessage, redactPlaybackDiagnostic } from '../services/playbackFailure';
 import { normalizeProxyStartResult } from '../services/proxyStartResult';
 import { compactPlaybackStateText } from '../services/compactPlaybackState';
+import { buildLiveMediaMetadata, buildProgrammePositionState, mediaSessionCoordinator } from '../services/mediaSession';
+import { resolveChannelMediaArtwork } from '../services/mediaSessionArtwork';
 import {
   adaptiveEscalationThreshold,
   applyHlsRuntimeProfile,
@@ -141,6 +143,11 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   const lastTimeRef = useRef<number>(0);
   const onRecordSessionBytesRef = useRef(onRecordSessionBytes);
   const onPlaybackEventRef = useRef(onPlaybackEvent);
+  const onStopRef = useRef(onStop);
+  const onNextChannelRef = useRef(onNextChannel);
+  const onPrevChannelRef = useRef(onPrevChannel);
+  const currentProgramRef = useRef(currentProgram);
+  const userPausedRef = useRef(false);
   const isLocalProxyPlaybackRef = useRef(false);
   const playbackRelayRef = useRef<{ id: string; url: string; sourceUrl: string } | null>(null);
   const controlsHideTimerRef = useRef<number | null>(null);
@@ -211,6 +218,22 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   useEffect(() => {
     onPlaybackEventRef.current = onPlaybackEvent;
   }, [onPlaybackEvent]);
+
+  useEffect(() => {
+    onStopRef.current = onStop;
+  }, [onStop]);
+
+  useEffect(() => {
+    onNextChannelRef.current = onNextChannel;
+  }, [onNextChannel]);
+
+  useEffect(() => {
+    onPrevChannelRef.current = onPrevChannel;
+  }, [onPrevChannel]);
+
+  useEffect(() => {
+    currentProgramRef.current = currentProgram;
+  }, [currentProgram]);
 
   const applyLiveBufferProfiles = useCallback((targetBoostSeconds = 0) => {
     applyHlsRuntimeProfile(hlsRef.current, adaptiveBufferLevelRef.current, targetBoostSeconds);
@@ -487,6 +510,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
 
     // Reset session bytes tracking
     bytesRef.current = 0;
+    userPausedRef.current = false;
     mpegtsSpeedKbpsRef.current = null;
     connectionSpeedKbpsRef.current = 0;
     isLocalProxyPlaybackRef.current = false;
@@ -624,6 +648,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       const code = classifyPlaybackFailure(message);
       setPlaybackStatus('failed');
       setPlaybackFailure({ code, message: playbackFailureMessage(code), attempts: attempts.map(attempt => ({ ...attempt })) });
+      mediaSessionCoordinator.updatePlaybackState('live', 'none', null);
       playbackReporter.failure(message);
     };
 
@@ -1203,6 +1228,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       if (video.paused) return;
       console.log('[VideoPlayer] Video playing event fired. Playback successfully started.');
       hasStartedPlayback = true;
+      userPausedRef.current = false;
       clearStartupTimer();
       clearProxyTrafficPolling();
       clearBufferingIndicatorTimer();
@@ -1212,6 +1238,11 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       setBufferingText('Playing');
       setPlaybackStatus('playing');
       setPlaybackFailure(null);
+      mediaSessionCoordinator.updatePlaybackState(
+        'live',
+        'playing',
+        buildProgrammePositionState(currentProgramRef.current, Date.now())
+      );
       if (recoveringFromStall) {
         // Right after a stall the stream is at its most fragile: accept a
         // little extra latency for a short window, then let rate catch-up
@@ -1255,6 +1286,17 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       refillBeforeResuming();
     };
 
+    const handlePause = () => {
+      if (isCancelled || !hasStartedPlayback || rebufferTimer !== null) return;
+      setIsPlaying(false);
+      setBufferingText('Paused');
+      mediaSessionCoordinator.updatePlaybackState(
+        'live',
+        'paused',
+        buildProgrammePositionState(currentProgramRef.current, Date.now())
+      );
+    };
+
     const handleEnded = () => {
       clearBufferingIndicatorTimer();
       clearRebufferTimer();
@@ -1262,6 +1304,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       setBufferingText('Stream ended');
       setIsPlaying(false);
       setPlaybackStatus('idle');
+      mediaSessionCoordinator.updatePlaybackState('live', 'none', null);
       playbackReporter.ended();
     };
 
@@ -1306,6 +1349,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     };
 
     video.addEventListener('playing', handlePlaying);
+    video.addEventListener('pause', handlePause);
     video.addEventListener('waiting', handleBufferInterruption);
     video.addEventListener('stalled', handleBufferInterruption);
     video.addEventListener('ended', handleEnded);
@@ -1318,6 +1362,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     // transient buffered ranges and repeated seeks/play() calls make the
     // interruption much worse.
     const gapSkipperInterval = setInterval(() => {
+      if (userPausedRef.current) return;
       if (!video || !hasStartedPlayback || video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA) return;
       const prevTime = video.currentTime;
       jumpBufferGaps();
@@ -1345,6 +1390,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         if (playbackRelayRef.current?.id === relayIdToStop) playbackRelayRef.current = null;
       }
       video.removeEventListener('playing', handlePlaying);
+      video.removeEventListener('pause', handlePause);
       video.removeEventListener('waiting', handleBufferInterruption);
       video.removeEventListener('stalled', handleBufferInterruption);
       video.removeEventListener('ended', handleEnded);
@@ -1354,6 +1400,76 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       cleanupPlayers();
     };
   }, [applyLiveBufferProfiles, channel.name, channel.streamUrl, cleanupPlayers, qualityMappings, retryNonce, sessionId]);
+
+  // Publish system Now Playing metadata (macOS Control Center / notch widgets, Windows SMTC, Linux MPRIS)
+  useEffect(() => {
+    let cancelled = false;
+    const handlers = {
+      play: () => {
+        userPausedRef.current = false;
+        const video = videoRef.current;
+        if (!video) return;
+        if ((hlsRef.current || mpegtsRef.current) && video.buffered.length > 0) {
+          const lastIndex = video.buffered.length - 1;
+          const bufferedStart = video.buffered.start(lastIndex);
+          const bufferedEnd = video.buffered.end(lastIndex);
+          if (bufferedEnd - video.currentTime > 10) {
+            video.currentTime = Math.max(bufferedStart, bufferedEnd - 2);
+          }
+        }
+        video.play().catch(() => {});
+      },
+      pause: () => {
+        userPausedRef.current = true;
+        videoRef.current?.pause();
+      },
+      stop: () => onStopRef.current(),
+      previoustrack: () => onPrevChannelRef.current(),
+      nexttrack: () => onNextChannelRef.current()
+    };
+
+    const getPlaybackState = (): MediaSessionPlaybackState => {
+      const video = videoRef.current;
+      if (video && video.ended) return 'none';
+      if (video && video.paused && userPausedRef.current) return 'paused';
+      return 'playing';
+    };
+
+    const publish = (artwork: MediaImage) => {
+      mediaSessionCoordinator.publish('live', {
+        metadata: buildLiveMediaMetadata({
+          channelName: channel.name,
+          qualityMappings,
+          programTitle: currentProgram?.title || '',
+          fallbackSubtitle: t('Live TV'),
+          artwork: artwork.src ? [artwork] : []
+        }),
+        playbackState: getPlaybackState(),
+        positionState: buildProgrammePositionState(currentProgram, Date.now()),
+        handlers
+      });
+    };
+
+    const { immediate, promise } = resolveChannelMediaArtwork(channel.logoUrl, channel.name);
+    publish(immediate);
+
+    if (promise) {
+      void promise.then(resolved => {
+        if (cancelled) return;
+        if (resolved.src && resolved.src !== immediate.src) {
+          publish(resolved);
+        }
+      });
+    }
+
+    return () => {
+      cancelled = true;
+    };
+  }, [channel.logoUrl, channel.name, currentProgram, qualityMappings, t]);
+
+  useEffect(() => () => {
+    mediaSessionCoordinator.clear('live');
+  }, []);
 
   // Periodic statistics updater timer
   useEffect(() => {

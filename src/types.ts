@@ -402,6 +402,7 @@ declare global {
     exportDiagnostics: () => Promise<{ ok: boolean; canceled?: boolean }>;
       onRecordingStateChange: (callback: (state: RecordingState) => void) => () => void;
       downloadText: (url: string) => Promise<string>;
+      fetchMediaArtwork: (url: string) => Promise<{ ok: boolean; dataUrl?: string; mimeType?: string }>;
       startVlcProxy: (url: string, options?: { mode?: 'copy' | 'hardware'; relayId?: string | null }) => Promise<{ ok: boolean; url?: string; errorCode?: PlaybackFailureCode; error?: string }>;
       stopVlcProxy: () => Promise<boolean>;
       getProxyTraffic: () => Promise<number>;

@@ -1,5 +1,7 @@
 import { useI18n } from '../hooks/useI18n';
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { buildRecordingMediaMetadata, mediaSessionCoordinator } from '../services/mediaSession';
+import { renderInitialsArtwork, resolveRecordingMediaArtwork } from '../services/mediaSessionArtwork';
 import type { RecordingEntry } from '../types';
 
 const formatBytes = (bytes: number, locale: string) => new Intl.NumberFormat(locale, { notation: 'compact', style: 'unit', unit: 'megabyte', maximumFractionDigits: 1 }).format(bytes / (1024 * 1024));
@@ -72,6 +74,68 @@ export const RecordingsTab: React.FC<{ onBrowseChannels: () => void }> = ({ onBr
   const [playbackUrl, setPlaybackUrl] = useState('');
   const [usingCompatibilityPlayer, setUsingCompatibilityPlayer] = useState(false);
   const [opening, setOpening] = useState(false);
+  const recordingVideoRef = useRef<HTMLVideoElement>(null);
+  const mediaSessionRequestRef = useRef(0);
+
+  const clearRecordingMediaSession = useCallback(() => {
+    mediaSessionRequestRef.current += 1;
+    mediaSessionCoordinator.clear('recording');
+  }, []);
+
+  const closeRecording = useCallback(() => {
+    clearRecordingMediaSession();
+    setExpandedId(null);
+    setPlaying(null);
+    setPlaybackUrl('');
+    setUsingCompatibilityPlayer(false);
+    setOpening(false);
+    setMessage('');
+  }, [clearRecordingMediaSession]);
+
+  const publishRecordingMediaSession = useCallback((entry: RecordingEntry) => {
+    const requestId = mediaSessionRequestRef.current + 1;
+    mediaSessionRequestRef.current = requestId;
+    const handlers = {
+      play: () => {
+        void recordingVideoRef.current?.play().catch(() => {});
+      },
+      pause: () => {
+        recordingVideoRef.current?.pause();
+      },
+      stop: () => closeRecording()
+    };
+
+    const publish = (artwork: MediaImage) => {
+      const video = recordingVideoRef.current;
+      const playbackState: MediaSessionPlaybackState = video?.ended
+        ? 'none'
+        : video?.paused
+          ? 'paused'
+          : 'playing';
+      mediaSessionCoordinator.publish('recording', {
+        metadata: buildRecordingMediaMetadata({
+          recordingName: entry.name,
+          subtitle: t('Recordings'),
+          artwork: artwork.src ? [artwork] : []
+        }),
+        playbackState,
+        handlers
+      });
+    };
+
+    const initialArtwork = renderInitialsArtwork(withoutExtension(entry.name));
+    publish(initialArtwork);
+    void resolveRecordingMediaArtwork(entry.id, withoutExtension(entry.name)).then(resolved => {
+      if (mediaSessionRequestRef.current !== requestId) return;
+      if (resolved.src && resolved.src !== initialArtwork.src) {
+        publish(resolved);
+      }
+    });
+  }, [closeRecording, t]);
+
+  useEffect(() => () => {
+    clearRecordingMediaSession();
+  }, [clearRecordingMediaSession]);
 
   const refresh = async () => {
     setLoading(true);
@@ -101,13 +165,11 @@ export const RecordingsTab: React.FC<{ onBrowseChannels: () => void }> = ({ onBr
 
   const openRecording = async (entry: RecordingEntry) => {
     if (expandedId === entry.id && playing?.id === entry.id) {
-      setExpandedId(null);
-      setPlaying(null);
-      setPlaybackUrl('');
-      setUsingCompatibilityPlayer(false);
+      closeRecording();
       return;
     }
 
+    clearRecordingMediaSession();
     setExpandedId(entry.id);
     setPlaying(null);
     setPlaybackUrl('');
@@ -138,15 +200,6 @@ export const RecordingsTab: React.FC<{ onBrowseChannels: () => void }> = ({ onBr
     }
     setPlaybackUrl(result.url);
     setUsingCompatibilityPlayer(true);
-    setMessage('');
-  };
-
-  const closeRecording = () => {
-    setExpandedId(null);
-    setPlaying(null);
-    setPlaybackUrl('');
-    setUsingCompatibilityPlayer(false);
-    setOpening(false);
     setMessage('');
   };
 
@@ -223,12 +276,16 @@ export const RecordingsTab: React.FC<{ onBrowseChannels: () => void }> = ({ onBr
                       <button type="button" className="recording-close-button" onClick={closeRecording}>{t("Close player")}</button>
                     </div>
                     <video
+                      ref={recordingVideoRef}
                       key={playbackUrl}
                       src={playbackUrl}
                       controls
                       autoPlay
                       playsInline
                       className="recording-player-video"
+                      onPlaying={() => publishRecordingMediaSession(playing)}
+                      onPause={() => mediaSessionCoordinator.updatePlaybackState('recording', 'paused')}
+                      onEnded={() => mediaSessionCoordinator.updatePlaybackState('recording', 'none')}
                       onError={() => {
                         if (usingCompatibilityPlayer) {
                           setMessage('The compatibility player could not open this recording.');

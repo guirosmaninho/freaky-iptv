@@ -4,7 +4,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { describe, it } = require('node:test');
 
-const { clampCaptureBounds, createUniqueMediaPath, decodePngDataUrl, sanitizeFilePart, validatePngBuffer } = require('../electron/mediaCore.cjs');
+const { clampCaptureBounds, createUniqueMediaPath, decodePngDataUrl, detectArtworkMimeType, sanitizeFilePart, validatePngBuffer } = require('../electron/mediaCore.cjs');
 
 describe('media filenames', () => {
   it('removes Windows reserved characters and device names', () => {
@@ -58,5 +58,27 @@ describe('PNG payloads', () => {
   it('validates binary PNG payloads received through IPC', () => {
     const bytes = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 4]);
     assert.deepEqual(validatePngBuffer(bytes), Buffer.from(bytes));
+  });
+});
+
+describe('artwork MIME detection', () => {
+  it('identifies supported raster and SVG image payloads by signature', () => {
+    assert.equal(detectArtworkMimeType(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00])), 'image/png');
+    assert.equal(detectArtworkMimeType(Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10])), 'image/jpeg');
+    assert.equal(detectArtworkMimeType(Buffer.from('GIF89a\x01\x00\x01\x00', 'ascii')), 'image/gif');
+    assert.equal(detectArtworkMimeType(Buffer.from('GIF87a\x01\x00\x01\x00', 'ascii')), 'image/gif');
+    assert.equal(detectArtworkMimeType(Buffer.from('RIFF\x24\x00\x00\x00WEBPVP8 ', 'ascii')), 'image/webp');
+    assert.equal(detectArtworkMimeType(Buffer.from([0x42, 0x4d, 0x10, 0x00])), 'image/bmp');
+    assert.equal(detectArtworkMimeType(Buffer.from([0x00, 0x00, 0x01, 0x00, 0x01, 0x00])), 'image/x-icon');
+    assert.equal(detectArtworkMimeType(Buffer.from([0x00, 0x00, 0x00, 0x1c, 0x66, 0x74, 0x79, 0x70, 0x61, 0x76, 0x69, 0x66])), 'image/avif');
+    assert.equal(detectArtworkMimeType(Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"></svg>')), 'image/svg+xml');
+    assert.equal(detectArtworkMimeType(Buffer.from('\uFEFF<?xml version="1.0"?><svg xmlns="http://www.w3.org/2000/svg"></svg>')), 'image/svg+xml');
+  });
+
+  it('rejects empty, HTML, and non-image payloads even if headers lie', () => {
+    assert.equal(detectArtworkMimeType(Buffer.alloc(0)), null);
+    assert.equal(detectArtworkMimeType(Buffer.from('<!DOCTYPE html><html><body>Not found</body></html>')), null);
+    assert.equal(detectArtworkMimeType(Buffer.from('<html><svg></svg></html>')), null);
+    assert.equal(detectArtworkMimeType(Buffer.from('{"ok":true}')), null);
   });
 });
