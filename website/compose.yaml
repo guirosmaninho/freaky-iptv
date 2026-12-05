@@ -2,10 +2,34 @@ services:
   freaky-iptv-site:
     build: .
     restart: unless-stopped
+    depends_on:
+      - freaky-iptv-telemetry
     networks:
       - ingress
+      - telemetry_internal
+
+  freaky-iptv-telemetry:
+    build:
+      context: .
+      dockerfile: telemetry-server/Dockerfile
+    restart: unless-stopped
+    environment:
+      PORT: "8081"
+      TELEMETRY_DB_PATH: "/data/telemetry.sqlite"
+      CF_ACCESS_TEAM_DOMAIN: "${CF_ACCESS_TEAM_DOMAIN:-}"
+      CF_ACCESS_AUD: "${CF_ACCESS_AUD:-}"
+      CF_ACCESS_ALLOWED_EMAILS: "${CF_ACCESS_ALLOWED_EMAILS:-}"
+    volumes:
+      - telemetry_data:/data
+    networks:
+      - telemetry_internal
+
+volumes:
+  telemetry_data:
 
 networks:
+  telemetry_internal:
+    driver: bridge
   ingress:
     external: true
     name: ${FREAKY_INGRESS_NETWORK:-guirosmaninho-website_guirosmaninho}

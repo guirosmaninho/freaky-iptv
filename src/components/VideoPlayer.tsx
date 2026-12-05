@@ -1750,7 +1750,10 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     const video = videoRef.current;
     if (!video) return;
 
-    const handleEnterPictureInPicture = () => setIsPictureInPicture(true);
+    const handleEnterPictureInPicture = () => {
+      setIsPictureInPicture(true);
+      void window.electron.recordTelemetryFeatureEvent('pip').catch(() => {});
+    };
     const handleLeavePictureInPicture = () => {
       setIsPictureInPicture(false);
       void window.electron.focusAppWindow();

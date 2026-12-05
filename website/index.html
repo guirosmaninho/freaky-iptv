@@ -49,7 +49,7 @@
   <a class="skip-link" href="#main">Skip to content</a>
   <header class="site-header">
     <a class="wordmark" href="#top" aria-label="Freaky IPTV home"><img src="assets/cat.png" alt=""><span>FREAKY<span class="wordmark-accent">IPTV</span></span></a>
-    <nav aria-label="Main navigation"><a href="#inside">Explore</a><a href="#features">Features</a><a href="#questions">FAQ</a></nav>
+    <nav aria-label="Main navigation"><a href="#stats">Live stats</a><a href="#inside">Explore</a><a href="#features">Features</a><a href="#questions">FAQ</a><a href="/privacy">Privacy</a></nav>
     <a class="header-link" href="https://github.com/guirosmaninho/freaky-iptv/releases/latest">Get the app <span aria-hidden="true">↗</span></a>
   </header>
   <main id="main">
@@ -68,6 +68,43 @@
       <a class="scroll-cue" href="#inside">Scroll to explore <span aria-hidden="true">↓</span></a>
     </section>
     <div class="ticker"><div class="ticker-viewport"><div class="ticker-track" aria-hidden="true"><span>YOUR PLAYLIST. YOUR LINEUP. YOUR RULES. • YOUR PLAYLIST. YOUR LINEUP. YOUR RULES. •&nbsp;</span><span>YOUR PLAYLIST. YOUR LINEUP. YOUR RULES. • YOUR PLAYLIST. YOUR LINEUP. YOUR RULES. •&nbsp;</span></div></div><button class="ticker-pause" type="button" aria-label="Pause moving text" aria-pressed="false">Ⅱ</button></div>
+    <section class="community-stats section-pad" id="stats" aria-labelledby="stats-title">
+      <div class="community-stats-head reveal">
+        <div>
+          <p class="section-label">Community pulse · 100% anonymous opt-in</p>
+          <h2 id="stats-title">WATCHED ON<br><span>FREAKY IPTV.</span></h2>
+        </div>
+        <p class="community-stats-status" id="stats-live-pill"><span class="live-dot live-dot--green" aria-hidden="true"></span><span id="stat-watching-pill">Live anonymous counters</span></p>
+      </div>
+      <div class="community-stats-grid reveal">
+        <article class="stat-tile stat-tile--primary">
+          <span class="stat-tile-label">Total watch time</span>
+          <strong class="stat-tile-value" id="stat-watch-hours">—</strong>
+          <span class="stat-tile-sub" id="stat-watch-minutes">Opt-in anonymous total</span>
+        </article>
+        <article class="stat-tile">
+          <span class="stat-tile-label">Sessions played</span>
+          <strong class="stat-tile-value" id="stat-sessions">—</strong>
+          <span class="stat-tile-sub">Live TV broadcasts opened</span>
+        </article>
+        <article class="stat-tile">
+          <span class="stat-tile-label">Anonymous users</span>
+          <strong class="stat-tile-value" id="stat-users">—</strong>
+          <span class="stat-tile-sub" id="stat-mau">Zero device IDs stored</span>
+        </article>
+        <article class="stat-tile">
+          <span class="stat-tile-label">Data streamed</span>
+          <strong class="stat-tile-value" id="stat-bytes">—</strong>
+          <span class="stat-tile-sub">Aggregate video traffic</span>
+        </article>
+        <article class="stat-tile stat-tile--live">
+          <span class="stat-tile-label">Active right now</span>
+          <strong class="stat-tile-value" id="stat-online">—</strong>
+          <span class="stat-tile-sub" id="stat-watching-now">Currently open &amp; watching</span>
+        </article>
+      </div>
+      <p class="community-stats-note reveal">Numbers reflect users who explicitly opted in on first launch or in Settings → Privacy. No playlist URLs, channels, IPs or device IDs are ever collected. <a href="/privacy">Read the privacy policy ↗</a></p>
+    </section>
     <section class="explore section-pad" id="inside" aria-labelledby="explore-title">
       <div class="section-heading reveal"><div><p class="section-label">Take a look inside</p><h2 id="explore-title">TV, WITH<br><span>ROOM TO BREATHE.</span></h2></div><p>Your channels, your guide, your space. Everything you need for a good watch, right where you expect it.</p></div>
       <div class="showcase reveal">
@@ -100,10 +137,11 @@
       <div class="faq-row"><h3>Does Freaky IPTV include channels?</h3><p>No. Freaky IPTV is a player: you bring your own M3U playlist and, optionally, an XMLTV guide. It does not provide subscriptions, channels, or streams.</p></div>
       <div class="faq-row"><h3>Which computers can run it?</h3><p>Freaky IPTV is available for Windows x64 and macOS on Intel and Apple Silicon. Choose the right file on the releases page.</p></div>
       <div class="faq-row"><h3>Is it open source?</h3><p>Yes. Freaky IPTV is licensed under MIT. Explore the code, report issues, or contribute on <a href="https://github.com/guirosmaninho/freaky-iptv">GitHub ↗</a>.</p></div>
+      <div class="faq-row"><h3>Is telemetry enabled by default?</h3><p>No. Anonymous telemetry is strictly opt-in and off by default. On first launch you can choose whether to share anonymous watch totals, performance metrics and sanitized crash reports — and you can toggle it or inspect the exact payload anytime in Settings → Privacy. <a href="/privacy">Privacy policy ↗</a></p></div>
       <div class="faq-row"><h3>Anything to know before installing?</h3><p>macOS builds are unsigned. On first launch, you may need to approve the app in System Settings → Privacy &amp; Security. Windows may show a SmartScreen warning.</p></div>
     </section>
     <section class="final-cta section-pad reveal" aria-labelledby="final-title"><div><p class="section-label">Your next watch awaits</p><h2 id="final-title">MAKE IT<br><span>FREAKY.</span></h2></div><div class="final-actions"><p>Your playlists are ready for a better place to live.</p><a class="button button-dark" href="https://github.com/guirosmaninho/freaky-iptv/releases/latest">Download the app <span aria-hidden="true">↗</span></a></div><img class="final-cat" src="assets/cat.png" alt=""></section>
   </main>
-  <footer class="footer section-pad"><div><a class="footer-brand" href="#top">FREAKY<span>IPTV</span></a><p>A little more you in your TV.</p></div><div class="footer-links"><a href="#inside">Explore</a><a href="#features">Features</a><a href="#questions">FAQ</a><a href="https://github.com/guirosmaninho/freaky-iptv">GitHub ↗</a><a href="https://github.com/guirosmaninho/freaky-iptv/releases/latest">Download ↗</a></div><div class="footer-bottom"><span>Freaky IPTV · Open source</span><span>Built for your own playlists</span></div></footer>
+  <footer class="footer section-pad"><div><a class="footer-brand" href="#top">FREAKY<span>IPTV</span></a><p>A little more you in your TV.</p></div><div class="footer-links"><a href="#stats">Live stats</a><a href="#inside">Explore</a><a href="#features">Features</a><a href="#questions">FAQ</a><a href="/privacy">Privacy</a><a href="https://github.com/guirosmaninho/freaky-iptv">GitHub ↗</a><a href="https://github.com/guirosmaninho/freaky-iptv/releases/latest">Download ↗</a></div><div class="footer-bottom"><span>Freaky IPTV · Open source</span><span>Built for your own playlists</span></div></footer>
 </body>
 </html>

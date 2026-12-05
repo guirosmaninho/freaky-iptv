@@ -1,0 +1,167 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex, nofollow">
+  <meta name="theme-color" content="#090b12">
+  <title>Telemetry Admin — Freaky IPTV</title>
+  <link rel="stylesheet" href="/admin/admin.css">
+  <script src="/admin/admin.js" defer></script>
+</head>
+<body>
+  <header class="admin-topbar">
+    <div class="admin-brand">
+      <span class="admin-brand-dot" aria-hidden="true"></span>
+      <strong>FREAKY<span>IPTV</span></strong>
+      <span class="admin-tag">TELEMETRY ADMIN</span>
+    </div>
+    <div class="admin-controls">
+      <div class="range-group" role="group" aria-label="Time range">
+        <button type="button" class="range-btn" data-days="7">7D</button>
+        <button type="button" class="range-btn is-active" data-days="30">30D</button>
+        <button type="button" class="range-btn" data-days="90">90D</button>
+        <button type="button" class="range-btn" data-days="all">All</button>
+      </div>
+      <button type="button" id="refresh-btn" class="action-btn">Refresh</button>
+      <span id="admin-identity" class="identity-pill">Cloudflare Access</span>
+    </div>
+  </header>
+
+  <main class="admin-main">
+    <div id="status-banner" class="status-banner" role="status" hidden></div>
+
+    <section class="kpi-grid" aria-label="Key telemetry metrics">
+      <article class="kpi-card kpi-card--live">
+        <span class="kpi-label"><span class="pulse-dot" aria-hidden="true"></span>Active right now</span>
+        <strong class="kpi-value" id="kpi-online">—</strong>
+        <span class="kpi-sub" id="kpi-online-sub">Loading live presence…</span>
+      </article>
+      <article class="kpi-card">
+        <span class="kpi-label">Total watch time</span>
+        <strong class="kpi-value" id="kpi-watch">—</strong>
+        <span class="kpi-sub" id="kpi-watch-sub">—</span>
+      </article>
+      <article class="kpi-card">
+        <span class="kpi-label">Anonymous users</span>
+        <strong class="kpi-value" id="kpi-users">—</strong>
+        <span class="kpi-sub" id="kpi-users-sub">—</span>
+      </article>
+      <article class="kpi-card">
+        <span class="kpi-label">Data streamed</span>
+        <strong class="kpi-value" id="kpi-bytes">—</strong>
+        <span class="kpi-sub" id="kpi-bytes-sub">—</span>
+      </article>
+      <article class="kpi-card">
+        <span class="kpi-label">Stability &amp; crashes</span>
+        <strong class="kpi-value" id="kpi-crashes">—</strong>
+        <span class="kpi-sub" id="kpi-crashes-sub">—</span>
+      </article>
+      <article class="kpi-card">
+        <span class="kpi-label">Peak usage hour</span>
+        <strong class="kpi-value" id="kpi-peak">—</strong>
+        <span class="kpi-sub" id="kpi-peak-sub">—</span>
+      </article>
+    </section>
+
+    <section class="charts-grid" aria-label="Usage trends">
+      <article class="panel panel--wide">
+        <div class="panel-head">
+          <div>
+            <h2>Daily trend</h2>
+            <p id="daily-subtitle">Anonymous activity over the selected period</p>
+          </div>
+          <div class="metric-tabs" role="group" aria-label="Daily chart metric">
+            <button type="button" class="metric-tab is-active" data-metric="watchHours">Watch hrs</button>
+            <button type="button" class="metric-tab" data-metric="activeUsers">DAU</button>
+            <button type="button" class="metric-tab" data-metric="sessions">Sessions</button>
+            <button type="button" class="metric-tab" data-metric="bytesGb">Data (GB)</button>
+            <button type="button" class="metric-tab" data-metric="crashes">Crashes</button>
+          </div>
+        </div>
+        <div id="daily-chart" class="chart-stage" aria-label="Daily telemetry bar chart"></div>
+      </article>
+
+      <article class="panel">
+        <div class="panel-head">
+          <div>
+            <h2>Peak hours (local time)</h2>
+            <p>When viewers watch Freaky IPTV across 00:00–23:00</p>
+          </div>
+        </div>
+        <div id="hourly-chart" class="chart-stage chart-stage--compact" aria-label="Hourly activity distribution"></div>
+        <div class="weekday-strip" id="weekday-chart" aria-label="Day of week distribution"></div>
+      </article>
+    </section>
+
+    <section class="breakdowns-grid" aria-label="Health, platforms and adoption">
+      <article class="panel">
+        <div class="panel-head">
+          <div>
+            <h2>Player health &amp; engines</h2>
+            <p id="player-health-sub">Startup latency, stalls &amp; failure codes</p>
+          </div>
+        </div>
+        <div class="mini-stats" id="player-health-metrics"></div>
+        <h3 class="sub-heading">Playback engines</h3>
+        <div class="bar-list" id="list-engines"></div>
+        <h3 class="sub-heading">Failure codes</h3>
+        <div class="bar-list" id="list-failures"></div>
+        <h3 class="sub-heading">Traffic measurement source</h3>
+        <div class="bar-list" id="list-bytes-sources"></div>
+      </article>
+
+      <article class="panel">
+        <div class="panel-head">
+          <div>
+            <h2>Versions &amp; platforms</h2>
+            <p>Active installations by release, OS and package</p>
+          </div>
+        </div>
+        <h3 class="sub-heading">App versions</h3>
+        <div class="bar-list" id="list-versions"></div>
+        <h3 class="sub-heading">OS &amp; architecture</h3>
+        <div class="bar-list" id="list-platforms"></div>
+        <h3 class="sub-heading">Distribution format</h3>
+        <div class="bar-list" id="list-distributions"></div>
+        <h3 class="sub-heading">Countries (edge header, no IPs)</h3>
+        <div class="bar-list" id="list-countries"></div>
+      </article>
+
+      <article class="panel">
+        <div class="panel-head">
+          <div>
+            <h2>Features &amp; preferences</h2>
+            <p>Anonymous adoption without playlist content</p>
+          </div>
+        </div>
+        <h3 class="sub-heading">Feature usage</h3>
+        <div class="bar-list" id="list-features"></div>
+        <h3 class="sub-heading">Playlist size buckets</h3>
+        <div class="bar-list" id="list-playlists"></div>
+        <h3 class="sub-heading">Language &amp; theme</h3>
+        <div class="split-lists">
+          <div class="bar-list" id="list-locales"></div>
+          <div class="bar-list" id="list-themes"></div>
+        </div>
+      </article>
+    </section>
+
+    <section class="panel crashes-panel" aria-label="Sanitized crash reports">
+      <div class="panel-head">
+        <div>
+          <h2>Crash reports</h2>
+          <p>Grouped by signature · Auto-pruned after 90 days · URLs &amp; user paths stripped</p>
+        </div>
+        <span class="badge-muted" id="crash-count-badge">0 groups</span>
+      </div>
+      <div id="crashes-list" class="crashes-list"></div>
+    </section>
+  </main>
+
+  <footer class="admin-footer">
+    <span>Freaky IPTV · 100% Anonymous Telemetry (Zero persistent user IDs · Zero IP storage)</span>
+    <span id="last-updated">—</span>
+  </footer>
+</body>
+</html>

@@ -34,6 +34,7 @@ const { createTaskQueue } = require('./electron/taskQueue.cjs');
 const { openStreamingHttpRequest } = require('./electron/streamingHttpCore.cjs');
 const { compareVersions, isTrustedGithubAssetUrl, isTrustedGithubRedirectUrl, PROJECT_OWNER, PROJECT_REPOSITORY, selectReleaseCandidate } = require('./electron/updateCore.cjs');
 const { getFfmpegProbeArgs, getFfmpegProxyModes, getNativeRuntimeDirectory, getNextFfmpegProxyMode, resolvePlatformDirectories } = require('./electron/platformCore.cjs');
+const { DEFAULT_TELEMETRY_BASE_URL, PRIVACY_POLICY_URL, createTelemetryController } = require('./electron/telemetryCore.cjs');
 
 // Keep all application-owned state under the platform's standard application
 // data directory. Tests can isolate this with FREAKYIPTV_DATA_DIR.
@@ -74,7 +75,7 @@ const PROJECT_URL = 'https://github.com/guirosmaninho/freaky-iptv';
 const NEW_ISSUE_URL = 'https://github.com/guirosmaninho/freaky-iptv/issues/new';
 const GITHUB_RELEASES_URL = `${PROJECT_URL}/releases/latest`;
 const GITHUB_LATEST_RELEASE_URL = `https://api.github.com/repos/${PROJECT_OWNER}/${PROJECT_REPOSITORY}/releases/latest`;
-const ALLOWED_EXTERNAL_URLS = new Set([PROJECT_URL, NEW_ISSUE_URL, GITHUB_RELEASES_URL]);
+const ALLOWED_EXTERNAL_URLS = new Set([PROJECT_URL, NEW_ISSUE_URL, GITHUB_RELEASES_URL, PRIVACY_POLICY_URL]);
 const TRUSTED_LOCAL_MEDIA_URLS = new Set();
 const networkDnsCache = new Map();
 
@@ -91,6 +92,64 @@ const dataStore = createDataStore({
   legacyCacheFile: CACHE_FILE
 });
 let dataRecoveryNotice = null;
+
+function resolveTelemetryDistribution() {
+  if (!app.isPackaged) return 'dev';
+  if (process.platform === 'win32') return process.env.PORTABLE_EXECUTABLE_FILE ? 'portable' : 'nsis';
+  if (process.platform === 'darwin') return 'dmg';
+  return 'unknown';
+}
+
+function resolveTelemetryEndpointBase() {
+  if (app.isPackaged) return DEFAULT_TELEMETRY_BASE_URL;
+  const override = typeof process.env.FREAKYIPTV_TELEMETRY_ENDPOINT === 'string'
+    ? process.env.FREAKYIPTV_TELEMETRY_ENDPOINT.trim()
+    : '';
+  return override;
+}
+
+const telemetryController = createTelemetryController({
+  dataDir: DATA_DIR,
+  appVersion: app.getVersion(),
+  platform: process.platform,
+  arch: process.arch,
+  distribution: resolveTelemetryDistribution(),
+  endpointBase: resolveTelemetryEndpointBase()
+});
+
+function applyTelemetrySettings(settings) {
+  telemetryController.updateContext({
+    locale: settings?.language || 'system',
+    theme: settings?.appearance || 'system',
+    hasEpg: Boolean(settings?.epgUrl && String(settings.epgUrl).trim()),
+    discordRpcEnabled: settings?.discordRpcEnabled !== false
+  });
+  telemetryController.setPreferences({
+    telemetryEnabled: settings?.telemetryEnabled === true,
+    crashReportsEnabled: settings?.crashReportsEnabled === true
+  });
+}
+
+process.on('uncaughtException', (error) => {
+  console.error('Uncaught exception in main process:', error);
+  void telemetryController.recordCrash({
+    kind: 'main-uncaught',
+    name: error?.name || 'Error',
+    message: error?.message || String(error),
+    stack: error?.stack || ''
+  }, { immediate: false });
+});
+
+process.on('unhandledRejection', (reason) => {
+  console.error('Unhandled rejection in main process:', reason);
+  const error = reason instanceof Error ? reason : new Error(String(reason || 'Unhandled rejection'));
+  void telemetryController.recordCrash({
+    kind: 'main-rejection',
+    name: error.name || 'UnhandledRejection',
+    message: error.message,
+    stack: error.stack || ''
+  }, { immediate: true });
+});
 
 // --- Discord Rich Presence State (declared early so applyDiscordSettings can reference them at startup) ---
 let discordRpcSocket = null;
@@ -252,7 +311,10 @@ function serializeSettingsForDisk(settings) {
     RecordingDirectory: settings.recordingDirectory || DEFAULT_RECORDING_DIR,
     RecordingMode: 'source-mkv',
     OpenedReviewIds: normalizeOpenedReviewIds(settings.openedReviewIds),
-    DismissedReviewIds: normalizeOpenedReviewIds(settings.dismissedReviewIds)
+    DismissedReviewIds: normalizeOpenedReviewIds(settings.dismissedReviewIds),
+    TelemetryConsent: ['undecided', 'accepted', 'declined'].includes(settings.telemetryConsent) ? settings.telemetryConsent : 'undecided',
+    TelemetryEnabled: settings.telemetryEnabled === true,
+    CrashReportsEnabled: settings.crashReportsEnabled === true
   };
 }
 
@@ -284,7 +346,10 @@ function loadSettingsFromFile() {
       recordingDirectory: DEFAULT_RECORDING_DIR,
       recordingMode: 'source-mkv',
       openedReviewIds: [],
-      dismissedReviewIds: []
+      dismissedReviewIds: [],
+      telemetryConsent: 'undecided',
+      telemetryEnabled: false,
+      crashReportsEnabled: false
     };
   }
   try {
@@ -321,7 +386,12 @@ function loadSettingsFromFile() {
       recordingDirectory: typeof data.RecordingDirectory === 'string' && data.RecordingDirectory ? data.RecordingDirectory : DEFAULT_RECORDING_DIR,
       recordingMode: 'source-mkv',
       openedReviewIds: normalizeOpenedReviewIds(data.OpenedReviewIds || data.openedReviewIds),
-      dismissedReviewIds: normalizeOpenedReviewIds(data.DismissedReviewIds || data.dismissedReviewIds)
+      dismissedReviewIds: normalizeOpenedReviewIds(data.DismissedReviewIds || data.dismissedReviewIds),
+      telemetryConsent: ['undecided', 'accepted', 'declined'].includes(data.TelemetryConsent || data.telemetryConsent)
+        ? (data.TelemetryConsent || data.telemetryConsent)
+        : 'undecided',
+      telemetryEnabled: (data.TelemetryEnabled ?? data.telemetryEnabled) === true,
+      crashReportsEnabled: (data.CrashReportsEnabled ?? data.crashReportsEnabled) === true
     };
   } catch (err) {
     console.error('Failed to load settings:', err);
@@ -345,7 +415,10 @@ function loadSettingsFromFile() {
       recordingDirectory: DEFAULT_RECORDING_DIR,
       recordingMode: 'source-mkv',
       openedReviewIds: [],
-      dismissedReviewIds: []
+      dismissedReviewIds: [],
+      telemetryConsent: 'undecided',
+      telemetryEnabled: false,
+      crashReportsEnabled: false
     };
   }
 }
@@ -364,6 +437,7 @@ registerTrustedHandle('save-settings', (event, settings) => {
       settings.discordShowArtwork,
       settings.discordClientId
     );
+    applyTelemetrySettings(settings);
     return true;
   } catch (err) {
     console.error('Failed to save settings:', err);
@@ -379,7 +453,8 @@ registerTrustedHandle('patch-settings', async (event, patch) => {
     assertPlainObject(patch, 'Settings patch');
     const allowedKeys = new Set([
       'volume', 'appearance', 'language', 'discordRpcEnabled',
-      'discordShowChannel', 'discordShowProgram', 'discordShowArtwork'
+      'discordShowChannel', 'discordShowProgram', 'discordShowArtwork',
+      'telemetryConsent', 'telemetryEnabled', 'crashReportsEnabled'
     ]);
     for (const key of Object.keys(patch)) {
       if (!allowedKeys.has(key)) throw new TypeError(`Unsupported settings patch '${key}'.`);
@@ -398,6 +473,7 @@ registerTrustedHandle('patch-settings', async (event, patch) => {
         next.discordShowArtwork,
         next.discordClientId
       );
+      applyTelemetrySettings(next);
       saved = next;
     });
     settingsPatchQueue = runPatch;
@@ -591,10 +667,13 @@ function validateSettingsPayload(settings) {
   if (settings.volume !== undefined && (!Number.isFinite(settings.volume) || settings.volume < 0 || settings.volume > 100)) {
     throw new TypeError('Volume must be between 0 and 100.');
   }
-  for (const key of ['discordRpcEnabled', 'discordShowChannel', 'discordShowProgram', 'discordShowArtwork']) {
+  for (const key of ['discordRpcEnabled', 'discordShowChannel', 'discordShowProgram', 'discordShowArtwork', 'telemetryEnabled', 'crashReportsEnabled']) {
     if (settings[key] !== undefined && typeof settings[key] !== 'boolean') {
       throw new TypeError(`${key} must be a boolean.`);
     }
+  }
+  if (settings.telemetryConsent !== undefined && !['undecided', 'accepted', 'declined'].includes(settings.telemetryConsent)) {
+    throw new TypeError('Telemetry consent must be undecided, accepted, or declined.');
   }
   assertBoundedString(settings.recordingDirectory, 'Recording directory', 4096, true);
   if (settings.recordingDirectory) assertWritableDirectory(settings.recordingDirectory);
@@ -1300,16 +1379,21 @@ registerTrustedHandle('export-backup', async (event, password) => {
   });
   if (result.canceled || !result.filePath) return { ok: false, canceled: true };
   try {
+    const exportedSettings = { ...loadSettingsFromFile() };
+    delete exportedSettings.telemetryConsent;
+    delete exportedSettings.telemetryEnabled;
+    delete exportedSettings.crashReportsEnabled;
     const payload = {
       schemaVersion: 2,
       appVersion: app.getVersion(),
       createdAtUtc: new Date().toISOString(),
-      settings: loadSettingsFromFile(),
+      settings: exportedSettings,
       history: await dataStore.loadHistory(),
       reminders: await dataStore.loadReminders()
     };
     const envelope = await encryptBackup(payload, password);
     writeJsonAtomic(result.filePath, envelope);
+    void telemetryController.recordFeatureEvent('backup-export');
     return { ok: true, path: result.filePath };
   } catch (error) {
     return { ok: false, error: error instanceof Error ? error.message : 'Backup export failed.' };
@@ -1336,6 +1420,10 @@ registerTrustedHandle('import-backup', async (event, password) => {
     const merged = mergeImportedData(current, imported);
     delete merged.settings.preferredStreamMode;
     merged.settings.recordingMode = 'source-mkv';
+    // Privacy consent stays local to each device rather than migrating across backups.
+    merged.settings.telemetryConsent = current.settings.telemetryConsent;
+    merged.settings.telemetryEnabled = current.settings.telemetryEnabled;
+    merged.settings.crashReportsEnabled = current.settings.crashReportsEnabled;
     const warnings = [];
     if (!fs.existsSync(merged.settings.recordingDirectory || '')) {
       merged.settings.recordingDirectory = DEFAULT_RECORDING_DIR;
@@ -1359,6 +1447,8 @@ registerTrustedHandle('import-backup', async (event, password) => {
       merged.settings.discordShowArtwork,
       merged.settings.discordClientId
     );
+    applyTelemetrySettings(merged.settings);
+    void telemetryController.recordFeatureEvent('backup-import');
     return { ok: true, settings: merged.settings, historyCount: merged.history.length, requiresSync: true, warnings };
   } catch (error) {
     if (snapshotDir) restoreSafetySnapshot(snapshotDir);
@@ -1395,6 +1485,7 @@ registerTrustedHandle('capture-playback-frame', async (event, request) => {
     clipboardError = error;
   }
   if (!outputPath && clipboardError) return { ok: false, error: 'The screenshot could not be saved or copied.' };
+  void telemetryController.recordFeatureEvent('screenshot');
   return {
     ok: true,
     path: outputPath,
@@ -1487,6 +1578,7 @@ async function stopSourceRecording() {
       recordingStopPromise = null;
       recordingRelayId = null;
       const failed = forced || (code !== 0 && code !== null);
+      void telemetryController.recordFeatureEvent(failed ? 'recording-failed' : 'recording-completed');
       resolve(emitRecordingState(failed
         ? { status: 'failed', error: 'FFmpeg could not finalize the recording. The partial file was preserved.' }
         : { status: 'completed', error: null }));
@@ -1539,8 +1631,10 @@ registerTrustedHandle('start-source-recording', async (event, request) => {
     recordingRelayId = null;
     if (recordingState.status === 'finalizing') return;
     if (code === 0) {
+      void telemetryController.recordFeatureEvent('recording-completed');
       emitRecordingState({ status: 'completed', error: null });
     } else {
+      void telemetryController.recordFeatureEvent('recording-failed');
       emitRecordingState({ status: 'failed', error: errorText || `FFmpeg exited with code ${code}.` });
     }
   });
@@ -1826,6 +1920,60 @@ registerTrustedHandle('export-diagnostics', async () => {
   const report = { ...getDiagnosticReport(), database: await dataStore.storageHealth() };
   await fs.promises.writeFile(result.filePath, JSON.stringify(report, null, 2), 'utf8');
   return { ok: true };
+});
+
+registerTrustedHandle('get-telemetry-prompt-eligible', () => {
+  const settings = loadSettingsFromFile();
+  if (settings.telemetryConsent !== 'undecided') return false;
+  if (process.env.FREAKYIPTV_E2E === '1' && process.env.FREAKYIPTV_TELEMETRY_PROMPT !== '1') {
+    return false;
+  }
+  return true;
+});
+
+registerTrustedHandle('get-telemetry-preview', () => {
+  return telemetryController.getSamplePayload();
+});
+
+registerTrustedHandle('telemetry-update-context', (_event, context) => {
+  assertPlainObject(context, 'Telemetry context');
+  telemetryController.updateContext(context);
+  return true;
+});
+
+registerTrustedHandle('telemetry-playback-state', (_event, state) => {
+  assertPlainObject(state, 'Telemetry playback state');
+  telemetryController.setPlaybackState(state);
+  return true;
+});
+
+registerTrustedHandle('telemetry-playback-bytes', (_event, sessionId, bytes, source) => {
+  assertBoundedString(sessionId, 'Telemetry session id', 128, true);
+  telemetryController.recordPlaybackBytes(sessionId || '', bytes, source);
+  return true;
+});
+
+registerTrustedHandle('telemetry-playback-session', async (_event, summary) => {
+  assertPlainObject(summary, 'Telemetry playback summary');
+  await telemetryController.recordPlaybackSession(summary);
+  return true;
+});
+
+registerTrustedHandle('telemetry-feature-event', async (_event, feature) => {
+  assertBoundedString(feature, 'Telemetry feature', 64);
+  await telemetryController.recordFeatureEvent(feature);
+  return true;
+});
+
+registerTrustedHandle('telemetry-report-crash', async (_event, crash) => {
+  assertPlainObject(crash, 'Telemetry crash report');
+  await telemetryController.recordCrash({
+    kind: crash.kind === 'renderer-rejection' ? 'renderer-rejection' : 'renderer-error',
+    name: typeof crash.name === 'string' ? crash.name.slice(0, 80) : 'Error',
+    message: typeof crash.message === 'string' ? crash.message.slice(0, 500) : '',
+    stack: typeof crash.stack === 'string' ? crash.stack.slice(0, 3000) : ''
+  }, { immediate: true });
+  return true;
 });
 
 function parseRawHttpHeaders(headerText) {
@@ -3201,6 +3349,7 @@ function prepareAppQuit() {
   appQuitPreparation = (async () => {
     try {
       await stopSourceRecording();
+      await telemetryController.flushOnQuit({ timeoutMs: 1200 });
       await dataStore.close();
     } catch {
       console.error('Failed to finish local shutdown cleanup.');
@@ -3467,7 +3616,7 @@ app.whenReady().then(async () => {
 
   createWindow();
 
-  // Initialize Discord RPC settings
+  // Initialize Discord RPC and anonymous opt-in telemetry settings
   const settings = loadSettingsFromFile();
   applyDiscordSettings(
     settings.discordRpcEnabled,
@@ -3476,6 +3625,28 @@ app.whenReady().then(async () => {
     settings.discordShowArtwork,
     settings.discordClientId
   );
+  applyTelemetrySettings(settings);
+  if (dataRecoveryNotice) {
+    void telemetryController.recordFeatureEvent('sqlite-recovered');
+  }
+
+  app.on('render-process-gone', (_event, _webContents, details) => {
+    void telemetryController.recordCrash({
+      kind: 'renderer-gone',
+      name: 'RenderProcessGone',
+      message: `reason=${details?.reason || 'unknown'} exitCode=${details?.exitCode ?? 'unknown'}`,
+      stack: ''
+    }, { immediate: true });
+  });
+
+  app.on('child-process-gone', (_event, details) => {
+    void telemetryController.recordCrash({
+      kind: 'child-process-gone',
+      name: 'ChildProcessGone',
+      message: `type=${details?.type || 'unknown'} reason=${details?.reason || 'unknown'} exitCode=${details?.exitCode ?? 'unknown'}`,
+      stack: ''
+    }, { immediate: true });
+  });
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();

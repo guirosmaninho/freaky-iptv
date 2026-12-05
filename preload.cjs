@@ -56,6 +56,14 @@ contextBridge.exposeInMainWorld('electron', {
   deleteRecording: (id) => ipcRenderer.invoke('delete-recording', id),
   getDiagnostics: () => ipcRenderer.invoke('get-diagnostics'),
   exportDiagnostics: () => ipcRenderer.invoke('export-diagnostics'),
+  getTelemetryPromptEligible: () => ipcRenderer.invoke('get-telemetry-prompt-eligible'),
+  getTelemetryPreview: () => ipcRenderer.invoke('get-telemetry-preview'),
+  updateTelemetryContext: (context) => ipcRenderer.invoke('telemetry-update-context', context),
+  setTelemetryPlaybackState: (state) => ipcRenderer.invoke('telemetry-playback-state', state),
+  recordTelemetryPlaybackBytes: (sessionId, bytes, source) => ipcRenderer.invoke('telemetry-playback-bytes', sessionId, bytes, source),
+  recordTelemetryPlaybackSession: (summary) => ipcRenderer.invoke('telemetry-playback-session', summary),
+  recordTelemetryFeatureEvent: (feature) => ipcRenderer.invoke('telemetry-feature-event', feature),
+  reportTelemetryCrash: (crash) => ipcRenderer.invoke('telemetry-report-crash', crash),
   onRecordingStateChange: (callback) => {
     const listener = (_event, state) => callback(state);
     ipcRenderer.on('recording-state-changed', listener);

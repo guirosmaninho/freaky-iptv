@@ -132,3 +132,6 @@
 .settings-zero-option input { accent-color: var(--ui-accent); }
 .settings-number-controls > .text-input { width: 120px; }
 .settings-switch-row { align-items: center; }
+.settings-telemetry-summary { margin: 0; color: var(--ui-text-secondary); font-size: 12px; line-height: 1.5; }
+.settings-telemetry-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.settings-telemetry-preview { margin: 0; max-height: 260px; overflow: auto; }

@@ -340,3 +340,183 @@
   .stats-page .stats-summary-card:nth-child(odd) { border-left: 0 !important; }
   .stats-page .stats-summary-card:nth-child(n + 3) { border-top: 1px solid var(--ui-border); }
 }
+
+/* First-launch anonymous telemetry opt-in dialog */
+.telemetry-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 900;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: rgba(0, 0, 0, 0.72);
+}
+:root[data-theme="light"] .telemetry-modal-backdrop {
+  background: rgba(16, 18, 24, 0.42);
+}
+.telemetry-modal {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  width: min(640px, 100%);
+  max-height: calc(100vh - 48px);
+  overflow-y: auto;
+  padding: 26px 28px;
+  border: 1px solid var(--ui-border);
+  border-radius: var(--ui-radius-card);
+  background: var(--ui-surface-1);
+  color: var(--ui-text-primary);
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.48);
+}
+.telemetry-modal-header {
+  display: flex;
+  align-items: flex-start;
+  gap: 16px;
+}
+.telemetry-modal-brand {
+  display: grid;
+  place-items: center;
+  flex: 0 0 48px;
+  width: 48px;
+  height: 48px;
+  border: 1px solid var(--ui-border);
+  border-radius: 12px;
+  background: var(--ui-canvas);
+  overflow: hidden;
+}
+.telemetry-modal-brand img {
+  width: 40px;
+  height: 40px;
+  object-fit: contain;
+}
+.telemetry-modal-heading {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+.telemetry-modal-badge {
+  align-self: flex-start;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: var(--ui-accent-soft);
+  color: var(--ui-accent);
+  font-size: 11px;
+  font-weight: 650;
+  letter-spacing: 0.02em;
+}
+.telemetry-modal-heading h2 {
+  margin: 0;
+  font-size: 21px;
+  line-height: 26px;
+  font-weight: 650;
+  letter-spacing: -0.025em;
+  color: var(--ui-text-primary);
+}
+.telemetry-modal-heading p {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--ui-text-secondary);
+}
+.telemetry-modal-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+.telemetry-modal-column {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 15px 16px;
+  border: 1px solid var(--ui-border);
+  border-radius: 12px;
+  background: var(--ui-canvas);
+}
+.telemetry-modal-column h3 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  font-size: 13px;
+  font-weight: 650;
+  color: var(--ui-text-primary);
+}
+.telemetry-modal-column h3 svg {
+  flex: 0 0 auto;
+  color: var(--ui-accent);
+}
+.telemetry-modal-column--blocked h3 svg {
+  color: var(--ui-danger);
+}
+.telemetry-modal-column ul {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  color: var(--ui-text-secondary);
+  font-size: 12px;
+  line-height: 1.45;
+}
+.telemetry-modal-note {
+  margin: 0;
+  font-size: 12px;
+  color: var(--ui-text-tertiary);
+}
+.telemetry-modal-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding-top: 16px;
+  border-top: 1px solid var(--ui-border);
+  flex-wrap: wrap;
+}
+.telemetry-modal-link {
+  padding: 6px 0;
+  border: 0;
+  background: transparent;
+  color: var(--ui-accent);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.telemetry-modal-link:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.telemetry-modal-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.telemetry-modal-actions .btn-primary,
+.telemetry-modal-actions .btn-secondary {
+  min-height: 38px;
+  padding: 0 16px;
+  border-radius: var(--ui-radius-control);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.telemetry-modal-actions .btn-primary {
+  background: var(--ui-accent);
+  color: var(--ui-primary-ink);
+  border: 1px solid transparent;
+}
+.telemetry-modal-actions .btn-secondary {
+  background: var(--ui-surface-2);
+  color: var(--ui-text-primary);
+  border: 1px solid var(--ui-control-border);
+}
+.telemetry-modal-actions .btn-secondary:hover {
+  background: var(--ui-surface-hover);
+}
+@media (max-width: 640px) {
+  .telemetry-modal { padding: 20px; gap: 16px; }
+  .telemetry-modal-grid { grid-template-columns: 1fr; }
+  .telemetry-modal-footer { flex-direction: column; align-items: stretch; }
+  .telemetry-modal-actions { justify-content: flex-end; }
+}

@@ -58,7 +58,7 @@ Browse favourites and recent channels, set programme reminders, and review your 
 
 ## Privacy and support
 
-The app keeps viewing history and recordings on your device and uses system-backed encryption for source credentials. Use a password-encrypted backup to move your settings between devices.
+The app keeps viewing history and recordings on your device and uses system-backed encryption for source credentials. Anonymous usage statistics and crash reports are strictly **opt-in** (off by default, offered once on first launch, and toggleable anytime in **Settings → Privacy** with a live payload preview — never sending playlist/EPG URLs, channel names, viewing history, IPs or device IDs). See the [privacy policy](https://freakyiptv.guirosmaninho.com/privacy). Use a password-encrypted backup to move your settings between devices.
 
 For reproducible bugs, [open a GitHub issue](https://github.com/guirosmaninho/freaky-iptv/issues/new). Keep private playlist and guide links, credentials and viewing data out of public reports. To report a vulnerability, follow the [security policy](SECURITY.md).
 

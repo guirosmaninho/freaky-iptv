@@ -3,8 +3,10 @@ import { setAppLanguage } from './services/i18n';
 import React, { lazy, startTransition, Suspense, useCallback, useState, useEffect, useEffectEvent, useMemo, useRef } from 'react';
 import { Sidebar } from './components/Sidebar';
 import { HomeTab } from './components/HomeTab';
+import { TelemetryConsentModal } from './components/TelemetryConsentModal';
 import type { SettingsSavePayload } from './components/SettingsTab';
-import type { AvailableReview, Channel, EPGProgram, EpgGuide, AppSettings, WatchSession, CacheSnapshot, StorageInfo, PlaybackSessionEvent, UiTheme, AppLanguage, Reminder } from './types';
+import type { AvailableReview, Channel, EPGProgram, EpgGuide, AppSettings, WatchSession, CacheSnapshot, StorageInfo, PlaybackSessionEvent, UiTheme, AppLanguage, Reminder, TelemetryConsent } from './types';
+import { classifyPlaybackFailure } from './services/playbackFailure';
 import { downloadAndParseM3U } from './services/m3uParser';
 import { CACHE_PARSER_VERSION, CACHE_SCHEMA_VERSION, emptyGuide, guideEndsAt, restoreSourceCache, retainMissingSchedules, sourceRefreshNeeds, type CachedSources } from './services/sourceCache';
 import { downloadAndParseEPG } from './services/epgDownload';
@@ -211,6 +213,13 @@ export const App: React.FC = () => {
   const [discordShowProgram, setDiscordShowProgram] = useState(true);
   const [discordShowArtwork, setDiscordShowArtwork] = useState(true);
   const [discordClientId, setDiscordClientId] = useState('1514411481259577364');
+
+  // Anonymous opt-in telemetry settings
+  const [telemetryConsent, setTelemetryConsent] = useState<TelemetryConsent>('undecided');
+  const [telemetryEnabled, setTelemetryEnabled] = useState(false);
+  const [crashReportsEnabled, setCrashReportsEnabled] = useState(false);
+  const [showTelemetryPrompt, setShowTelemetryPrompt] = useState(false);
+  const [savingTelemetryConsent, setSavingTelemetryConsent] = useState(false);
   
 
   // Channels and EPG guide data
@@ -404,6 +413,46 @@ export const App: React.FC = () => {
     watchHistoryRef.current = watchHistory;
   }, [watchHistory]);
 
+  // Sync non-identifying context to the host telemetry controller
+  useEffect(() => {
+    void window.electron.updateTelemetryContext({
+      locale: language,
+      theme: appearance,
+      hasEpg: Boolean(epgUrl.trim()),
+      channelCount: rawChannels.length,
+      discordRpcEnabled
+    }).catch(() => {});
+  }, [appearance, discordRpcEnabled, epgUrl, language, rawChannels.length]);
+
+  // Forward sanitized unhandled renderer crashes to the host crash reporter (no-op unless opted in)
+  useEffect(() => {
+    const handleWindowError = (event: ErrorEvent) => {
+      const error = event.error instanceof Error ? event.error : null;
+      void window.electron.reportTelemetryCrash({
+        kind: 'renderer-error',
+        name: error?.name || 'Error',
+        message: error?.message || event.message || 'Unhandled renderer error',
+        stack: error?.stack || ''
+      }).catch(() => {});
+    };
+    const handleUnhandledRejection = (event: PromiseRejectionEvent) => {
+      const reason = event.reason;
+      const error = reason instanceof Error ? reason : null;
+      void window.electron.reportTelemetryCrash({
+        kind: 'renderer-rejection',
+        name: error?.name || 'UnhandledRejection',
+        message: error?.message || (typeof reason === 'string' ? reason : 'Unhandled promise rejection'),
+        stack: error?.stack || ''
+      }).catch(() => {});
+    };
+    window.addEventListener('error', handleWindowError);
+    window.addEventListener('unhandledrejection', handleUnhandledRejection);
+    return () => {
+      window.removeEventListener('error', handleWindowError);
+      window.removeEventListener('unhandledrejection', handleUnhandledRejection);
+    };
+  }, []);
+
   const availableReviews = useMemo(
     () => computeAvailableReviews(watchHistory, new Date(reviewClockMs), qualityMappings),
     // eslint-disable-next-line react-hooks/exhaustive-deps -- Review dates follow the shared language preference.
@@ -437,11 +486,12 @@ export const App: React.FC = () => {
       let loadedGuide = emptyGuide();
       try {
         // A. Load Settings
-        const [settings, cache, history, loadedReminders] = await Promise.all([
+        const [settings, cache, history, loadedReminders, telemetryPromptEligible] = await Promise.all([
           window.electron.loadSettings(),
           window.electron.loadCache(),
           window.electron.loadHistory(),
-          window.electron.loadReminders()
+          window.electron.loadReminders(),
+          window.electron.getTelemetryPromptEligible()
         ]);
         await setAppLanguage(settings.language || 'system');
         setPlaylistUrl(settings.playlistUrl || '');
@@ -472,6 +522,12 @@ export const App: React.FC = () => {
         setDiscordShowProgram(settings.discordShowProgram !== false);
         setDiscordShowArtwork(settings.discordShowArtwork !== false);
         setDiscordClientId(settings.discordClientId || '1514411481259577364');
+        setTelemetryConsent(settings.telemetryConsent || 'undecided');
+        setTelemetryEnabled(settings.telemetryEnabled === true);
+        setCrashReportsEnabled(settings.crashReportsEnabled === true);
+        if (telemetryPromptEligible) {
+          setShowTelemetryPrompt(true);
+        }
 
         // B. Load Cache
         const cached = restoreSourceCache(cache, settings.playlistUrl, settings.epgUrl || '');
@@ -628,11 +684,36 @@ export const App: React.FC = () => {
       recordingDirectory: behaviour?.recordingDirectory ?? recordingDirectory,
       recordingMode: 'source-mkv',
       openedReviewIds: openedReviewIdsRef.current,
-      dismissedReviewIds: dismissedReviewIdsRef.current
+      dismissedReviewIds: dismissedReviewIdsRef.current,
+      telemetryConsent: behaviour?.telemetryEnabled !== undefined || behaviour?.crashReportsEnabled !== undefined
+        ? (telemetryConsent === 'undecided' ? (behaviour.telemetryEnabled || behaviour.crashReportsEnabled ? 'accepted' : 'declined') : telemetryConsent)
+        : telemetryConsent,
+      telemetryEnabled: behaviour?.telemetryEnabled ?? telemetryEnabled,
+      crashReportsEnabled: behaviour?.crashReportsEnabled ?? crashReportsEnabled
     };
     ensureIpcSuccess(await window.electron.saveSettings(settings), 'Failed to save settings.');
     await refreshStorageInfo();
-  }, [appearance, autoRefreshHours, autoplayLastChannel, historyRetentionDays, discordRpcEnabled, discordShowArtwork, discordShowChannel, discordShowProgram, discordClientId, language, recordingDirectory, refreshStorageInfo]);
+  }, [appearance, autoRefreshHours, autoplayLastChannel, crashReportsEnabled, historyRetentionDays, discordRpcEnabled, discordShowArtwork, discordShowChannel, discordShowProgram, discordClientId, language, recordingDirectory, refreshStorageInfo, telemetryConsent, telemetryEnabled]);
+
+  const handleTelemetryConsentDecision = useCallback(async (accepted: boolean) => {
+    setSavingTelemetryConsent(true);
+    try {
+      const nextConsent: TelemetryConsent = accepted ? 'accepted' : 'declined';
+      const result = await window.electron.patchSettings({
+        telemetryConsent: nextConsent,
+        telemetryEnabled: accepted,
+        crashReportsEnabled: accepted
+      });
+      if (result.ok) {
+        setTelemetryConsent(nextConsent);
+        setTelemetryEnabled(accepted);
+        setCrashReportsEnabled(accepted);
+        setShowTelemetryPrompt(false);
+      }
+    } finally {
+      setSavingTelemetryConsent(false);
+    }
+  }, []);
 
   const handleOpenReview = useCallback(async (review: AvailableReview) => {
     const nextOpenedReviewIds = appendOpenedReviewId(openedReviewIdsRef.current, review.period.key);
@@ -869,6 +950,11 @@ export const App: React.FC = () => {
     setAppearance(payload.appearance);
     setLanguage(payload.language);
     setRecordingDirectory(payload.recordingDirectory);
+    if (telemetryConsent === 'undecided') {
+      setTelemetryConsent(payload.telemetryEnabled || payload.crashReportsEnabled ? 'accepted' : 'declined');
+    }
+    setTelemetryEnabled(payload.telemetryEnabled);
+    setCrashReportsEnabled(payload.crashReportsEnabled);
 
     if (retainedHistory.length !== watchHistoryRef.current.length) {
       watchHistoryRef.current = retainedHistory;
@@ -945,6 +1031,9 @@ export const App: React.FC = () => {
       : [...reminders, { id, channelId: channel.id, programmeStartUtc: programme.startUtc, programmeTitle: programme.title, leadMinutes }];
     ensureIpcSuccess(await window.electron.saveReminders(next), 'Failed to save reminder.');
     setReminders(next);
+    if (!existing) {
+      void window.electron.recordTelemetryFeatureEvent('reminder').catch(() => {});
+    }
     setStatusText(existing ? 'Reminder removed.' : `Reminder set for ${leadMinutes} minutes before ${programme.title}.`);
   }, [reminders]);
 
@@ -1082,6 +1171,7 @@ export const App: React.FC = () => {
         session.bytesSource = 'proxy';
       }
       session.failureReason = undefined;
+      void window.electron.setTelemetryPlaybackState({ playing: true, bytesSource: session.bytesSource }).catch(() => {});
       return;
     }
 
@@ -1133,6 +1223,21 @@ export const App: React.FC = () => {
     // Apply a five-second filter to avoid noise in stats
     const completedSession = { ...session };
     activeSessionRef.current = null;
+    void window.electron.setTelemetryPlaybackState?.({ playing: false, bytesSource: completedSession.bytesSource }).catch(() => {});
+    if ((durationMs >= 5000 || completedSession.failureReason) && window.electron.recordTelemetryPlaybackSession) {
+      const failureCode = completedSession.failureReason
+        ? (typeof classifyPlaybackFailure === 'function' ? classifyPlaybackFailure(completedSession.failureReason) : 'unknown')
+        : undefined;
+      void window.electron.recordTelemetryPlaybackSession({
+        playingDurationMs: durationMs,
+        startupLatencyMs: completedSession.startupLatencyMs,
+        bufferingDurationMs: completedSession.bufferingDurationMs,
+        stallCount: completedSession.stallCount,
+        streamMode: completedSession.streamMode,
+        bytesSource: completedSession.bytesSource,
+        failureCode
+      }).catch(() => {});
+    }
 
     const run = sessionFinalizeQueueRef.current.then(async () => {
       if (durationMs >= 5000) {
@@ -1184,6 +1289,7 @@ export const App: React.FC = () => {
     if (session?.sessionId === sessionId) {
       session.bytesConsumed = Math.max(0, Math.round(bytes));
       session.bytesSource = source;
+      void window.electron.recordTelemetryPlaybackBytes(sessionId, session.bytesConsumed, source).catch(() => {});
     }
   }, []);
 
@@ -1430,6 +1536,8 @@ export const App: React.FC = () => {
             initialAppearance={appearance}
             initialLanguage={language}
             initialRecordingDirectory={recordingDirectory}
+            initialTelemetryEnabled={telemetryEnabled}
+            initialCrashReportsEnabled={crashReportsEnabled}
             cacheStatus={t(cacheStatusText)}
             guideStatus={t(guideStatus.text)}
             statusText={t(statusText)}
@@ -1593,6 +1701,13 @@ export const App: React.FC = () => {
           </Suspense>
         )}
       </main>
+      {showTelemetryPrompt && !isLoading && (
+        <TelemetryConsentModal
+          onAccept={() => void handleTelemetryConsentDecision(true)}
+          onDecline={() => void handleTelemetryConsentDecision(false)}
+          isSaving={savingTelemetryConsent}
+        />
+      )}
     </div>
   );
 };

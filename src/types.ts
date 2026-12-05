@@ -49,9 +49,60 @@ export interface EpgGuide {
 export type UiTheme = 'system' | 'light' | 'dark';
 export type AppLanguage = 'system' | 'pt-PT' | 'en';
 export type RecordingMode = 'source-mkv';
+export type TelemetryConsent = 'undecided' | 'accepted' | 'declined';
 export type AdaptiveBufferLevel = 0 | 1 | 2;
 export type PlaybackStatus = 'idle' | 'starting' | 'buffering' | 'recovering' | 'playing' | 'failed';
 export type PlaybackFailureCode = 'authentication' | 'unavailable' | 'timeout' | 'codec' | 'decode' | 'proxy' | 'network' | 'unknown';
+
+export interface TelemetrySamplePreview {
+  endpoint: string;
+  telemetryEnabled: boolean;
+  crashReportsEnabled: boolean;
+  privacyGuarantees: {
+    persistentUserId: boolean;
+    ipAddressStored: boolean;
+    playlistOrEpgUrlsIncluded: boolean;
+    channelOrProgrammeNamesIncluded: boolean;
+  };
+  sampleHeartbeat: Record<string, unknown>;
+}
+
+export interface TelemetryContextUpdate {
+  locale?: AppLanguage;
+  theme?: UiTheme;
+  hasEpg?: boolean;
+  channelCount?: number;
+  discordRpcEnabled?: boolean;
+}
+
+export interface TelemetryPlaybackSummary {
+  playingDurationMs: number;
+  startupLatencyMs?: number;
+  bufferingDurationMs?: number;
+  stallCount?: number;
+  streamMode?: string;
+  bytesSource?: WatchSession['bytesSource'];
+  failureCode?: PlaybackFailureCode;
+}
+
+export interface TelemetryCrashInput {
+  kind: 'renderer-error' | 'renderer-rejection';
+  name: string;
+  message: string;
+  stack?: string;
+}
+
+export type TelemetryFeatureEvent =
+  | 'pip'
+  | 'recording-completed'
+  | 'recording-failed'
+  | 'screenshot'
+  | 'backup-export'
+  | 'backup-import'
+  | 'reminder'
+  | 'update-check'
+  | 'update-downloaded'
+  | 'sqlite-recovered';
 
 export interface AppSettings {
   playlistUrl: string;
@@ -75,6 +126,9 @@ export interface AppSettings {
   recordingMode?: RecordingMode;
   openedReviewIds?: string[];
   dismissedReviewIds?: string[];
+  telemetryConsent?: TelemetryConsent;
+  telemetryEnabled?: boolean;
+  crashReportsEnabled?: boolean;
 }
 
 export type ReviewKind = 'weekly' | 'monthly' | 'annual';
@@ -299,7 +353,7 @@ export interface SettingsEnvelope {
 
 export type SettingsPatch = Partial<Pick<AppSettings,
   'volume' | 'appearance' | 'language' | 'discordRpcEnabled' | 'discordShowChannel' |
-  'discordShowProgram' | 'discordShowArtwork'>>;
+  'discordShowProgram' | 'discordShowArtwork' | 'telemetryConsent' | 'telemetryEnabled' | 'crashReportsEnabled'>>;
 
 export interface Reminder {
   id: string;
@@ -400,6 +454,14 @@ declare global {
     deleteRecording: (id: string) => Promise<{ ok: boolean; error?: string }>;
     getDiagnostics: () => Promise<Record<string, unknown>>;
     exportDiagnostics: () => Promise<{ ok: boolean; canceled?: boolean }>;
+    getTelemetryPromptEligible: () => Promise<boolean>;
+    getTelemetryPreview: () => Promise<TelemetrySamplePreview>;
+    updateTelemetryContext: (context: TelemetryContextUpdate) => Promise<boolean>;
+    setTelemetryPlaybackState: (state: { playing: boolean; bytesSource?: WatchSession['bytesSource'] }) => Promise<boolean>;
+    recordTelemetryPlaybackBytes: (sessionId: string, bytes: number, source: WatchSession['bytesSource']) => Promise<boolean>;
+    recordTelemetryPlaybackSession: (summary: TelemetryPlaybackSummary) => Promise<boolean>;
+    recordTelemetryFeatureEvent: (feature: TelemetryFeatureEvent) => Promise<boolean>;
+    reportTelemetryCrash: (crash: TelemetryCrashInput) => Promise<boolean>;
       onRecordingStateChange: (callback: (state: RecordingState) => void) => () => void;
       downloadText: (url: string) => Promise<string>;
       fetchMediaArtwork: (url: string) => Promise<{ ok: boolean; dataUrl?: string; mimeType?: string }>;

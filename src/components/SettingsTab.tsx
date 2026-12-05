@@ -1,6 +1,6 @@
 import { useI18n } from '../hooks/useI18n';
 import React, { useEffect, useMemo, useState } from 'react';
-import type { AppLanguage, StorageInfo, UiTheme } from '../types';
+import type { AppLanguage, StorageInfo, TelemetrySamplePreview, UiTheme } from '../types';
 import { DiagnosticsTab } from './DiagnosticsTab';
 import { NumberField, SettingsSection, StatusRow } from './settings/SettingsFields';
 import '../settings.css';
@@ -26,6 +26,8 @@ export interface SettingsSavePayload {
   appearance: UiTheme;
   language: AppLanguage;
   recordingDirectory: string;
+  telemetryEnabled: boolean;
+  crashReportsEnabled: boolean;
 }
 
 interface SettingsTabProps {
@@ -43,6 +45,8 @@ interface SettingsTabProps {
   initialAppearance: UiTheme;
   initialLanguage: AppLanguage;
   initialRecordingDirectory: string;
+  initialTelemetryEnabled: boolean;
+  initialCrashReportsEnabled: boolean;
   cacheStatus: string;
   guideStatus: string;
   statusText: string;
@@ -69,7 +73,8 @@ export const SettingsTab: React.FC<SettingsTabProps> = (props) => {
     initialPlaylistUrl, initialEpgUrl, initialQualityMappings, initialAutoRefreshHours,
     initialAutoplayLastChannel, initialHistoryRetentionDays,
     initialDiscordRpcEnabled, initialDiscordShowChannel, initialDiscordShowProgram, initialDiscordShowArtwork, initialDiscordClientId,
-    initialAppearance, initialLanguage, initialRecordingDirectory, cacheStatus, guideStatus, statusText,
+    initialAppearance, initialLanguage, initialRecordingDirectory,
+    initialTelemetryEnabled, initialCrashReportsEnabled, cacheStatus, guideStatus, statusText,
     isLoading, storageInfo, favoritesCount, recentCount, onSave, onSaveAndRefresh,
     onTestSources, onClearCache, onClearHistory, onClearFavorites, onClearRecents,
     onImportBackup, onDirtyChange
@@ -89,6 +94,10 @@ export const SettingsTab: React.FC<SettingsTabProps> = (props) => {
   const [appearance, setAppearance] = useState<UiTheme>(initialAppearance);
   const [language, setLanguage] = useState<AppLanguage>(initialLanguage);
   const [recordingDirectory, setRecordingDirectory] = useState(initialRecordingDirectory);
+  const [telemetryEnabled, setTelemetryEnabled] = useState(initialTelemetryEnabled);
+  const [crashReportsEnabled, setCrashReportsEnabled] = useState(initialCrashReportsEnabled);
+  const [telemetryPreview, setTelemetryPreview] = useState<TelemetrySamplePreview | null>(null);
+  const [showTelemetryPreview, setShowTelemetryPreview] = useState(false);
   const [exportPassword, setExportPassword] = useState('');
   const [exportPasswordConfirmation, setExportPasswordConfirmation] = useState('');
   const [importPassword, setImportPassword] = useState('');
@@ -145,7 +154,9 @@ export const SettingsTab: React.FC<SettingsTabProps> = (props) => {
     discordClientId: initialDiscordClientId.trim(),
     appearance,
     language,
-    recordingDirectory
+    recordingDirectory,
+    telemetryEnabled,
+    crashReportsEnabled
   });
 
   const save = async (syncAfterSave: boolean) => {
@@ -178,6 +189,8 @@ export const SettingsTab: React.FC<SettingsTabProps> = (props) => {
     setAppearance(initialAppearance);
     setLanguage(initialLanguage);
     setRecordingDirectory(initialRecordingDirectory);
+    setTelemetryEnabled(initialTelemetryEnabled);
+    setCrashReportsEnabled(initialCrashReportsEnabled);
     setShowPlaylistUrl(false);
     setShowEpgUrl(false);
     setExportPassword('');
@@ -200,6 +213,16 @@ export const SettingsTab: React.FC<SettingsTabProps> = (props) => {
   const chooseRecordingDirectory = async () => {
     const selected = await window.electron.selectRecordingDirectory();
     if (selected) change(setRecordingDirectory, selected);
+  };
+
+  const toggleTelemetryPreview = async () => {
+    if (showTelemetryPreview) {
+      setShowTelemetryPreview(false);
+      return;
+    }
+    const preview = await window.electron.getTelemetryPreview();
+    setTelemetryPreview(preview);
+    setShowTelemetryPreview(true);
   };
 
   const runDestructiveAction = async (label: string, action: () => Promise<void>, successMessage: string) => {
@@ -278,6 +301,25 @@ export const SettingsTab: React.FC<SettingsTabProps> = (props) => {
           {(['system', 'light', 'dark'] as const).map(option => <button key={option} type="button" role="radio" aria-checked={appearance === option} className={appearance === option ? 'is-selected' : ''} onClick={() => change(setAppearance, option)} disabled={isBusy}>{t(option === 'system' ? 'Use system setting' : option === 'light' ? 'Light' : 'Dark')}</button>)}
         </div>
         <label className="settings-field"><span>{t("Language")}</span><select className="text-input" value={language} onChange={(event) => change(setLanguage, event.target.value as AppLanguage)} disabled={isBusy} aria-label={t("Application language")}><option value="system">{t("Use system language")}</option><option value="pt-PT">{t("Portuguese (Portugal)")}</option><option value="en">{t("English")}</option></select></label>
+      </SettingsSection>}
+
+      {category === 'privacy' && <SettingsSection id="telemetry" title={t("Anonymous telemetry")}>
+        <label className="settings-switch-row"><input type="checkbox" checked={telemetryEnabled} onChange={(event) => change(setTelemetryEnabled, event.target.checked)} disabled={isBusy} /><span><strong>{t("Share anonymous usage statistics")}</strong></span></label>
+        <label className="settings-switch-row"><input type="checkbox" checked={crashReportsEnabled} onChange={(event) => change(setCrashReportsEnabled, event.target.checked)} disabled={isBusy} /><span><strong>{t("Send anonymous crash reports")}</strong></span></label>
+        <p className="settings-telemetry-summary">{t("Never sends playlist URLs, TV guide URLs, channel names, programme titles, viewing history, IP addresses or device IDs.")}</p>
+        <div className="settings-telemetry-actions">
+          <button type="button" className="btn-secondary" onClick={() => void toggleTelemetryPreview()} disabled={isBusy}>
+            {t(showTelemetryPreview ? 'Hide sample payload' : 'Inspect sample payload')}
+          </button>
+          <button type="button" className="btn-secondary" onClick={() => void window.electron.openExternalUrl('https://freakyiptv.guirosmaninho.com/privacy')} disabled={isBusy}>
+            {t('Privacy policy')} ↗
+          </button>
+        </div>
+        {showTelemetryPreview && telemetryPreview && (
+          <pre className="diagnostics-json settings-telemetry-preview" aria-label={t('Anonymous telemetry payload preview')}>
+            {JSON.stringify(telemetryPreview, null, 2)}
+          </pre>
+        )}
       </SettingsSection>}
 
       {category === 'privacy' && <SettingsSection id="integrations" title={t("Integrations")}>

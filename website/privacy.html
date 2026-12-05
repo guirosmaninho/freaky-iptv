@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#090b12">
+  <meta name="description" content="Freaky IPTV privacy policy — 100% anonymous opt-in telemetry, zero tracking identifiers, and local-first IPTV playback.">
+  <link rel="canonical" href="https://freakyiptv.guirosmaninho.com/privacy">
+  <title>Privacy Policy — Freaky IPTV</title>
+  <link rel="icon" href="assets/cat.png" type="image/png">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+  <header class="site-header">
+    <a class="wordmark" href="/" aria-label="Freaky IPTV home"><img src="assets/cat.png" alt=""><span>FREAKY<span class="wordmark-accent">IPTV</span></span></a>
+    <nav aria-label="Main navigation"><a href="/#stats">Live stats</a><a href="/#inside">Explore</a><a href="/#features">Features</a><a href="/#questions">FAQ</a></nav>
+    <a class="header-link" href="https://github.com/guirosmaninho/freaky-iptv/releases/latest">Get the app <span aria-hidden="true">↗</span></a>
+  </header>
+  <main id="main" class="privacy-page section-pad">
+    <p class="section-label">Privacy first · GDPR &amp; ePrivacy aligned</p>
+    <h1>PRIVACY <span>POLICY.</span></h1>
+    <p class="privacy-lead">Freaky IPTV keeps your playlists, programme guides, viewing history, favourites and recordings on your device. Anonymous telemetry is strictly <strong>opt-in</strong> and off by default.</p>
+
+    <section class="privacy-grid" aria-label="Telemetry summary">
+      <article class="privacy-card">
+        <h2>What is shared (only if you opt in)</h2>
+        <ul>
+          <li><strong>Watch time &amp; data volume:</strong> incremental seconds watched and approximate bytes transferred.</li>
+          <li><strong>Active usage &amp; local peak hours:</strong> local hour bucket (0–23), weekday (0–6), and boolean period flags computed locally so we can count daily/weekly/monthly active users without any user ID.</li>
+          <li><strong>Live online count:</strong> an ephemeral random token generated in RAM on launch and discarded when the app closes (expired after 7 minutes on the server).</li>
+          <li><strong>Player health:</strong> playback engine used (<code>native</code>, <code>hls</code>, <code>mpegts</code>, <code>proxy-copy</code>, <code>proxy-hardware</code>), startup latency, stall counts, and generic failure codes.</li>
+          <li><strong>App environment &amp; features:</strong> app version, operating system, CPU architecture, installer type, language, theme, coarse playlist size bucket (e.g. <code>100-999</code>), and booleans for EPG / Discord RPC / feature usage.</li>
+          <li><strong>Crash reports (separate switch):</strong> error type and sanitized stack trace with all user paths, URLs, emails, tokens and IPs stripped before leaving your device.</li>
+        </ul>
+      </article>
+
+      <article class="privacy-card privacy-card--never">
+        <h2>What is never collected</h2>
+        <ul>
+          <li>M3U playlist URLs, XMLTV EPG URLs, provider domains, usernames, passwords or tokens.</li>
+          <li>Channel names, categories, stream URLs, TV programme titles or EPG IDs.</li>
+          <li>Your viewing history, favourite channels, reminders or recording file names.</li>
+          <li>Persistent device IDs, hardware fingerprints, cookies or cross-session user identifiers.</li>
+          <li>IP addresses (web server access logging is disabled for telemetry endpoints and IPs are never written to disk or the database).</li>
+        </ul>
+      </article>
+    </section>
+
+    <section class="privacy-prose">
+      <h2>How anonymous user counting works without IDs</h2>
+      <p>To count daily, weekly, monthly and total opted-in users without ever assigning a persistent ID, the app stores only calendar markers locally on your device (for example, whether today's date has already been counted). It sends simple boolean flags (<code>newDay</code>, <code>newWeek</code>, <code>newMonth</code>, <code>newInstall</code>) to increment aggregate counters on the server. The server cannot link sessions across days or identify any device.</p>
+
+      <h2>Infrastructure, transit &amp; retention</h2>
+      <p>Telemetry is hosted at <code>freakyiptv.guirosmaninho.com</code> behind Cloudflare Tunnel. Cloudflare processes network transit metadata (including IP addresses) in transit for routing and DDoS protection; the telemetry server itself does not log or store IP addresses. Aggregate statistics are stored indefinitely without personal identifiers. Ephemeral online presence entries expire automatically after 7 minutes. Sanitized crash groups are pruned automatically after 90 days.</p>
+
+      <h2>Your control</h2>
+      <p>Telemetry is disabled until you explicitly choose <strong>Share anonymous statistics</strong> on first launch or enable it in <strong>Settings → Privacy</strong>. You can turn usage statistics and crash reports off independently at any time, and click <strong>Inspect sample payload</strong> in Settings to view the exact JSON structure sent by your installation.</p>
+
+      <h2>Open source verification</h2>
+      <p>Every line of the desktop telemetry client and server code is open source under the MIT licence on <a href="https://github.com/guirosmaninho/freaky-iptv">GitHub ↗</a>. For privacy questions, open an issue or contact the maintainer via GitHub.</p>
+    </section>
+  </main>
+  <footer class="footer section-pad"><div><a class="footer-brand" href="/">FREAKY<span>IPTV</span></a><p>A little more you in your TV.</p></div><div class="footer-links"><a href="/#stats">Live stats</a><a href="/#inside">Explore</a><a href="/#features">Features</a><a href="/#questions">FAQ</a><a href="/privacy">Privacy</a><a href="https://github.com/guirosmaninho/freaky-iptv">GitHub ↗</a></div><div class="footer-bottom"><span>Freaky IPTV · Open source</span><span>100% anonymous opt-in telemetry</span></div></footer>
+</body>
+</html>
