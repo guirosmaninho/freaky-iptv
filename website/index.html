@@ -50,7 +50,7 @@
   <header class="site-header">
     <a class="wordmark" href="#top" aria-label="Freaky IPTV home"><img src="assets/cat.png" alt=""><span>FREAKY<span class="wordmark-accent">IPTV</span></span></a>
     <nav aria-label="Main navigation"><a href="#stats">Live stats</a><a href="#inside">Explore</a><a href="#features">Features</a><a href="#questions">FAQ</a><a href="/privacy">Privacy</a></nav>
-    <a class="header-link" href="https://github.com/guirosmaninho/freaky-iptv/releases/latest">Get the app <span aria-hidden="true">↗</span></a>
+    <a class="header-link" data-download-cta="header" href="https://github.com/guirosmaninho/freaky-iptv/releases/latest">Get the app <span aria-hidden="true">↗</span></a>
   </header>
   <main id="main">
     <section class="hero" id="top" aria-labelledby="hero-title">
@@ -58,7 +58,8 @@
         <p class="hero-kicker"><span class="live-dot"></span> Your channels. Your screen.</p>
         <h1 id="hero-title"><span>YOUR TV.</span><span class="outline">YOUR RULES.</span></h1>
         <p class="hero-description">A free, open-source IPTV player for Windows and macOS. Bring your own M3U playlist, explore your TV guide, and settle in.</p>
-        <div class="hero-actions"><a class="button button-blue" href="https://github.com/guirosmaninho/freaky-iptv/releases/latest">Download Freaky IPTV <span aria-hidden="true">↗</span></a><a class="text-link" href="https://github.com/guirosmaninho/freaky-iptv">View source on GitHub <span aria-hidden="true">↗</span></a></div>
+        <div class="hero-actions"><a class="button button-blue" data-download-cta="hero" href="https://github.com/guirosmaninho/freaky-iptv/releases/latest">Download Freaky IPTV <span aria-hidden="true">↗</span></a><a class="button button-outline" data-download-mac-alt="hero" href="https://github.com/guirosmaninho/freaky-iptv/releases/latest" hidden>Download for Intel Mac <span aria-hidden="true">↓</span></a><a class="text-link" href="https://github.com/guirosmaninho/freaky-iptv">View source on GitHub <span aria-hidden="true">↗</span></a></div>
+        <p class="download-meta" data-download-meta hidden></p>
         <p class="hero-platforms">Windows <span>•</span> macOS <span>•</span> Open source</p>
       </div>
       <div class="hero-visual" aria-label="Preview of the Freaky IPTV application">
@@ -135,13 +136,23 @@
     </div></section>
     <section class="faq" id="questions" aria-labelledby="faq-title"><div class="faq-heading section-pad reveal"><p class="section-label">The details</p><h2 id="faq-title">GOOD TO<br><span>KNOW.</span></h2></div>
       <div class="faq-row"><h3>Does Freaky IPTV include channels?</h3><p>No. Freaky IPTV is a player: you bring your own M3U playlist and, optionally, an XMLTV guide. It does not provide subscriptions, channels, or streams.</p></div>
-      <div class="faq-row"><h3>Which computers can run it?</h3><p>Freaky IPTV is available for Windows x64 and macOS on Intel and Apple Silicon. Choose the right file on the releases page.</p></div>
+      <div class="faq-row"><h3>Which computers can run it?</h3><p>Freaky IPTV is available for Windows x64 and macOS on Intel and Apple Silicon. Download directly here, or pick any build on the <a href="https://github.com/guirosmaninho/freaky-iptv/releases/latest">releases page ↗</a>.</p></div>
       <div class="faq-row"><h3>Is it open source?</h3><p>Yes. Freaky IPTV is licensed under MIT. Explore the code, report issues, or contribute on <a href="https://github.com/guirosmaninho/freaky-iptv">GitHub ↗</a>.</p></div>
       <div class="faq-row"><h3>Is telemetry enabled by default?</h3><p>No. Anonymous telemetry is strictly opt-in and off by default. On first launch you can choose whether to share anonymous watch totals, performance metrics and sanitized crash reports — and you can toggle it or inspect the exact payload anytime in Settings → Privacy. <a href="/privacy">Privacy policy ↗</a></p></div>
       <div class="faq-row"><h3>Anything to know before installing?</h3><p>macOS builds are unsigned. On first launch, you may need to approve the app in System Settings → Privacy &amp; Security. Windows may show a SmartScreen warning.</p></div>
     </section>
-    <section class="final-cta section-pad reveal" aria-labelledby="final-title"><div><p class="section-label">Your next watch awaits</p><h2 id="final-title">MAKE IT<br><span>FREAKY.</span></h2></div><div class="final-actions"><p>Your playlists are ready for a better place to live.</p><a class="button button-dark" href="https://github.com/guirosmaninho/freaky-iptv/releases/latest">Download the app <span aria-hidden="true">↗</span></a></div><img class="final-cat" src="assets/cat.png" alt=""></section>
+    <section class="final-cta section-pad reveal" aria-labelledby="final-title"><div><p class="section-label">Your next watch awaits</p><h2 id="final-title">MAKE IT<br><span>FREAKY.</span></h2></div><div class="final-actions"><p>Your playlists are ready for a better place to live.</p><div class="final-download"><div class="final-download-buttons"><a class="button button-dark" data-download-cta="final" href="https://github.com/guirosmaninho/freaky-iptv/releases/latest">Download the app <span aria-hidden="true">↗</span></a><a class="button button-light" data-download-mac-alt="final" href="https://github.com/guirosmaninho/freaky-iptv/releases/latest" hidden>Download for Intel Mac <span aria-hidden="true">↓</span></a></div><a class="final-all-downloads" data-download-all href="https://github.com/guirosmaninho/freaky-iptv/releases/latest" hidden>All downloads <span aria-hidden="true">↗</span></a></div></div><img class="final-cat" src="assets/cat.png" alt=""></section>
   </main>
   <footer class="footer section-pad"><div><a class="footer-brand" href="#top">FREAKY<span>IPTV</span></a><p>A little more you in your TV.</p></div><div class="footer-links"><a href="#stats">Live stats</a><a href="#inside">Explore</a><a href="#features">Features</a><a href="#questions">FAQ</a><a href="/privacy">Privacy</a><a href="https://github.com/guirosmaninho/freaky-iptv">GitHub ↗</a><a href="https://github.com/guirosmaninho/freaky-iptv/releases/latest">Download ↗</a></div><div class="footer-bottom"><span>Freaky IPTV · Open source</span><span>Built for your own playlists</span></div></footer>
+  <dialog class="download-dialog" id="mac-download-dialog" aria-labelledby="mac-dialog-title">
+    <div class="download-dialog-head"><p class="section-label">macOS download</p><button type="button" class="dialog-close" data-dialog-close aria-label="Close download options">✕</button></div>
+    <h2 id="mac-dialog-title">CHOOSE YOUR<br><span>MAC CHIP.</span></h2>
+    <p class="download-dialog-note">Your browser does not report whether this Mac uses Apple Silicon or Intel.</p>
+    <div class="download-dialog-actions">
+      <a class="button button-blue" data-mac-choice="arm64" href="https://github.com/guirosmaninho/freaky-iptv/releases/latest">Apple Silicon (M1–M4) <span aria-hidden="true">↓</span></a>
+      <a class="button button-outline" data-mac-choice="x64" href="https://github.com/guirosmaninho/freaky-iptv/releases/latest">Intel Mac <span aria-hidden="true">↓</span></a>
+    </div>
+    <p class="download-dialog-footer">Check Apple menu → About This Mac. <a href="https://github.com/guirosmaninho/freaky-iptv/releases/latest">All downloads ↗</a></p>
+  </dialog>
 </body>
 </html>

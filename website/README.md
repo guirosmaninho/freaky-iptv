@@ -2,8 +2,10 @@
 
 This directory contains the public website, privacy policy, anonymous telemetry
 API (`telemetry-server/`), and Cloudflare Access-protected admin dashboard
-(`admin/`). Download links point to the latest GitHub release, so publishing an
-application release does not require rebuilding the website.
+(`admin/`). Download links default to the latest GitHub release and resolve
+direct platform installers from the GitHub Releases API in the browser (cached
+in `sessionStorage` with automatic fallback to the releases page), so
+publishing an application release does not require rebuilding the website.
 
 ## Local preview
 
