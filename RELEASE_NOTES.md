@@ -1,9 +1,8 @@
 ## What's new
 
-- **System Now Playing integration** now shares the active channel logo, cleaned channel name, current TV guide programme, and programme progress with the operating system via the Media Session API (macOS Control Center, notch widgets, Lock Screen, Windows media controls, and Linux MPRIS).
-- **Channel artwork normalisation** fetches channel logos safely through the host process and formats raster and SVG artwork into crisp 512×512 tiles so wide, small, or dark logos remain legible on system overlays.
-- **Media controls** now support play/pause, previous/next channel switching, and stop from system media keys and overlays, and clear Now Playing metadata when playback stops.
-- **Recordings playback** also shares the recording title and thumbnail with system media controls without interfering with live playback.
+- **Anonymous opt-in telemetry & crash reporting** — strictly off by default with a clear first-launch prompt and independent controls in Settings → Privacy. Shares only aggregate counters and sanitized diagnostics with zero persistent user/device IDs, zero playlist or EPG URLs, and zero channel names, plus a live sample payload inspector.
+- **Live community stats & privacy policy** — the Freaky IPTV website now displays live opt-in anonymous community counters alongside a dedicated `/privacy` policy page.
+- **Direct platform installer downloads** — website download buttons now detect Windows and macOS automatically (with an Apple Silicon / Intel chooser when browsers hide chip architecture) and download the right installer directly, with automatic fallback to GitHub Releases.
 
 ## Downloads
 
