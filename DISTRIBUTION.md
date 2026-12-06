@@ -50,7 +50,7 @@ Os artefactos ficam em `release/`:
 - `Freaky-IPTV-<versão>-mac-arm64.dmg` para Macs Apple Silicon;
 - `Freaky-IPTV-<versão>-mac-x64.zip` e `Freaky-IPTV-<versão>-mac-arm64.zip`: app sem instalação, para extrair e abrir. Os dados continuam na pasta normal de suporte da aplicação.
 
-Os DMGs macOS não são assinados nem notarizados, porque o projeto não usa uma Apple Developer account. Depois de copiar a app para Applications e tentar abri-la, o utilizador deve abrir **Definições do Sistema → Privacidade e Segurança** e selecionar **Abrir mesmo assim**. Este passo pode ser repetido para uma nova versão descarregada. Consulte as [instruções da Apple](https://support.apple.com/guide/mac-help/open-a-mac-app-from-an-unknown-developer-mh40616/26/mac/26).
+A app dentro do DMG e do ZIP usa uma assinatura ad hoc. O empacotamento valida a assinatura em ambos os formatos. A distribuição ainda não usa um certificado Developer ID nem a notarização da Apple. Depois de copiar a app para Aplicações e tentar abri-la, o macOS pode pedir que selecione **Abrir mesmo assim** em **Definições do Sistema → Privacidade e Segurança**. Consulte as [instruções da Apple](https://support.apple.com/guide/mac-help/open-a-mac-app-from-an-unknown-developer-mh40616/26/mac/26).
 
 ## Release para ambas as plataformas
 

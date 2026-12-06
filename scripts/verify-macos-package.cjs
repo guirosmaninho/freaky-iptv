@@ -13,6 +13,7 @@ const projectRoot = path.resolve(__dirname, '..');
 const releaseDirectory = path.join(projectRoot, 'release');
 const packageJson = JSON.parse(fs.readFileSync(path.join(projectRoot, 'package.json'), 'utf8'));
 const dmgPath = path.join(releaseDirectory, `Freaky-IPTV-${packageJson.version}-mac-${arch}.dmg`);
+const zipPath = path.join(releaseDirectory, `Freaky-IPTV-${packageJson.version}-mac-${arch}.zip`);
 const expectedFileArchitecture = arch === 'x64' ? /x86_64/ : /arm64/;
 
 function requireFile(filePath, minimumBytes = 1) {
@@ -41,26 +42,43 @@ function assertArchitecture(filePath) {
   assert.match(result.stdout, expectedFileArchitecture, `${filePath} does not match ${arch}`);
 }
 
+function verifySignature(appBundle) {
+  const result = spawnSync('codesign', ['--verify', '--deep', '--strict', appBundle], { encoding: 'utf8' });
+  assert.equal(result.status, 0, result.stderr || result.error?.message || `Invalid code signature: ${appBundle}`);
+}
+
 function verifyDmg() {
   const mountRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'freaky-dmg-'));
   const attach = spawnSync('hdiutil', ['attach', '-nobrowse', '-readonly', '-mountpoint', mountRoot, dmgPath], {
     encoding: 'utf8',
-    timeout: 8_000,
+    timeout: 60_000,
     killSignal: 'SIGTERM'
   });
   if (attach.status !== 0) {
-    const checksum = spawnSync('hdiutil', ['verify', dmgPath], { encoding: 'utf8' });
-    assert.equal(checksum.status, 0, checksum.stderr || attach.stderr || 'Could not verify the DMG.');
-    console.warn(`DMG mount unavailable in this environment; hdiutil checksum verification passed: ${attach.stderr?.trim() || 'unknown mount error'}`);
-    fs.rmSync(mountRoot, { recursive: true, force: true });
-    return;
+    fs.rmdirSync(mountRoot);
+    assert.fail(attach.stderr || attach.error?.message || 'Could not mount the DMG to verify the app signature.');
   }
   try {
-    assert.ok(findPackagedApps(mountRoot).length > 0, 'Mounted DMG does not contain the app bundle.');
+    const dmgApp = path.join(mountRoot, 'Freaky IPTV.app');
+    verifySignature(dmgApp);
+    assertArchitecture(path.join(dmgApp, 'Contents', 'MacOS', 'Freaky IPTV'));
   } finally {
     const detach = spawnSync('hdiutil', ['detach', mountRoot], { encoding: 'utf8' });
-    fs.rmSync(mountRoot, { recursive: true, force: true });
     assert.equal(detach.status, 0, detach.stderr || 'Could not detach the DMG.');
+    if (fs.existsSync(mountRoot)) fs.rmdirSync(mountRoot);
+  }
+}
+
+function verifyZip() {
+  const extracted = fs.mkdtempSync(path.join(os.tmpdir(), 'freaky-zip-'));
+  try {
+    const unzip = spawnSync('ditto', ['-x', '-k', zipPath, extracted], { encoding: 'utf8' });
+    assert.equal(unzip.status, 0, unzip.stderr || unzip.error?.message || 'Could not extract the macOS ZIP.');
+    const zipApp = path.join(extracted, 'Freaky IPTV.app');
+    verifySignature(zipApp);
+    assertArchitecture(path.join(zipApp, 'Contents', 'MacOS', 'Freaky IPTV'));
+  } finally {
+    fs.rmSync(extracted, { recursive: true, force: true });
   }
 }
 
@@ -101,12 +119,15 @@ async function verifyStartup(appBundle) {
 
 async function main() {
   requireFile(dmgPath, 10 * 1024 * 1024);
+  requireFile(zipPath, 10 * 1024 * 1024);
   verifyDmg();
+  verifyZip();
   const appBundle = findPackagedApps(releaseDirectory).find((candidate) => {
     const result = spawnSync('file', [path.join(candidate, 'Contents', 'MacOS', 'Freaky IPTV')], { encoding: 'utf8' });
     return result.status === 0 && expectedFileArchitecture.test(result.stdout);
   });
   assert.ok(appBundle, 'Could not find the unpacked macOS app bundle.');
+  verifySignature(appBundle);
 
   const executable = path.join(appBundle, 'Contents', 'MacOS', 'Freaky IPTV');
   const resources = path.join(appBundle, 'Contents', 'Resources');
@@ -141,7 +162,7 @@ async function main() {
     await verifyStartup(appBundle);
   }
   const startup = process.arch === arch ? 'startup verified' : `startup deferred to a macOS ${arch} host`;
-  console.log(`macOS ${arch} package verified: DMG, app bundle, native runtime and FFmpeg. ${startup}.`);
+  console.log(`macOS ${arch} package verified: signed app in DMG and ZIP, native runtime and FFmpeg. ${startup}.`);
 }
 
 main().catch((error) => {

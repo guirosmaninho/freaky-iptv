@@ -142,6 +142,8 @@
     "mac": {
       "icon": "build-resources/cat_icon.icns",
       "category": "public.app-category.entertainment",
+      "identity": "-",
+      "hardenedRuntime": false,
       "forceCodeSigning": false,
       "target": [
         "dmg",

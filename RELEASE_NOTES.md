@@ -9,3 +9,5 @@
 - **Windows x64** — installer or portable EXE.
 - **macOS Apple Silicon** — ARM64 DMG or portable ZIP.
 - **macOS Intel** — x64 DMG or portable ZIP.
+
+The macOS DMGs and ZIPs were rebuilt with a valid ad hoc app signature. If you downloaded an earlier copy and macOS marked it as damaged, download it again. The app is not notarized by Apple, so macOS may still require **Open Anyway** in **System Settings → Privacy & Security** on first launch.
