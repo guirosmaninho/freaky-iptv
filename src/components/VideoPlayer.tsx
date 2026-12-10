@@ -41,6 +41,8 @@ import {
 import type { LiveTimeline } from '../services/liveTimeshift';
 import { isEditableShortcutTarget } from '../services/channelNavigation';
 import { LiveTimeshiftControls } from './LiveTimeshiftControls';
+import { followGlass, GlassLayer } from './liquid-glass/glass-layer';
+import type { GlassOptics } from './liquid-glass/glass-layer';
 
 import type { AdaptiveBufferLevel, Channel, EPGProgram, PlaybackAttempt, PlaybackFailure, PlaybackSessionEvent, PlaybackStatus, RecordingState } from '../types';
 
@@ -70,6 +72,66 @@ const ADAPTIVE_BUFFER_DECAY_MS = 10 * 60 * 1000;
 const REBUFFER_TARGET_SECONDS: Record<AdaptiveBufferLevel, number> = { 0: 0, 1: 4, 2: 7 };
 const REBUFFER_MAX_WAIT_MS = 8000;
 const REBUFFER_CHECK_INTERVAL_MS = 250;
+
+const HUD_GLASS_OPTICS: GlassOptics = {
+  tintColor: '#12151e',
+  borderColor: '#ffffff',
+  borderAlpha: 0.3,
+  borderWidth: 1,
+  outlineColor: '#000000',
+  outlineAlpha: 0.22,
+  outlineWidth: 0.5,
+  frostMix: 0.88,
+  frostEdge: 0.25,
+  saturation: 1.4,
+  refraction: 1.15,
+  bendDepth: 1.1,
+  bendCurve: 1.8,
+  dispersion: 0.14,
+  light: 1,
+  rim: 1.1,
+  rimWidth: 1,
+  fresnel: 1,
+  inner: 0.85,
+  reflection: 0.9,
+  caustic: 0.75,
+  mirror: 0.85,
+  cursorLight: true,
+  shadow: 0.95,
+  shadowSoftness: 0.95,
+  shadowOffset: 0.42,
+  shadowFlush: true
+};
+
+const COMPACT_BAR_GLASS_OPTICS: GlassOptics = {
+  tintColor: '#161a24',
+  borderColor: '#ffffff',
+  borderAlpha: 0.28,
+  borderWidth: 1,
+  outlineColor: '#000000',
+  outlineAlpha: 0.22,
+  outlineWidth: 0.5,
+  frostMix: 0.9,
+  frostEdge: 0.3,
+  saturation: 1.35,
+  refraction: 1.1,
+  bendDepth: 1.05,
+  bendCurve: 1.8,
+  dispersion: 0.12,
+  light: 1,
+  rim: 1.05,
+  rimWidth: 1,
+  fresnel: 0.95,
+  inner: 0.85,
+  reflection: 0.85,
+  caustic: 0.7,
+  mirror: 0.85,
+  cursorLight: true,
+  shadow: 0.95,
+  shadowSoftness: 0.95,
+  shadowOffset: 0.4,
+  shadowFlush: true
+};
 
 const bufferedSecondsAhead = ({ buffered, currentTime }: HTMLVideoElement) => {
   for (let index = 0; index < buffered.length; index++) {
@@ -247,6 +309,11 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
 
   const [preMuteVolume, setPreMuteVolume] = useState(80);
   const [splitView, setSplitView] = useState<{ request: number; channelId: string; secondAudio: boolean } | null>(null);
+  const [prefersReducedTransparency, setPrefersReducedTransparency] = useState(
+    () => typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-transparency: reduce)').matches
+  );
+  const [isHudGlassLive, setIsHudGlassLive] = useState(true);
+  const hudShellRef = useRef<HTMLDivElement>(null);
   const splitToggleRef = useRef<HTMLButtonElement>(null);
   const rewindButtonRef = useRef<HTMLButtonElement>(null);
   const playPauseButtonRef = useRef<HTMLButtonElement>(null);
@@ -319,6 +386,34 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   useEffect(() => {
     immersiveControlsVisibleRef.current = areImmersiveControlsVisible;
   }, [areImmersiveControlsVisible]);
+
+  useEffect(() => {
+    const query = window.matchMedia?.('(prefers-reduced-transparency: reduce)');
+    if (!query) return;
+    const onChange = (event: MediaQueryListEvent) => setPrefersReducedTransparency(event.matches);
+    query.addEventListener('change', onChange);
+    return () => query.removeEventListener('change', onChange);
+  }, []);
+
+  useEffect(() => {
+    if (!isImmersive || isSplitView || prefersReducedTransparency) {
+      const stopTimer = window.setTimeout(() => setIsHudGlassLive(false), 0);
+      return () => window.clearTimeout(stopTimer);
+    }
+    if (areImmersiveControlsVisible) {
+      const startTimer = window.setTimeout(() => setIsHudGlassLive(true), 0);
+      return () => window.clearTimeout(startTimer);
+    }
+    // Let the 240ms HUD fade-out finish before pausing the live WebGL2 backdrop loop.
+    const pauseTimer = window.setTimeout(() => setIsHudGlassLive(false), 260);
+    return () => window.clearTimeout(pauseTimer);
+  }, [areImmersiveControlsVisible, isImmersive, isSplitView, prefersReducedTransparency]);
+
+  useEffect(() => {
+    const hud = hudShellRef.current;
+    if (!hud || !isImmersive || isSplitView) return;
+    followGlass(hud);
+  }, [isImmersive, isSplitView, isTimeshiftOpen]);
 
   useEffect(() => {
     onRecordSessionBytesRef.current = onRecordSessionBytes;
@@ -2276,6 +2371,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   return (
     <div 
       id="player-container"
+      data-glass-host={isImmersive ? undefined : ''}
       className={`player-shell ${isImmersive ? 'player-shell--immersive' : 'player-shell--compact'} ${isExpanded ? 'player-shell--expanded' : ''} ${isFullscreen ? 'player-shell--fullscreen' : ''} ${isSplitView ? 'player-shell--split' : ''} ${isImmersive && !isSplitView && !areImmersiveControlsVisible ? 'player-shell--controls-hidden' : ''} ${isCapturing ? 'player-shell--capturing' : ''}`}
       onMouseMove={isImmersive ? revealImmersiveControls : undefined}
       onPointerDown={isImmersive ? revealImmersiveControls : undefined}
@@ -2285,6 +2381,21 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         if (event.key === 'Escape' && isSplitView && !isFullscreen && !isQualityOpen) closeSplitView();
       }}
     >
+      {!isImmersive && (
+        <GlassLayer
+          material="clear"
+          backdrop=".app-main-surface"
+          except=".player-shell--compact"
+          live={false}
+          disabled={prefersReducedTransparency}
+          swell={false}
+          pull={false}
+          restHeight={148}
+          tint={0.38}
+          blur={7}
+          optics={COMPACT_BAR_GLASS_OPTICS}
+        />
+      )}
       {/* Video element (Always rendered to avoid unmounting, styled relative to the player state) */}
       <video
         ref={videoRef}
@@ -2405,10 +2516,38 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         </div>
       )}
 
-      {/* Expanded Controls Overlay Bar - Redesigned as macOS Floating HUD Dock */}
+      {/* Expanded Controls Overlay Bar - Liquid Glass floating HUD dock */}
       {isImmersive && (
-        <div className={`hud-controls-shell ${areImmersiveControlsVisible ? 'hud-controls-shell--visible' : 'hud-controls-shell--hidden'} ${isTimeshiftOpen ? 'hud-controls-shell--timeshift' : ''}`}>
-          <div className="hud-glass-layer" aria-hidden="true" />
+        <div
+          ref={hudShellRef}
+          data-glass-host={isSplitView ? undefined : ''}
+          className={`hud-controls-shell ${areImmersiveControlsVisible ? 'hud-controls-shell--visible' : 'hud-controls-shell--hidden'} ${isTimeshiftOpen ? 'hud-controls-shell--timeshift' : ''}`}
+          onTransitionEnd={(event) => {
+            if (event.target === hudShellRef.current) {
+              hudShellRef.current.dispatchEvent(new Event('glass-measure'));
+            }
+          }}
+        >
+          {!isSplitView && (
+            <GlassLayer
+              material="clear"
+              backdrop="#player-container"
+              except=".player-loading, .player-stats-panel, .player-error-panel, .player-media-notice, .pip-return-prompt"
+              live={isHudGlassLive}
+              disabled={prefersReducedTransparency}
+              swell={false}
+              pull={false}
+              restHeight={110}
+              tint={isTimeshiftOpen ? 0.34 : 0.24}
+              blur={isTimeshiftOpen ? 7 : 5}
+              optics={HUD_GLASS_OPTICS}
+            />
+          )}
+          <div
+            className="hud-glass-layer"
+            data-glass-fallback={isSplitView ? undefined : ''}
+            aria-hidden="true"
+          />
           {liveTimeshiftEnabled && (
             <LiveTimeshiftControls
               key={sessionId}

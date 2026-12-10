@@ -4,226 +4,569 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="robots" content="noindex, nofollow">
-  <meta name="theme-color" content="#090b12">
-  <title>Telemetry Admin — Freaky IPTV</title>
+  <meta name="theme-color" content="#090909" id="theme-color-meta">
+  <title>Freaky IPTV - TELEMETRY ADMIN</title>
+  <link rel="icon" href="/admin/cat.png" type="image/png">
   <link rel="stylesheet" href="/admin/admin.css">
   <script src="/admin/admin.js" defer></script>
 </head>
-<body>
-  <header class="admin-topbar">
-    <div class="admin-brand">
-      <span class="admin-brand-dot" aria-hidden="true"></span>
-      <strong>FREAKY<span>IPTV</span></strong>
-      <span class="admin-tag">TELEMETRY ADMIN</span>
-    </div>
-    <div class="admin-controls">
-      <div class="range-group" role="group" aria-label="Time range">
-        <button type="button" class="range-btn" data-days="7">7D</button>
-        <button type="button" class="range-btn is-active" data-days="30">30D</button>
-        <button type="button" class="range-btn" data-days="90">90D</button>
-        <button type="button" class="range-btn" data-days="all">All</button>
+<body class="is-loading">
+  <a class="skip-link" href="#main-content">Skip to content</a>
+
+  <!-- Tabler Icons (MIT), 24x24 grid, uniform 1.75px stroke -->
+  <svg class="icon-sprite" aria-hidden="true" focusable="false">
+    <defs>
+      <symbol id="icon-overview" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M3 13a1 1 0 0 1 1 -1h4a1 1 0 0 1 1 1v6a1 1 0 0 1 -1 1h-4a1 1 0 0 1 -1 -1z" />
+        <path d="M15 9a1 1 0 0 1 1 -1h4a1 1 0 0 1 1 1v10a1 1 0 0 1 -1 1h-4a1 1 0 0 1 -1 -1z" />
+        <path d="M9 5a1 1 0 0 1 1 -1h4a1 1 0 0 1 1 1v14a1 1 0 0 1 -1 1h-4a1 1 0 0 1 -1 -1z" />
+        <path d="M4 20h14" />
+      </symbol>
+      <symbol id="icon-playback" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M3 12h4l3 8l4 -16l3 8h4" />
+      </symbol>
+      <symbol id="icon-audience" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M3 12a9 9 0 1 0 18 0a9 9 0 0 0 -18 0" />
+        <path d="M3.6 9h16.8" />
+        <path d="M3.6 15h16.8" />
+        <path d="M11.5 3a17 17 0 0 0 0 18" />
+        <path d="M12.5 3a17 17 0 0 1 0 18" />
+      </symbol>
+      <symbol id="icon-features" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M4 10a2 2 0 1 0 4 0a2 2 0 0 0 -4 0" />
+        <path d="M6 4v4" />
+        <path d="M6 12v8" />
+        <path d="M10 16a2 2 0 1 0 4 0a2 2 0 0 0 -4 0" />
+        <path d="M12 4v10" />
+        <path d="M12 18v2" />
+        <path d="M16 7a2 2 0 1 0 4 0a2 2 0 0 0 -4 0" />
+        <path d="M18 4v1" />
+        <path d="M18 9v11" />
+      </symbol>
+      <symbol id="icon-crashes" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M12 9v4" />
+        <path d="M10.363 3.591l-8.106 13.534a1.914 1.914 0 0 0 1.636 2.871h16.214a1.914 1.914 0 0 0 1.636 -2.87l-8.106 -13.536a1.914 1.914 0 0 0 -3.274 0z" />
+        <path d="M12 16h.01" />
+      </symbol>
+      <symbol id="icon-refresh" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M20 11a8.1 8.1 0 0 0 -15.5 -2m-.5 -4v4h4" />
+        <path d="M4 13a8.1 8.1 0 0 0 15.5 2m.5 4v-4h-4" />
+      </symbol>
+      <symbol id="icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M12 12m-4 0a4 4 0 1 0 8 0a4 4 0 1 0 -8 0" />
+        <path d="M3 12h1m8 -9v1m8 8h1m-9 8v1m-6.4 -15.4l.7 .7m12.1 -.7l-.7 .7m0 11.4l.7 .7m-12.1 -.7l-.7 .7" />
+      </symbol>
+      <symbol id="icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M12 3c.132 0 .263 0 .393 0a7.5 7.5 0 0 0 7.92 12.446a9 9 0 1 1 -8.313 -12.454z" />
+      </symbol>
+      <symbol id="icon-search" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M10 10m-7 0a7 7 0 1 0 14 0a7 7 0 1 0 -14 0" />
+        <path d="M21 21l-6 -6" />
+      </symbol>
+      <symbol id="icon-copy" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M7 7m0 2.667a2.667 2.667 0 0 1 2.667 -2.667h8.666a2.667 2.667 0 0 1 2.667 2.667v8.666a2.667 2.667 0 0 1 -2.667 2.667h-8.666a2.667 2.667 0 0 1 -2.667 -2.667z" />
+        <path d="M4.012 16.737a2.005 2.005 0 0 1 -1.012 -1.737v-10c0 -1.1 .9 -2 2 -2h10c.75 0 1.158 .385 1.5 1" />
+      </symbol>
+      <symbol id="icon-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M5 12l5 5l10 -10" />
+      </symbol>
+      <symbol id="icon-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M6 9l6 6l6 -6" />
+      </symbol>
+      <symbol id="icon-arrow-right" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M5 12l14 0" />
+        <path d="M13 18l6 -6" />
+        <path d="M13 6l6 6" />
+      </symbol>
+    </defs>
+  </svg>
+
+  <div class="admin-shell">
+    <aside class="admin-sidebar" aria-label="Telemetry navigation">
+      <div class="sidebar-header">
+        <a class="sidebar-brand" href="#overview" data-view-link="overview">
+          <span class="sidebar-brand-mark">
+            <img src="/admin/cat.png" alt="Freaky IPTV" width="34" height="34">
+          </span>
+          <span class="sidebar-brand-copy">
+            <span class="sidebar-brand-name"><strong>Freaky</strong><span>IPTV</span></span>
+            <span class="sidebar-brand-role">Telemetry admin</span>
+          </span>
+        </a>
       </div>
-      <button type="button" id="refresh-btn" class="action-btn">Refresh</button>
-      <span id="admin-identity" class="identity-pill">Cloudflare Access</span>
-    </div>
-  </header>
 
-  <main class="admin-main">
-    <div id="status-banner" class="status-banner" role="status" hidden></div>
+      <nav class="sidebar-nav" aria-label="Dashboard views">
+        <span class="sidebar-group-label">Analytics</span>
+        <button type="button" class="nav-item is-active" data-view="overview" aria-current="page">
+          <svg class="nav-icon" aria-hidden="true"><use href="#icon-overview" /></svg>
+          <span>Overview</span>
+        </button>
+        <button type="button" class="nav-item" data-view="playback">
+          <svg class="nav-icon" aria-hidden="true"><use href="#icon-playback" /></svg>
+          <span>Playback &amp; quality</span>
+        </button>
+        <button type="button" class="nav-item" data-view="audience">
+          <svg class="nav-icon" aria-hidden="true"><use href="#icon-audience" /></svg>
+          <span>Audience &amp; setup</span>
+        </button>
+        <button type="button" class="nav-item" data-view="features">
+          <svg class="nav-icon" aria-hidden="true"><use href="#icon-features" /></svg>
+          <span>Features</span>
+        </button>
 
-    <section class="kpi-grid" aria-label="Key telemetry metrics">
-      <article class="kpi-card kpi-card--live">
-        <span class="kpi-label"><span class="pulse-dot" aria-hidden="true"></span>Active right now</span>
-        <strong class="kpi-value" id="kpi-online">—</strong>
-        <span class="kpi-sub" id="kpi-online-sub">Loading live presence…</span>
-      </article>
-      <article class="kpi-card">
-        <span class="kpi-label">Total watch time</span>
-        <strong class="kpi-value" id="kpi-watch">—</strong>
-        <span class="kpi-sub" id="kpi-watch-sub">—</span>
-      </article>
-      <article class="kpi-card">
-        <span class="kpi-label">Anonymous users</span>
-        <strong class="kpi-value" id="kpi-users">—</strong>
-        <span class="kpi-sub" id="kpi-users-sub">—</span>
-      </article>
-      <article class="kpi-card">
-        <span class="kpi-label">Data streamed</span>
-        <strong class="kpi-value" id="kpi-bytes">—</strong>
-        <span class="kpi-sub" id="kpi-bytes-sub">—</span>
-      </article>
-      <article class="kpi-card">
-        <span class="kpi-label">Stability &amp; crashes</span>
-        <strong class="kpi-value" id="kpi-crashes">—</strong>
-        <span class="kpi-sub" id="kpi-crashes-sub">—</span>
-      </article>
-      <article class="kpi-card">
-        <span class="kpi-label">Peak usage hour</span>
-        <strong class="kpi-value" id="kpi-peak">—</strong>
-        <span class="kpi-sub" id="kpi-peak-sub">—</span>
-      </article>
-    </section>
+        <span class="sidebar-group-label sidebar-group-label--spaced">Reliability</span>
+        <button type="button" class="nav-item" data-view="crashes">
+          <svg class="nav-icon" aria-hidden="true"><use href="#icon-crashes" /></svg>
+          <span>Crashes</span>
+          <span class="nav-count" id="nav-crash-badge">0</span>
+        </button>
+      </nav>
 
-    <section class="charts-grid" aria-label="Usage trends">
-      <article class="panel panel--wide">
-        <div class="panel-head">
-          <div>
-            <h2>Daily trend</h2>
-            <p id="daily-subtitle">Anonymous activity over the selected period</p>
-          </div>
-          <div class="metric-tabs" role="group" aria-label="Daily chart metric">
-            <button type="button" class="metric-tab is-active" data-metric="watchHours">Watch hrs</button>
-            <button type="button" class="metric-tab" data-metric="activeUsers">DAU</button>
-            <button type="button" class="metric-tab" data-metric="sessions">Sessions</button>
-            <button type="button" class="metric-tab" data-metric="bytesGb">Data (GB)</button>
-            <button type="button" class="metric-tab" data-metric="playbackFailures">Failures</button>
-            <button type="button" class="metric-tab" data-metric="stalls">Stalls</button>
-            <button type="button" class="metric-tab" data-metric="crashes">Crashes</button>
-          </div>
+      <div class="sidebar-presence" aria-live="polite">
+        <div class="presence-head">
+          <span class="live-indicator" id="live-indicator" aria-hidden="true"></span>
+          <span class="presence-label">Active right now</span>
         </div>
-        <div id="daily-chart" class="chart-stage" aria-label="Daily telemetry bar chart"></div>
-      </article>
-
-      <article class="panel">
-        <div class="panel-head">
-          <div>
-            <h2>Peak hours (local time)</h2>
-            <p>When viewers watch Freaky IPTV across 00:00–23:00</p>
-          </div>
-        </div>
-        <div id="hourly-chart" class="chart-stage chart-stage--compact" aria-label="Hourly activity distribution"></div>
-        <div class="weekday-strip" id="weekday-chart" aria-label="Day of week distribution"></div>
-      </article>
-    </section>
-
-    <section class="breakdowns-grid" aria-label="Health, stream quality and sessions">
-      <article class="panel">
-        <div class="panel-head">
-          <div>
-            <h2>Player health &amp; engines</h2>
-            <p id="player-health-sub">Startup latency, stalls, dropped frames &amp; fallbacks</p>
-          </div>
-        </div>
-        <div class="mini-stats" id="player-health-metrics"></div>
-        <h3 class="sub-heading">Playback engines</h3>
-        <div class="bar-list" id="list-engines"></div>
-        <h3 class="sub-heading">Failure codes</h3>
-        <div class="bar-list" id="list-failures"></div>
-        <h3 class="sub-heading">Traffic measurement source</h3>
-        <div class="bar-list" id="list-bytes-sources"></div>
-      </article>
-
-      <article class="panel">
-        <div class="panel-head">
-          <div>
-            <h2>Stream quality &amp; codecs</h2>
-            <p>Decoded resolution, frame rate, codecs &amp; adaptive buffer</p>
-          </div>
-        </div>
-        <h3 class="sub-heading">Decoded resolution &amp; FPS</h3>
-        <div class="split-lists">
-          <div class="bar-list" id="list-resolutions"></div>
-          <div class="bar-list" id="list-fps"></div>
-        </div>
-        <h3 class="sub-heading">Video &amp; audio codecs</h3>
-        <div class="split-lists">
-          <div class="bar-list" id="list-video-codecs"></div>
-          <div class="bar-list" id="list-audio-codecs"></div>
-        </div>
-        <h3 class="sub-heading">Channel quality tiers</h3>
-        <div class="bar-list" id="list-quality-tiers"></div>
-        <h3 class="sub-heading">Adaptive buffer level</h3>
-        <div class="bar-list" id="list-adaptive-buffers"></div>
-      </article>
-
-      <article class="panel">
-        <div class="panel-head">
-          <div>
-            <h2>Sessions &amp; viewing modes</h2>
-            <p>Duration buckets, startup speed &amp; playback modes</p>
-          </div>
-        </div>
-        <h3 class="sub-heading">Session duration</h3>
-        <div class="bar-list" id="list-session-durations"></div>
-        <h3 class="sub-heading">Startup latency buckets</h3>
-        <div class="bar-list" id="list-startup-latencies"></div>
-        <h3 class="sub-heading">Modes used in sessions</h3>
-        <div class="bar-list" id="list-session-modes"></div>
-      </article>
-
-      <article class="panel">
-        <div class="panel-head">
-          <div>
-            <h2>Versions &amp; platforms</h2>
-            <p>Active installations by release, OS, display &amp; region</p>
-          </div>
-        </div>
-        <h3 class="sub-heading">App versions</h3>
-        <div class="bar-list" id="list-versions"></div>
-        <h3 class="sub-heading">OS &amp; architecture</h3>
-        <div class="bar-list" id="list-platforms"></div>
-        <h3 class="sub-heading">Distribution &amp; display</h3>
-        <div class="split-lists">
-          <div class="bar-list" id="list-distributions"></div>
-          <div class="bar-list" id="list-display-resolutions"></div>
-        </div>
-        <h3 class="sub-heading">Countries (edge header, no IPs)</h3>
-        <div class="bar-list" id="list-countries"></div>
-      </article>
-
-      <article class="panel">
-        <div class="panel-head">
-          <div>
-            <h2>Library &amp; preferences</h2>
-            <p>Anonymous settings &amp; library size buckets</p>
-          </div>
-        </div>
-        <h3 class="sub-heading">Channel count &amp; saved playlists</h3>
-        <div class="split-lists">
-          <div class="bar-list" id="list-playlists"></div>
-          <div class="bar-list" id="list-playlist-counts"></div>
-        </div>
-        <h3 class="sub-heading">Favorites count</h3>
-        <div class="bar-list" id="list-favorites"></div>
-        <h3 class="sub-heading">Auto-refresh &amp; history retention</h3>
-        <div class="split-lists">
-          <div class="bar-list" id="list-auto-refresh"></div>
-          <div class="bar-list" id="list-history-retention"></div>
-        </div>
-        <h3 class="sub-heading">Language &amp; theme</h3>
-        <div class="split-lists">
-          <div class="bar-list" id="list-locales"></div>
-          <div class="bar-list" id="list-themes"></div>
-        </div>
-      </article>
-
-      <article class="panel">
-        <div class="panel-head">
-          <div>
-            <h2>Feature adoption &amp; usage</h2>
-            <p>Anonymous event counters &amp; enabled preferences</p>
-          </div>
-        </div>
-        <h3 class="sub-heading">Features &amp; actions</h3>
-        <div class="bar-list bar-list--scroll" id="list-features"></div>
-      </article>
-    </section>
-
-    <section class="panel crashes-panel" aria-label="Sanitized crash reports">
-      <div class="panel-head">
-        <div>
-          <h2>Crash reports</h2>
-          <p>Grouped by signature · Auto-pruned after 90 days · URLs &amp; user paths stripped</p>
-        </div>
-        <span class="badge-muted" id="crash-count-badge">0 groups</span>
+        <strong class="presence-value" id="sidebar-online">-</strong>
+        <span class="presence-sub" id="sidebar-online-sub">Loading live presence</span>
+        <div class="presence-chips" id="sidebar-active-meta"></div>
       </div>
-      <div id="crashes-list" class="crashes-list"></div>
-    </section>
-  </main>
 
-  <footer class="admin-footer">
-    <span>Freaky IPTV · 100% Anonymous Telemetry (Zero persistent user IDs · Zero IP storage)</span>
-    <span id="last-updated">—</span>
-  </footer>
+      <div class="sidebar-footer">
+        <p class="privacy-note">Anonymous opt-in telemetry. Zero IPs or persistent device IDs.</p>
+        <a class="sidebar-ext-link" href="/">Public website</a>
+      </div>
+    </aside>
+
+    <div class="admin-frame">
+      <header class="admin-topbar">
+        <div class="topbar-left">
+          <a class="mobile-brand" href="#overview" data-view-link="overview" aria-label="Freaky IPTV Telemetry admin">
+            <img src="/admin/cat.png" alt="" width="28" height="28">
+            <span><strong>Freaky</strong><span>IPTV</span></span>
+          </a>
+          <h1 class="topbar-title" id="view-title">Overview</h1>
+          <span class="topbar-sync" id="last-updated" aria-live="polite">Syncing...</span>
+        </div>
+
+        <div class="topbar-right">
+          <div class="range-group" role="group" aria-label="Time range">
+            <button type="button" class="range-btn" data-days="7" aria-pressed="false">7D</button>
+            <button type="button" class="range-btn is-active" data-days="30" aria-pressed="true">30D</button>
+            <button type="button" class="range-btn" data-days="90" aria-pressed="false">90D</button>
+            <button type="button" class="range-btn" data-days="all" aria-pressed="false">All</button>
+          </div>
+
+          <button type="button" id="refresh-btn" class="control-btn">
+            <svg class="btn-icon" aria-hidden="true"><use href="#icon-refresh" /></svg>
+            <span id="refresh-label">Refresh</span>
+          </button>
+
+          <button type="button" id="theme-toggle-btn" class="control-btn control-btn--icon" aria-label="Switch color theme" title="Switch color theme">
+            <svg class="btn-icon" id="theme-icon" aria-hidden="true"><use href="#icon-sun" /></svg>
+            <span class="theme-toggle-text" id="theme-label">Light</span>
+          </button>
+
+          <span class="topbar-divider" aria-hidden="true"></span>
+          <span id="admin-identity" class="identity-text" title="Authenticated session">Cloudflare Access</span>
+        </div>
+      </header>
+
+      <nav class="mobile-nav" aria-label="Mobile dashboard views">
+        <button type="button" class="mobile-nav-item is-active" data-view="overview" aria-current="page">Overview</button>
+        <button type="button" class="mobile-nav-item" data-view="playback">Playback</button>
+        <button type="button" class="mobile-nav-item" data-view="audience">Audience</button>
+        <button type="button" class="mobile-nav-item" data-view="features">Features</button>
+        <button type="button" class="mobile-nav-item" data-view="crashes">
+          Crashes <span class="mobile-nav-count" id="mobile-crash-badge">0</span>
+        </button>
+      </nav>
+
+      <main class="admin-main" id="main-content" tabindex="-1">
+        <div id="status-banner" class="status-banner" role="alert" hidden>
+          <span id="status-message"></span>
+          <button type="button" id="status-retry-btn" class="status-retry-btn">Retry</button>
+        </div>
+
+        <!-- VIEW 1: OVERVIEW -->
+        <section class="view-panel" id="view-overview" data-view-panel="overview" aria-labelledby="view-title">
+          <div class="live-strip" aria-label="Live presence summary">
+            <div class="live-strip-primary">
+              <span class="live-indicator live-indicator--inline" id="live-indicator-strip" aria-hidden="true"></span>
+              <span class="live-strip-label">Active right now</span>
+              <strong class="live-strip-value" id="kpi-online">-</strong>
+              <span class="live-strip-detail" id="kpi-online-sub">Loading live presence</span>
+            </div>
+            <div class="live-strip-meta" id="live-breakdown-chips"></div>
+          </div>
+
+          <section class="kpi-strip" aria-label="Key telemetry metrics">
+            <article class="kpi-cell">
+              <span class="kpi-label">Watch time</span>
+              <strong class="kpi-value" id="kpi-watch">-</strong>
+              <span class="kpi-sub" id="kpi-watch-sub">Loading...</span>
+            </article>
+            <article class="kpi-cell">
+              <span class="kpi-label">Anonymous users</span>
+              <strong class="kpi-value" id="kpi-users">-</strong>
+              <span class="kpi-sub" id="kpi-users-sub">Loading...</span>
+            </article>
+            <article class="kpi-cell">
+              <span class="kpi-label">Data streamed</span>
+              <strong class="kpi-value" id="kpi-bytes">-</strong>
+              <span class="kpi-sub" id="kpi-bytes-sub">Loading...</span>
+            </article>
+            <article class="kpi-cell">
+              <span class="kpi-label">Crash-free sessions</span>
+              <strong class="kpi-value" id="kpi-crashes">-</strong>
+              <span class="kpi-sub" id="kpi-crashes-sub">Loading...</span>
+            </article>
+            <article class="kpi-cell">
+              <span class="kpi-label">Peak rhythm</span>
+              <strong class="kpi-value" id="kpi-peak">-</strong>
+              <span class="kpi-sub" id="kpi-peak-sub">Loading...</span>
+            </article>
+          </section>
+
+          <section class="section-block" aria-labelledby="trends-heading">
+            <div class="section-bar">
+              <div>
+                <h2 id="trends-heading">Activity trends</h2>
+                <p id="daily-subtitle">Daily totals and cumulative trajectory across the selected window</p>
+              </div>
+            </div>
+
+            <div class="underline-tabs" role="tablist" aria-label="Daily chart metric">
+              <button type="button" class="underline-tab is-active" role="tab" aria-selected="true" data-metric="watchHours">Watch hrs</button>
+              <button type="button" class="underline-tab" role="tab" aria-selected="false" data-metric="activeUsers">DAU</button>
+              <button type="button" class="underline-tab" role="tab" aria-selected="false" data-metric="sessions">Sessions</button>
+              <button type="button" class="underline-tab" role="tab" aria-selected="false" data-metric="bytesGb">Data (GB)</button>
+              <button type="button" class="underline-tab" role="tab" aria-selected="false" data-metric="newUsers">New users</button>
+              <button type="button" class="underline-tab" role="tab" aria-selected="false" data-metric="playbackFailures">Failures</button>
+              <button type="button" class="underline-tab" role="tab" aria-selected="false" data-metric="stalls">Stalls</button>
+              <button type="button" class="underline-tab" role="tab" aria-selected="false" data-metric="crashes">Crashes</button>
+            </div>
+
+            <div class="chart-pair-grid">
+              <article class="surface-panel">
+                <div class="panel-header">
+                  <div>
+                    <h3 id="daily-chart-title">Daily watch hours</h3>
+                    <p class="panel-readout" id="daily-readout">Hover bars to inspect daily figures</p>
+                  </div>
+                  <strong class="panel-headline-num" id="daily-headline">-</strong>
+                </div>
+                <div id="daily-chart" class="chart-stage" aria-label="Daily telemetry bar chart"></div>
+              </article>
+
+              <article class="surface-panel">
+                <div class="panel-header">
+                  <div>
+                    <h3 id="cumulative-chart-title">Cumulative watch hours</h3>
+                    <p class="panel-readout" id="cumulative-readout">Running total across selected period</p>
+                  </div>
+                  <strong class="panel-headline-num" id="cumulative-headline">-</strong>
+                </div>
+                <div id="cumulative-chart" class="chart-stage" aria-label="Cumulative telemetry line chart"></div>
+              </article>
+            </div>
+          </section>
+
+          <section class="rhythm-grid" aria-label="Viewing time patterns">
+            <article class="surface-panel">
+              <div class="panel-header">
+                <div>
+                  <h3>Peak hours (local time)</h3>
+                  <p class="panel-readout" id="hourly-readout">Viewing distribution across 00:00-23:00</p>
+                </div>
+                <strong class="panel-headline-num" id="hourly-peak-label">-</strong>
+              </div>
+              <div id="hourly-chart" class="chart-stage chart-stage--compact" aria-label="Hourly activity bar chart"></div>
+            </article>
+
+            <article class="surface-panel">
+              <div class="panel-header">
+                <div>
+                  <h3>Day of week</h3>
+                  <p>Watch time by local weekday</p>
+                </div>
+                <strong class="panel-headline-num" id="weekday-peak-label">-</strong>
+              </div>
+              <div id="weekday-chart" class="weekday-list" aria-label="Day of week distribution"></div>
+            </article>
+          </section>
+
+          <section class="snapshot-grid" aria-label="Health and crashes snapshot">
+            <article class="surface-panel">
+              <div class="panel-header">
+                <div>
+                  <h3>Playback health snapshot</h3>
+                  <p>Latency, failures, stalls and buffering in selected range</p>
+                </div>
+                <button type="button" class="text-action-btn" data-jump-view="playback">
+                  <span>Full breakdown</span>
+                  <svg class="inline-icon" aria-hidden="true"><use href="#icon-arrow-right" /></svg>
+                </button>
+              </div>
+              <div class="snapshot-metrics" id="overview-health-snapshot"></div>
+            </article>
+
+            <article class="surface-panel">
+              <div class="panel-header">
+                <div>
+                  <h3>Latest crash signatures</h3>
+                  <p>Sanitized reports grouped by signature</p>
+                </div>
+                <button type="button" class="text-action-btn" data-jump-view="crashes">
+                  <span>All crashes</span>
+                  <svg class="inline-icon" aria-hidden="true"><use href="#icon-arrow-right" /></svg>
+                </button>
+              </div>
+              <div id="overview-crashes-preview" class="compact-crash-list"></div>
+            </article>
+          </section>
+        </section>
+
+        <!-- VIEW 2: PLAYBACK & QUALITY -->
+        <section class="view-panel" id="view-playback" data-view-panel="playback" aria-label="Playback and stream quality" hidden>
+          <section class="health-strip" id="player-health-metrics" aria-label="Playback health summary"></section>
+
+          <section class="section-block" aria-labelledby="engines-heading">
+            <div class="section-bar">
+              <div>
+                <h2 id="engines-heading">Engines &amp; reliability</h2>
+                <p>Active playback pipelines, failure codes, traffic accounting and adaptive buffer tiers</p>
+              </div>
+            </div>
+            <div class="grid-2">
+              <article class="surface-panel">
+                <div class="panel-header"><h3>Playback engines</h3></div>
+                <div class="bar-list" id="list-engines"></div>
+              </article>
+              <article class="surface-panel">
+                <div class="panel-header"><h3>Failure codes</h3></div>
+                <div class="bar-list" id="list-failures"></div>
+              </article>
+              <article class="surface-panel">
+                <div class="panel-header"><h3>Traffic measurement source</h3></div>
+                <div class="bar-list" id="list-bytes-sources"></div>
+              </article>
+              <article class="surface-panel">
+                <div class="panel-header"><h3>Adaptive buffer level</h3></div>
+                <div class="bar-list" id="list-adaptive-buffers"></div>
+              </article>
+            </div>
+          </section>
+
+          <section class="section-block" aria-labelledby="codecs-heading">
+            <div class="section-bar">
+              <div>
+                <h2 id="codecs-heading">Stream quality &amp; codecs</h2>
+                <p>Decoded video output, frame rates, codecs and channel quality tiers</p>
+              </div>
+            </div>
+            <div class="grid-2">
+              <article class="surface-panel">
+                <div class="panel-header"><h3>Decoded resolution</h3></div>
+                <div class="bar-list" id="list-resolutions"></div>
+              </article>
+              <article class="surface-panel">
+                <div class="panel-header"><h3>Frame rate (FPS)</h3></div>
+                <div class="bar-list" id="list-fps"></div>
+              </article>
+            </div>
+            <div class="grid-3">
+              <article class="surface-panel">
+                <div class="panel-header"><h3>Video codecs</h3></div>
+                <div class="bar-list" id="list-video-codecs"></div>
+              </article>
+              <article class="surface-panel">
+                <div class="panel-header"><h3>Audio codecs</h3></div>
+                <div class="bar-list" id="list-audio-codecs"></div>
+              </article>
+              <article class="surface-panel">
+                <div class="panel-header"><h3>Channel quality tiers</h3></div>
+                <div class="bar-list" id="list-quality-tiers"></div>
+              </article>
+            </div>
+          </section>
+
+          <section class="section-block" aria-labelledby="sessions-heading">
+            <div class="section-bar">
+              <div>
+                <h2 id="sessions-heading">Sessions &amp; viewing modes</h2>
+                <p>Session length distribution, startup latency buckets and active player modes</p>
+              </div>
+            </div>
+            <div class="grid-3">
+              <article class="surface-panel">
+                <div class="panel-header"><h3>Session duration</h3></div>
+                <div class="bar-list" id="list-session-durations"></div>
+              </article>
+              <article class="surface-panel">
+                <div class="panel-header"><h3>Startup latency</h3></div>
+                <div class="bar-list" id="list-startup-latencies"></div>
+              </article>
+              <article class="surface-panel">
+                <div class="panel-header"><h3>Modes used in sessions</h3></div>
+                <div class="bar-list" id="list-session-modes"></div>
+              </article>
+            </div>
+          </section>
+        </section>
+
+        <!-- VIEW 3: AUDIENCE & SETUP -->
+        <section class="view-panel" id="view-audience" data-view-panel="audience" aria-label="Audience and setup" hidden>
+          <section class="section-block" aria-labelledby="versions-heading">
+            <div class="section-bar">
+              <div>
+                <h2 id="versions-heading">Versions &amp; environments</h2>
+                <p>Daily active installations grouped by release, platform, installer, display and region</p>
+              </div>
+            </div>
+            <div class="grid-2">
+              <article class="surface-panel">
+                <div class="panel-header"><h3>App versions</h3></div>
+                <div class="bar-list" id="list-versions"></div>
+              </article>
+              <article class="surface-panel">
+                <div class="panel-header"><h3>OS &amp; architecture</h3></div>
+                <div class="bar-list" id="list-platforms"></div>
+              </article>
+            </div>
+            <div class="grid-3">
+              <article class="surface-panel">
+                <div class="panel-header"><h3>Distribution</h3></div>
+                <div class="bar-list" id="list-distributions"></div>
+              </article>
+              <article class="surface-panel">
+                <div class="panel-header"><h3>Display resolution</h3></div>
+                <div class="bar-list" id="list-display-resolutions"></div>
+              </article>
+              <article class="surface-panel">
+                <div class="panel-header">
+                  <div>
+                    <h3>Countries</h3>
+                    <p>Edge country header, no IPs stored</p>
+                  </div>
+                </div>
+                <div class="bar-list" id="list-countries"></div>
+              </article>
+            </div>
+          </section>
+
+          <section class="section-block" aria-labelledby="library-heading">
+            <div class="section-bar">
+              <div>
+                <h2 id="library-heading">Library &amp; preferences</h2>
+                <p>Anonymous configuration buckets reported once per active user day</p>
+              </div>
+            </div>
+            <div class="grid-3">
+              <article class="surface-panel">
+                <div class="panel-header"><h3>Channel count</h3></div>
+                <div class="bar-list" id="list-playlists"></div>
+              </article>
+              <article class="surface-panel">
+                <div class="panel-header"><h3>Saved playlists</h3></div>
+                <div class="bar-list" id="list-playlist-counts"></div>
+              </article>
+              <article class="surface-panel">
+                <div class="panel-header"><h3>Favorites count</h3></div>
+                <div class="bar-list" id="list-favorites"></div>
+              </article>
+            </div>
+            <div class="grid-2">
+              <article class="surface-panel">
+                <div class="panel-header"><h3>Auto-refresh interval</h3></div>
+                <div class="bar-list" id="list-auto-refresh"></div>
+              </article>
+              <article class="surface-panel">
+                <div class="panel-header"><h3>History retention</h3></div>
+                <div class="bar-list" id="list-history-retention"></div>
+              </article>
+              <article class="surface-panel">
+                <div class="panel-header"><h3>Language</h3></div>
+                <div class="bar-list" id="list-locales"></div>
+              </article>
+              <article class="surface-panel">
+                <div class="panel-header"><h3>Theme</h3></div>
+                <div class="bar-list" id="list-themes"></div>
+              </article>
+            </div>
+          </section>
+        </section>
+
+        <!-- VIEW 4: FEATURES -->
+        <section class="view-panel" id="view-features" data-view-panel="features" aria-label="Feature adoption and usage" hidden>
+          <section class="section-block">
+            <div class="underline-tabs" role="tablist" aria-label="Feature category">
+              <button type="button" class="underline-tab is-active" role="tab" aria-selected="true" data-feature-cat="all">All features</button>
+              <button type="button" class="underline-tab" role="tab" aria-selected="false" data-feature-cat="daily">Daily preferences</button>
+              <button type="button" class="underline-tab" role="tab" aria-selected="false" data-feature-cat="actions">Actions &amp; playback</button>
+            </div>
+
+            <div class="table-toolbar">
+              <div class="search-field">
+                <label class="sr-only" for="feature-search">Filter features</label>
+                <svg class="search-icon" aria-hidden="true"><use href="#icon-search" /></svg>
+                <input id="feature-search" type="search" class="text-input" placeholder="Filter features..." autocomplete="off">
+              </div>
+              <div class="toolbar-right">
+                <span class="toolbar-count" id="features-count">0 items</span>
+                <div class="select-wrap">
+                  <label class="sr-only" for="feature-sort">Sort features</label>
+                  <select id="feature-sort" class="select-input">
+                    <option value="count">Sort: Most used</option>
+                    <option value="name">Sort: A-Z</option>
+                  </select>
+                </div>
+              </div>
+            </div>
+
+            <div class="data-table-wrap">
+              <table class="data-table" aria-label="Feature adoption counters">
+                <thead>
+                  <tr>
+                    <th scope="col">Feature</th>
+                    <th scope="col">Category</th>
+                    <th scope="col" class="col-num">Count</th>
+                    <th scope="col" class="col-bar">Relative volume</th>
+                  </tr>
+                </thead>
+                <tbody id="list-features"></tbody>
+              </table>
+            </div>
+          </section>
+        </section>
+
+        <!-- VIEW 5: CRASHES -->
+        <section class="view-panel" id="view-crashes" data-view-panel="crashes" aria-label="Sanitized crash reports" hidden>
+          <section class="section-block">
+            <div class="table-toolbar">
+              <div class="search-field">
+                <label class="sr-only" for="crash-search">Search crash reports</label>
+                <svg class="search-icon" aria-hidden="true"><use href="#icon-search" /></svg>
+                <input id="crash-search" type="search" class="text-input" placeholder="Search error, version, signature..." autocomplete="off">
+              </div>
+              <div class="toolbar-right">
+                <span class="toolbar-count" id="crash-count-badge">0 groups</span>
+                <div class="select-wrap">
+                  <label class="sr-only" for="crash-kind-filter">Filter by crash kind</label>
+                  <select id="crash-kind-filter" class="select-input">
+                    <option value="all">All kinds</option>
+                  </select>
+                </div>
+              </div>
+            </div>
+
+            <p class="retention-note">Grouped by signature. Auto-pruned after 90 days. URLs, credentials and user paths are stripped before storage.</p>
+
+            <div id="crashes-list" class="crashes-list"></div>
+          </section>
+        </section>
+      </main>
+    </div>
+  </div>
 </body>
 </html>

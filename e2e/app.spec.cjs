@@ -231,47 +231,41 @@ test('zaps with arrow keys, wraps channels, and preserves full app mode', async 
   await page.setViewportSize({ width: 1920, height: 1080 });
   await page.getByRole('button', { name: 'Live TV', exact: true }).click();
   await page.getByRole('button', { name: 'Play News One' }).click();
-  await expect(page.locator('.player-shell')).toBeVisible();
+  await expect(page.locator('#player-container')).toBeVisible();
   await expect(page.getByRole('button', { name: 'Start recording' })).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'Take screenshot' })).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'Playback statistics' })).toHaveCount(0);
   await expect(page.getByRole('button', { name: /last channel/i })).toHaveCount(0);
   await expect(page.getByRole('button', { name: /^play$/i })).toHaveCount(0);
 
-  const compactGlass = await page.locator('.player-shell--compact').evaluate((element) => {
+  const compactGlass = await page.locator('#player-container.player-shell--compact').evaluate((element) => {
     const style = getComputedStyle(element);
-    const alpha = Number(style.backgroundColor.match(/rgba?\([^,]+,\s*[^,]+,\s*[^,]+(?:,\s*([\d.]+))?\)/)?.[1] ?? 1);
-    const supportsRefractiveFilter = CSS.supports('backdrop-filter: url("#liquid-glass-refraction") blur(2px) saturate(180%)');
-    const prefersReducedTransparency = matchMedia('(prefers-reduced-transparency: reduce)').matches;
-    return { alpha, backdropFilter: style.backdropFilter, supportsRefractiveFilter, prefersReducedTransparency };
+    return {
+      isGlassHost: element.hasAttribute('data-glass-host'),
+      hasGlassCanvas: Boolean(element.querySelector(':scope > canvas[aria-hidden="true"]')),
+      backdropFilter: style.backdropFilter
+    };
   });
-  expect(compactGlass.alpha).toBeLessThanOrEqual(0.1);
-  if (compactGlass.prefersReducedTransparency) {
-    expect(compactGlass.backdropFilter).toBe('none');
-  } else if (compactGlass.supportsRefractiveFilter) {
-    expect(compactGlass.backdropFilter).toContain('liquid-glass-refraction');
-  } else {
-    expect(compactGlass.backdropFilter).toBe('none');
-  }
+  expect(compactGlass.isGlassHost).toBe(true);
+  expect(compactGlass.hasGlassCanvas).toBe(true);
+  expect(compactGlass.backdropFilter).toBe('none');
 
   await page.getByRole('button', { name: /Expand News One player/ }).click();
   await expect(page.locator('.player-shell')).toHaveClass(/player-shell--expanded/);
 
-  const hudGlass = await page.locator('.hud-glass-layer').evaluate((element) => {
-    const style = getComputedStyle(element);
-    const alpha = Number(style.backgroundColor.match(/rgba?\([^,]+,\s*[^,]+,\s*[^,]+(?:,\s*([\d.]+))?\)/)?.[1] ?? 1);
-    const supportsRefractiveFilter = CSS.supports('backdrop-filter: url("#liquid-glass-refraction") blur(2px) saturate(180%)');
-    const prefersReducedTransparency = matchMedia('(prefers-reduced-transparency: reduce)').matches;
-    return { alpha, backdropFilter: style.backdropFilter, supportsRefractiveFilter, prefersReducedTransparency };
+  const hudGlass = await page.locator('.hud-controls-shell').evaluate((element) => {
+    const fallback = element.querySelector('.hud-glass-layer');
+    return {
+      isGlassHost: element.hasAttribute('data-glass-host'),
+      hasGlassCanvas: Boolean(element.querySelector(':scope > canvas[aria-hidden="true"]')),
+      hasFallback: Boolean(fallback?.hasAttribute('data-glass-fallback')),
+      fallbackBackdropFilter: fallback ? getComputedStyle(fallback).backdropFilter : 'none'
+    };
   });
-  expect(hudGlass.alpha).toBeLessThanOrEqual(0.1);
-  if (hudGlass.prefersReducedTransparency) {
-    expect(hudGlass.backdropFilter).toBe('none');
-  } else if (hudGlass.supportsRefractiveFilter) {
-    expect(hudGlass.backdropFilter).toContain('liquid-glass-refraction');
-  } else {
-    expect(hudGlass.backdropFilter).toBe('none');
-  }
+  expect(hudGlass.isGlassHost).toBe(true);
+  expect(hudGlass.hasGlassCanvas).toBe(true);
+  expect(hudGlass.hasFallback).toBe(true);
+  expect(hudGlass.fallbackBackdropFilter).toBe('none');
 
   for (const viewportWidth of [1920, 1500, 1366, 1280, 1200, 1024]) {
     await page.setViewportSize({ width: viewportWidth, height: 720 });

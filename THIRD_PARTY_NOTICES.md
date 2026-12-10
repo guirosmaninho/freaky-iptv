@@ -19,3 +19,7 @@ https://code.videolan.org/videolan/LibVLCSharp and https://www.videolan.org/.
 The background XMLTV parser bundles saxes (ISC) and xmlchars (MIT).
 Source and licenses: https://github.com/lddubeau/saxes and
 https://github.com/lddubeau/xmlchars.
+
+The player bar liquid glass renderer bundles core WebGL2 engine modules from
+Liquid Glass UI (MIT).
+Source and license: https://github.com/bilalgursen/liquid-glass.

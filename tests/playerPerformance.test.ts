@@ -16,8 +16,9 @@ test('keeps player presentation state local and settles fullscreen from the nati
   assert.match(playerSource, /statsTickInFlightRef/);
 });
 
-test('keeps decoded video geometry stable with a refractive HUD fallback', () => {
+test('keeps decoded video geometry stable with WebGL2 liquid glass and no HUD backdrop-filter', () => {
   const css = readProjectFile('src/index.css');
+  const playerSource = readProjectFile('src/components/VideoPlayer.tsx');
   const videoRule = css.match(/\.player-video\s*\{([\s\S]*?)\n\}/)?.[1] || '';
   const finalHudRule = css.slice(css.lastIndexOf('.hud-glass-layer {'));
 
@@ -27,10 +28,10 @@ test('keeps decoded video geometry stable with a refractive HUD fallback', () =>
   assert.doesNotMatch(css, /\.player-video--immersive[\s\S]*image-rendering:\s*high-quality/);
   assert.match(finalHudRule, /backdrop-filter:\s*none/);
   assert.match(finalHudRule, /-webkit-backdrop-filter:\s*none/);
-  assert.match(
-    css,
-    /@supports\s*\(backdrop-filter:\s*url\("#liquid-glass-refraction"\)\)[\s\S]*\.hud-glass-layer,[\s\S]*backdrop-filter:\s*url\("#liquid-glass-refraction"\)/
-  );
+  assert.doesNotMatch(css, /\.hud-glass-layer\s*\{[^}]*liquid-glass-refraction/);
+  assert.doesNotMatch(css, /@supports\s*\([^)]*liquid-glass-refraction[^)]*\)\s*\{[^@]*\.hud-glass-layer/);
+  assert.match(playerSource, /from '\.\/liquid-glass\/glass-layer'/);
+  assert.match(playerSource, /<GlassLayer[\s\S]*backdrop="#player-container"/);
 });
 
 test('does not fight the decoder with gap seeks during startup or display changes', () => {
