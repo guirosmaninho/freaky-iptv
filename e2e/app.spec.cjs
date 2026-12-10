@@ -17,6 +17,15 @@ let mediaDirectory;
 let server;
 let baseUrl;
 
+async function revealHud(targetPage) {
+  const viewport = targetPage.viewportSize() || { width: 1280, height: 720 };
+  const x = Math.round(viewport.width / 2);
+  const y = Math.round(viewport.height / 2);
+  await targetPage.mouse.move(Math.max(16, x - 16), y);
+  await targetPage.mouse.move(x, y);
+  await expect(targetPage.locator('.hud-controls-shell')).toHaveClass(/hud-controls-shell--visible/);
+}
+
 function startFixtureServer(videoPath) {
   return new Promise((resolve) => {
     const instance = http.createServer((request, response) => {
@@ -351,7 +360,7 @@ test('zaps with arrow keys, wraps channels, and preserves full app mode', async 
 
 test('enters native fullscreen and returns without losing playback', async () => {
   await page.setViewportSize({ width: 1280, height: 720 });
-  await page.mouse.move(640, 360);
+  await revealHud(page);
   await page.locator('button[title="Fullscreen"]').click();
   await expect.poll(() => electronApp.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].isFullScreen())).toBe(true);
   await page.mouse.move(10, 10);
@@ -373,11 +382,11 @@ test('stopping playback exits native fullscreen before removing the player', asy
   await page.getByRole('button', { name: /Expand News One player/ }).click();
   await expect(page.locator('.player-shell')).toHaveClass(/player-shell--expanded/);
 
-  await page.mouse.move(640, 360);
+  await revealHud(page);
   await page.locator('button[title="Fullscreen"]').click();
   await expect.poll(() => electronApp.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].isFullScreen())).toBe(true);
 
-  await page.mouse.move(640, 360);
+  await revealHud(page);
   await page.locator('button[title="Stop playback"]').click();
 
   await expect.poll(() => electronApp.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].isFullScreen())).toBe(false);
@@ -392,6 +401,7 @@ test('captures the video frame to disk and clipboard', async () => {
   await page.getByRole('button', { name: /Expand News One player/ }).click();
   await expect(page.locator('.player-shell')).toHaveClass(/player-shell--expanded/);
 
+  await revealHud(page);
   await page.getByRole('button', { name: 'Take screenshot' }).click();
   await expect(page.locator('.player-media-notice')).toContainText('Screenshot');
   await expect.poll(() => fs.readdirSync(mediaDirectory).filter((name) => name.endsWith('.png')).length).toBe(1);
@@ -454,9 +464,11 @@ test('builds a reserve after separate playback interruptions', async () => {
 });
 
 test('records and gracefully finalizes a source MKV', async () => {
+  await revealHud(page);
   await page.getByRole('button', { name: 'Start recording' }).click();
   await expect(page.getByRole('button', { name: 'Stop recording' })).toBeVisible();
   await page.waitForTimeout(1500);
+  await revealHud(page);
   await page.getByRole('button', { name: 'Stop recording' }).click();
   await expect(page.getByRole('button', { name: 'Start recording' })).toBeVisible({ timeout: 8000 });
   await expect.poll(() => fs.readdirSync(mediaDirectory).filter((name) => name.endsWith('.mkv')).length).toBe(1);

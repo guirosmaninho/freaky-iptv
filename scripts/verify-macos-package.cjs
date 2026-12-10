@@ -47,7 +47,19 @@ function verifySignature(appBundle) {
   assert.equal(result.status, 0, result.stderr || result.error?.message || `Invalid code signature: ${appBundle}`);
 }
 
-function verifyDmg() {
+async function detachDmg(mountRoot) {
+  let lastResult = null;
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    lastResult = spawnSync('hdiutil', ['detach', mountRoot], { encoding: 'utf8', timeout: 30_000 });
+    if (lastResult.status === 0) return;
+    await new Promise((resolve) => setTimeout(resolve, 1000 * (attempt + 1)));
+  }
+  // macOS background indexers can briefly hold a freshly verified DMG volume busy.
+  lastResult = spawnSync('hdiutil', ['detach', '-force', mountRoot], { encoding: 'utf8', timeout: 30_000 });
+  assert.equal(lastResult.status, 0, lastResult.stderr || lastResult.error?.message || 'Could not detach the DMG.');
+}
+
+async function verifyDmg() {
   const mountRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'freaky-dmg-'));
   const attach = spawnSync('hdiutil', ['attach', '-nobrowse', '-readonly', '-mountpoint', mountRoot, dmgPath], {
     encoding: 'utf8',
@@ -63,8 +75,7 @@ function verifyDmg() {
     verifySignature(dmgApp);
     assertArchitecture(path.join(dmgApp, 'Contents', 'MacOS', 'Freaky IPTV'));
   } finally {
-    const detach = spawnSync('hdiutil', ['detach', mountRoot], { encoding: 'utf8' });
-    assert.equal(detach.status, 0, detach.stderr || 'Could not detach the DMG.');
+    await detachDmg(mountRoot);
     if (fs.existsSync(mountRoot)) fs.rmdirSync(mountRoot);
   }
 }
@@ -120,7 +131,7 @@ async function verifyStartup(appBundle) {
 async function main() {
   requireFile(dmgPath, 10 * 1024 * 1024);
   requireFile(zipPath, 10 * 1024 * 1024);
-  verifyDmg();
+  await verifyDmg();
   verifyZip();
   const appBundle = findPackagedApps(releaseDirectory).find((candidate) => {
     const result = spawnSync('file', [path.join(candidate, 'Contents', 'MacOS', 'Freaky IPTV')], { encoding: 'utf8' });

@@ -8,6 +8,15 @@ const os = require('node:os');
 const path = require('node:path');
 const ffmpegPath = require('ffmpeg-static');
 
+async function revealHud(page) {
+  const viewport = page.viewportSize() || { width: 1280, height: 720 };
+  const x = Math.round(viewport.width / 2);
+  const y = Math.round(viewport.height / 2);
+  await page.mouse.move(Math.max(16, x - 16), y);
+  await page.mouse.move(x, y);
+  await expect(page.locator('.hud-controls-shell')).toHaveClass(/hud-controls-shell--visible/);
+}
+
 test('pauses, rewinds and returns to a live HLS stream', async () => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'freaky-timeshift-'));
   let electronApp;
@@ -15,7 +24,7 @@ test('pauses, rewinds and returns to a live HLS stream', async () => {
   try {
     execFileSync(ffmpegPath, [
       '-hide_banner', '-loglevel', 'error', '-f', 'lavfi', '-i', 'testsrc2=size=160x90:rate=15',
-      '-t', '36', '-c:v', 'libx264', '-preset', 'ultrafast', '-g', '15', '-sc_threshold', '0',
+      '-t', '90', '-c:v', 'libx264', '-preset', 'ultrafast', '-g', '15', '-sc_threshold', '0',
       '-hls_time', '1', '-hls_list_size', '0', '-hls_segment_filename', path.join(directory, 'segment%d.ts'),
       path.join(directory, 'complete.m3u8')
     ]);
@@ -25,7 +34,7 @@ test('pauses, rewinds and returns to a live HLS stream', async () => {
       response.setHeader('Access-Control-Allow-Origin', '*');
       if (pathname === '/live.m3u8') {
         firstManifestAt ??= Date.now();
-        const segments = Math.min(36, 12 + Math.floor((Date.now() - firstManifestAt) / 1000));
+        const segments = Math.min(90, 12 + Math.floor((Date.now() - firstManifestAt) / 1000));
         response.setHeader('Content-Type', 'application/vnd.apple.mpegurl');
         response.end('#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:1\n#EXT-X-MEDIA-SEQUENCE:0\n' +
           Array.from({ length: segments }, (_, index) => `#EXTINF:1.0,\nsegment${index}.ts\n`).join(''));
@@ -100,7 +109,7 @@ test('pauses, rewinds and returns to a live HLS stream', async () => {
     // Becoming seekable while watching live enables Rewind 10s without expanding the timeshift tray.
     await restoreBufferedRanges();
     await expect(rewind).toBeEnabled({ timeout: 15_000 });
-    await page.mouse.move(640, 360);
+    await revealHud(page);
     await expect(controls).toBeHidden();
     await expect(hud).not.toHaveClass(/hud-controls-shell--timeshift/);
     await expect.poll(async () => Math.round((await tray.boundingBox()).height)).toBe(0);
@@ -110,6 +119,7 @@ test('pauses, rewinds and returns to a live HLS stream', async () => {
     expect(Math.round(liveHud.y)).toBe(Math.round(initialHud.y));
 
     // Rewinding 10s expands the HUD upward with CSS animations while keeping transport controls anchored.
+    await revealHud(page);
     const liveTimeBeforeRewind = await readTime();
     await rewind.click();
     await expect.poll(readTime).toBeLessThan(liveTimeBeforeRewind - 0.5);
@@ -149,6 +159,7 @@ test('pauses, rewinds and returns to a live HLS stream', async () => {
     await expect(timeline).toBeEnabled();
 
     // Clicking Go live returns to live playback and collapses the timeshift bar back to the compact pill.
+    await revealHud(page);
     const rewoundAt = await readTime();
     await goLiveButton.click();
     await expect(hud).not.toHaveClass(/hud-controls-shell--timeshift/);
@@ -164,13 +175,14 @@ test('pauses, rewinds and returns to a live HLS stream', async () => {
     expect((await readControlPositions()).slice(0, 2)).toEqual(initialButtons);
 
     // Pausing a live stream expands the timeshift bar; rewinding while paused keeps playback paused.
-    await page.mouse.move(640, 360);
-    await expect(hud).toHaveClass(/hud-controls-shell--visible/);
+    await revealHud(page);
     await pause.click();
     await expect.poll(() => video.evaluate(element => element.paused)).toBe(true);
     await expect(hud).toHaveClass(/hud-controls-shell--timeshift/);
     await expect(controls).toBeVisible();
     await expect.poll(async () => tray.evaluate(element => element.getAnimations().length)).toBe(0);
+    await expect(rewind).toBeEnabled({ timeout: 15_000 });
+    await revealHud(page);
     const pausedAt = await readTime();
     await rewind.click();
     await expect.poll(readTime).toBeLessThan(pausedAt - 0.5);
@@ -178,6 +190,7 @@ test('pauses, rewinds and returns to a live HLS stream', async () => {
     await expect(timeline).toHaveAttribute('aria-valuetext', /behind live/);
 
     // Dragging the slider all the way to the live edge keeps the bar open until pointer release, then collapses.
+    await revealHud(page);
     const sliderBox = await timeline.boundingBox();
     await page.mouse.move(sliderBox.x + sliderBox.width * 0.25, sliderBox.y + sliderBox.height / 2);
     await page.mouse.down();
@@ -197,6 +210,11 @@ test('pauses, rewinds and returns to a live HLS stream', async () => {
     await expect(controls).toBeHidden();
     await expect(hud).not.toHaveClass(/hud-controls-shell--timeshift/);
 
+    await expect(rewind).toBeEnabled({ timeout: 15_000 });
+    await expect.poll(
+      () => video.evaluate(element => (element.buffered.length > 0 ? element.currentTime - element.buffered.start(0) : 0)),
+      { timeout: 15_000 }
+    ).toBeGreaterThanOrEqual(2);
     const beforeArrowRewind = await readTime();
     await page.keyboard.press('ArrowLeft');
     await expect.poll(readTime).toBeLessThan(beforeArrowRewind - 0.5);
@@ -230,8 +248,7 @@ test('pauses, rewinds and returns to a live HLS stream', async () => {
     await page.getByRole('button', { name: 'Expandir leitor de Live fixture', exact: true }).click();
     const rewindPt = hud.getByRole('button', { name: 'Recuar 10 segundos' });
     await expect(rewindPt).toBeEnabled({ timeout: 15_000 });
-    await page.mouse.move(340, 440);
-    await expect(hud).toHaveClass(/hud-controls-shell--visible/);
+    await revealHud(page);
     await rewindPt.click();
     const goLivePt = hud.getByRole('button', { name: 'Voltar ao direto', exact: true });
     await expect(goLivePt).toBeVisible();
@@ -248,6 +265,7 @@ test('pauses, rewinds and returns to a live HLS stream', async () => {
     expect(bounds).toBe(true);
 
     // Turning off live rewind in Settings persists across reload and removes rewind controls and shortcuts.
+    await revealHud(page);
     await hud.getByRole('button', { name: 'Parar reprodução' }).click();
     await page.setViewportSize({ width: 1280, height: 720 });
     await page.getByRole('button', { name: 'Definições', exact: true }).click();
@@ -267,7 +285,7 @@ test('pauses, rewinds and returns to a live HLS stream', async () => {
     await page.getByRole('button', { name: 'Reproduzir Live fixture', exact: true }).click();
     await expect.poll(readTime).toBeGreaterThan(0.5);
     await page.getByRole('button', { name: 'Expandir leitor de Live fixture', exact: true }).click();
-    await page.mouse.move(640, 360);
+    await revealHud(page);
     await expect(hud.getByRole('button', { name: 'Recuar 10 segundos' })).toHaveCount(0);
     await expect(hud.getByRole('group', { name: 'Controlos da emissão em direto' })).toHaveCount(0);
 
@@ -277,9 +295,11 @@ test('pauses, rewinds and returns to a live HLS stream', async () => {
     expect(await readTime()).toBeGreaterThanOrEqual(beforeDisabledArrow - 0.1);
     await expect(hud).not.toHaveClass(/hud-controls-shell--timeshift/);
 
+    await revealHud(page);
     await hud.getByRole('button', { name: 'Pausar', exact: true }).click();
     await expect.poll(() => video.evaluate(element => element.paused)).toBe(true);
     await expect(hud).not.toHaveClass(/hud-controls-shell--timeshift/);
+    await revealHud(page);
     await hud.getByRole('button', { name: 'Reproduzir', exact: true }).click();
     await expect.poll(() => video.evaluate(element => element.paused)).toBe(false);
   } finally {
