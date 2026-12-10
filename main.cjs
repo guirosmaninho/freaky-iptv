@@ -25,6 +25,7 @@ const { fileURLToPath, pathToFileURL } = require('url');
 const { autoUpdater } = require('electron-updater');
 const { normalizeHistoryList } = require('./historyStorage.cjs');
 const { decryptBackup, encryptBackup, mergeImportedData, validateBackupPassword } = require('./electron/backupCore.cjs');
+const { applyLegacyPlaylistEdit, decodePlaylistSettings, encodePlaylistSettings, isPlaylistId, validatePlaylistSettings } = require('./electron/playlistProfiles.cjs');
 const { getDiscordIpcPaths } = require('./electron/discordRpcCore.cjs');
 const { assertWritableDirectory, clampCaptureBounds, createUniqueMediaPath, decodePngDataUrl, detectArtworkMimeType, sanitizeFilePart, validatePngBuffer } = require('./electron/mediaCore.cjs');
 const { createPortableReplacementPlan, isSafePortableExecutablePath } = require('./electron/portableUpdate.cjs');
@@ -32,7 +33,7 @@ const { createFileSnapshot, migrateLegacyData, restoreFileSnapshot } = require('
 const { createDataStore } = require('./electron/dataStore.cjs');
 const { createTaskQueue } = require('./electron/taskQueue.cjs');
 const { openStreamingHttpRequest } = require('./electron/streamingHttpCore.cjs');
-const { compareVersions, isTrustedGithubAssetUrl, isTrustedGithubRedirectUrl, PROJECT_OWNER, PROJECT_REPOSITORY, selectReleaseCandidate } = require('./electron/updateCore.cjs');
+const { compareVersions, getInstalledReleaseNotesState, isTrustedGithubAssetUrl, isTrustedGithubRedirectUrl, PROJECT_OWNER, PROJECT_REPOSITORY, selectInstalledReleaseNotes, selectReleaseCandidate } = require('./electron/updateCore.cjs');
 const { getFfmpegProbeArgs, getFfmpegProxyModes, getNativeRuntimeDirectory, getNextFfmpegProxyMode, resolvePlatformDirectories } = require('./electron/platformCore.cjs');
 const { DEFAULT_TELEMETRY_BASE_URL, PRIVACY_POLICY_URL, createTelemetryController } = require('./electron/telemetryCore.cjs');
 
@@ -50,6 +51,7 @@ const CACHE_DIR = path.join(DATA_DIR, 'cache');
 const RECORDING_THUMBNAIL_DIR = path.join(CACHE_DIR, 'recording-thumbnails');
 const BACKUP_DIR = path.join(DATA_DIR, 'backups');
 const SETTINGS_FILE = path.join(DATA_DIR, 'settings.json');
+const RELEASE_NOTES_STATE_FILE = path.join(DATA_DIR, 'release-notes.json');
 const CACHE_FILE = path.join(CACHE_DIR, 'snapshot.json');
 const HISTORY_FILE = path.join(DATA_DIR, 'watch_history.json');
 const DATABASE_FILE = path.join(DATA_DIR, 'freaky-iptv.sqlite');
@@ -71,10 +73,12 @@ const MEDIA_ARTWORK_TIMEOUT_MS = 6000;
 const MAX_RECORDING_THUMBNAIL_BYTES = 4 * 1024 * 1024;
 const queueThumbnail = createTaskQueue(2);
 const MAX_UPDATE_DOWNLOAD_BYTES = 2 * 1024 * 1024 * 1024;
+const UPDATE_CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000;
 const PROJECT_URL = 'https://github.com/guirosmaninho/freaky-iptv';
 const NEW_ISSUE_URL = 'https://github.com/guirosmaninho/freaky-iptv/issues/new';
 const GITHUB_RELEASES_URL = `${PROJECT_URL}/releases/latest`;
-const GITHUB_LATEST_RELEASE_URL = `https://api.github.com/repos/${PROJECT_OWNER}/${PROJECT_REPOSITORY}/releases/latest`;
+const GITHUB_RELEASE_API_URL = `https://api.github.com/repos/${PROJECT_OWNER}/${PROJECT_REPOSITORY}/releases`;
+const GITHUB_LATEST_RELEASE_URL = `${GITHUB_RELEASE_API_URL}/latest`;
 const ALLOWED_EXTERNAL_URLS = new Set([PROJECT_URL, NEW_ISSUE_URL, GITHUB_RELEASES_URL, PRIVACY_POLICY_URL]);
 const TRUSTED_LOCAL_MEDIA_URLS = new Set();
 const networkDnsCache = new Map();
@@ -122,7 +126,15 @@ function applyTelemetrySettings(settings) {
     locale: settings?.language || 'system',
     theme: settings?.appearance || 'system',
     hasEpg: Boolean(settings?.epgUrl && String(settings.epgUrl).trim()),
-    discordRpcEnabled: settings?.discordRpcEnabled !== false
+    playlistCount: Array.isArray(settings?.playlists)
+      ? settings.playlists.length
+      : (settings?.playlistUrl ? 1 : 0),
+    favoritesCount: Array.isArray(settings?.favoriteChannelIds) ? settings.favoriteChannelIds.length : 0,
+    discordRpcEnabled: settings?.discordRpcEnabled !== false,
+    liveTimeshiftEnabled: settings?.liveTimeshiftEnabled !== false,
+    autoplayLastChannel: settings?.autoplayLastChannel !== false,
+    autoRefreshHours: settings?.autoRefreshHours ?? 4,
+    historyRetentionDays: settings?.historyRetentionDays ?? 365
   });
   telemetryController.setPreferences({
     telemetryEnabled: settings?.telemetryEnabled === true,
@@ -290,8 +302,7 @@ function normalizeOpenedReviewIds(values) {
 function serializeSettingsForDisk(settings) {
   return {
     SettingsRevision: Number.isSafeInteger(settings.settingsRevision) ? settings.settingsRevision : 0,
-    PlaylistUrl: encrypt(settings.playlistUrl),
-    EpgUrl: encrypt(settings.epgUrl),
+    ...encodePlaylistSettings(settings, encrypt),
     LastPlayedChannelId: settings.lastPlayedChannelId || '',
     FavoriteChannelIds: settings.favoriteChannelIds || [],
     RecentlyViewedChannelIds: settings.recentlyViewedChannelIds || [],
@@ -299,6 +310,7 @@ function serializeSettingsForDisk(settings) {
     QualityMappings: settings.qualityMappings || null,
     AutoRefreshHours: settings.autoRefreshHours,
     AutoplayLastChannel: settings.autoplayLastChannel,
+    LiveTimeshiftEnabled: settings.liveTimeshiftEnabled !== false,
     HistoryRetentionDays: settings.historyRetentionDays,
     DiscordRpcEnabled: settings.discordRpcEnabled !== undefined ? settings.discordRpcEnabled : true,
     DiscordShowChannel: settings.discordShowChannel !== undefined ? settings.discordShowChannel : true,
@@ -327,14 +339,14 @@ function saveSettingsToFile(settings) {
 function loadSettingsFromFile() {
   if (!fs.existsSync(SETTINGS_FILE)) {
     return {
-      playlistUrl: '',
-      epgUrl: '',
+      ...decodePlaylistSettings({}, decrypt),
       favoriteChannelIds: [],
       recentlyViewedChannelIds: [],
       volume: 80,
       qualityMappings: null,
       autoRefreshHours: 4,
       autoplayLastChannel: true,
+      liveTimeshiftEnabled: true,
       historyRetentionDays: 365,
       discordRpcEnabled: true,
       discordShowChannel: true,
@@ -361,8 +373,7 @@ function loadSettingsFromFile() {
 
     return {
       settingsRevision: Number.isSafeInteger(data.SettingsRevision) ? data.SettingsRevision : 0,
-      playlistUrl: decrypt(data.PlaylistUrl || data.playlistUrl),
-      epgUrl: decrypt(data.EpgUrl || data.epgUrl),
+      ...decodePlaylistSettings(data, decrypt),
       lastPlayedChannelId: data.LastPlayedChannelId || data.lastPlayedChannelId || '',
       favoriteChannelIds: data.FavoriteChannelIds || data.favoriteChannelIds || [],
       recentlyViewedChannelIds: data.RecentlyViewedChannelIds || data.recentlyViewedChannelIds || [],
@@ -370,6 +381,9 @@ function loadSettingsFromFile() {
       qualityMappings: data.QualityMappings || data.qualityMappings || null,
       autoRefreshHours: data.AutoRefreshHours !== undefined ? data.AutoRefreshHours : 4,
       autoplayLastChannel: data.AutoplayLastChannel !== undefined ? data.AutoplayLastChannel : true,
+      liveTimeshiftEnabled: data.LiveTimeshiftEnabled !== undefined
+        ? data.LiveTimeshiftEnabled !== false
+        : (data.liveTimeshiftEnabled !== undefined ? data.liveTimeshiftEnabled !== false : true),
       historyRetentionDays: data.HistoryRetentionDays !== undefined ? data.HistoryRetentionDays : 365,
       discordRpcEnabled: data.DiscordRpcEnabled !== undefined ? data.DiscordRpcEnabled : true,
       discordShowChannel: data.DiscordShowChannel !== undefined ? data.DiscordShowChannel : true,
@@ -396,14 +410,14 @@ function loadSettingsFromFile() {
   } catch (err) {
     console.error('Failed to load settings:', err);
     return {
-      playlistUrl: '',
-      epgUrl: '',
+      ...decodePlaylistSettings({}, decrypt),
       favoriteChannelIds: [],
       recentlyViewedChannelIds: [],
       volume: 80,
       qualityMappings: null,
       autoRefreshHours: 4,
       autoplayLastChannel: true,
+      liveTimeshiftEnabled: true,
       historyRetentionDays: 365,
       discordRpcEnabled: true,
       discordShowChannel: true,
@@ -427,9 +441,20 @@ registerTrustedHandle('load-settings', () => {
   return loadSettingsFromFile();
 });
 
-registerTrustedHandle('save-settings', (event, settings) => {
+registerTrustedHandle('save-settings', (event, settings, preservePlaylists) => {
   try {
-    saveSettingsToFile(settings);
+    const previous = loadSettingsFromFile();
+    const next = preservePlaylists === true ? {
+      ...settings,
+      playlists: previous.playlists,
+      activePlaylistId: previous.activePlaylistId,
+      playlistUrl: previous.playlistUrl,
+      epgUrl: previous.epgUrl
+    } : applyLegacyPlaylistEdit(settings, previous);
+    saveSettingsToFile(next);
+    const keptIds = new Set(next.playlists?.map(playlist => playlist.id) ?? ['legacy']);
+    const removedIds = previous.playlists.filter(playlist => !keptIds.has(playlist.id)).map(playlist => playlist.id);
+    if (removedIds.length) void dataStore.removePlaylistCaches(removedIds).catch(() => {});
     applyDiscordSettings(
       settings.discordRpcEnabled,
       settings.discordShowChannel,
@@ -452,7 +477,7 @@ registerTrustedHandle('patch-settings', async (event, patch) => {
   try {
     assertPlainObject(patch, 'Settings patch');
     const allowedKeys = new Set([
-      'volume', 'appearance', 'language', 'discordRpcEnabled',
+      'volume', 'appearance', 'language', 'liveTimeshiftEnabled', 'discordRpcEnabled',
       'discordShowChannel', 'discordShowProgram', 'discordShowArtwork',
       'telemetryConsent', 'telemetryEnabled', 'crashReportsEnabled'
     ]);
@@ -485,20 +510,30 @@ registerTrustedHandle('patch-settings', async (event, patch) => {
   }
 });
 
-registerTrustedHandle('load-cache', async () => {
+function resolveCachePlaylistId(id) {
+  const { activePlaylistId, playlists } = loadSettingsFromFile();
+  if (id === undefined) return activePlaylistId;
+  if (!isPlaylistId(id) || !playlists.some(playlist => playlist.id === id)) return null;
+  return id;
+}
+
+registerTrustedHandle('load-cache', async (event, playlistId) => {
   try {
-    return await dataStore.getCache();
+    const id = resolveCachePlaylistId(playlistId);
+    return id ? await dataStore.getCache(id) : null;
   } catch (err) {
     console.error('Failed to load cache:', err);
     return null;
   }
 });
 
-registerTrustedHandle('save-cache', async (event, snapshot) => {
+registerTrustedHandle('save-cache', async (event, snapshot, playlistId) => {
   try {
+    const id = resolveCachePlaylistId(playlistId);
+    if (!id) return false;
     assertPlainObject(snapshot, 'Cache snapshot');
     assertPayloadSize(snapshot, MAX_CACHE_PAYLOAD_BYTES, 'Cache snapshot');
-    await dataStore.setCache(snapshot);
+    await dataStore.setCache(snapshot, id);
     return true;
   } catch (err) {
     console.error('Failed to save cache:', err);
@@ -628,6 +663,7 @@ function validateSettingsPayload(settings) {
   assertBoundedString(settings.epgUrl, 'EPG URL', MAX_URL_LENGTH, true);
   assertHttpUrlText(settings.playlistUrl, 'Playlist URL', true);
   assertHttpUrlText(settings.epgUrl, 'EPG URL', true);
+  validatePlaylistSettings(settings);
   assertBoundedString(settings.lastPlayedChannelId, 'Last played channel id', 1024, true);
   assertStringArray(settings.favoriteChannelIds || [], 'Favorite channel ids');
   assertStringArray(settings.recentlyViewedChannelIds || [], 'Recently viewed channel ids');
@@ -667,7 +703,7 @@ function validateSettingsPayload(settings) {
   if (settings.volume !== undefined && (!Number.isFinite(settings.volume) || settings.volume < 0 || settings.volume > 100)) {
     throw new TypeError('Volume must be between 0 and 100.');
   }
-  for (const key of ['discordRpcEnabled', 'discordShowChannel', 'discordShowProgram', 'discordShowArtwork', 'telemetryEnabled', 'crashReportsEnabled']) {
+  for (const key of ['liveTimeshiftEnabled', 'discordRpcEnabled', 'discordShowChannel', 'discordShowProgram', 'discordShowArtwork', 'telemetryEnabled', 'crashReportsEnabled']) {
     if (settings[key] !== undefined && typeof settings[key] !== 'boolean') {
       throw new TypeError(`${key} must be a boolean.`);
     }
@@ -855,11 +891,58 @@ function updateFailure(error) {
 
 async function openReleasePage() {
   await shell.openExternal(GITHUB_RELEASES_URL);
+  void telemetryController.recordFeatureEvent('update-release-page');
   return true;
 }
 
+let installedReleaseNotesState = null;
+
+function recordInstalledReleaseNotesVersion(version) {
+  try {
+    writeJsonAtomic(RELEASE_NOTES_STATE_FILE, { version });
+  } catch {
+    console.warn('Unable to save the release notes state.');
+  }
+}
+
+function initializeInstalledReleaseNotes() {
+  if (!getUpdateTarget()) return;
+  let lastSeenVersion;
+  try {
+    lastSeenVersion = JSON.parse(fs.readFileSync(RELEASE_NOTES_STATE_FILE, 'utf8'))?.version;
+  } catch (error) {
+    if (error?.code !== 'ENOENT') console.warn('Unable to read the release notes state.');
+  }
+  installedReleaseNotesState = getInstalledReleaseNotesState(app.getVersion(), lastSeenVersion, fs.existsSync(SETTINGS_FILE));
+  if (installedReleaseNotesState?.recordBaseline) {
+    recordInstalledReleaseNotesVersion(installedReleaseNotesState.version);
+  }
+}
+
+function installedReleaseApiUrl() {
+  return installedReleaseNotesState ? `${GITHUB_RELEASE_API_URL}/tags/v${installedReleaseNotesState.version}` : null;
+}
+
+async function loadInstalledReleaseNotes() {
+  if (!installedReleaseNotesState) return null;
+  const { version } = installedReleaseNotesState;
+  if (version === require('./package.json').version) {
+    try {
+      const notes = fs.readFileSync(path.join(__dirname, 'RELEASE_NOTES.md'), 'utf8').slice(0, 16 * 1024).trim();
+      if (notes) return notes;
+    } catch (error) {
+      if (error?.code !== 'ENOENT') console.warn('Unable to read the bundled release notes.');
+    }
+  }
+  try {
+    return selectInstalledReleaseNotes(await getGithubJson(installedReleaseApiUrl()), version);
+  } catch {
+    return null;
+  }
+}
+
 function getGithubJson(urlText) {
-  if (urlText !== GITHUB_LATEST_RELEASE_URL) {
+  if (!urlText || (urlText !== GITHUB_LATEST_RELEASE_URL && urlText !== installedReleaseApiUrl())) {
     return Promise.reject(new Error('Unexpected update metadata URL.'));
   }
 
@@ -1018,7 +1101,7 @@ function downloadPortableAsset(asset, destinationPath, onProgress) {
   });
 }
 
-async function checkForManualUpdate() {
+async function checkForAppUpdate({ background = false } = {}) {
   const target = getUpdateTarget();
   if (!target) {
     return publishUpdateState({
@@ -1028,8 +1111,13 @@ async function checkForManualUpdate() {
       message: 'Updates are only available in a packaged application.'
     });
   }
+  if (['checking', 'downloading', 'downloaded', 'installing'].includes(updateState.status) ||
+      (background && updateState.version)) {
+    return getPublicUpdateState();
+  }
 
   resetUpdateState(target);
+  if (!background) void telemetryController.recordFeatureEvent('update-check');
   try {
     if (target === 'release-page') {
       const release = await getGithubJson(GITHUB_LATEST_RELEASE_URL);
@@ -1037,12 +1125,12 @@ async function checkForManualUpdate() {
         return publishUpdateState({ status: 'up-to-date', message: 'You already have the latest version.' });
       }
       const version = release.tag_name.replace(/^v/i, '');
-      await openReleasePage();
+      if (!background) await openReleasePage();
       return publishUpdateState({
         status: 'available',
         version,
         notes: typeof release.body === 'string' ? release.body.slice(0, 16 * 1024) : '',
-        message: 'New version found. GitHub Releases were opened in your browser.'
+        message: background ? 'Update available.' : 'New version found. GitHub Releases were opened in your browser.'
       });
     }
 
@@ -1063,7 +1151,7 @@ async function checkForManualUpdate() {
 
     const result = await autoUpdater.checkForUpdates();
     const version = result?.updateInfo?.version;
-    if (!version || compareVersions(version, app.getVersion()) <= 0) {
+    if (!result?.isUpdateAvailable || !version || compareVersions(version, app.getVersion()) <= 0) {
       return publishUpdateState({ status: 'up-to-date', message: 'You already have the latest version.' });
     }
     return publishUpdateState({
@@ -1097,6 +1185,7 @@ async function downloadManualUpdate() {
       const downloadedPath = path.join(path.dirname(executablePath), `.${updateState.asset.name}.download`);
       fs.rmSync(downloadedPath, { force: true });
       await downloadPortableAsset(updateState.asset, downloadedPath, (progress) => publishUpdateState({ progress }));
+      void telemetryController.recordFeatureEvent('update-downloaded');
       return publishUpdateState({
         status: 'downloaded',
         downloadedPath,
@@ -1106,6 +1195,7 @@ async function downloadManualUpdate() {
     }
 
     await autoUpdater.downloadUpdate();
+    void telemetryController.recordFeatureEvent('update-downloaded');
     return publishUpdateState({ status: 'downloaded', progress: 100, message: 'Update ready to install.' });
   } catch (error) {
     return updateFailure(error);
@@ -1348,10 +1438,25 @@ registerTrustedHandle('open-recording-directory', async () => {
 registerTrustedHandle('get-app-version', () => {
   return app.getVersion();
 });
-registerTrustedHandle('check-for-updates', () => checkForManualUpdate());
+registerTrustedHandle('get-app-update-state', () => getPublicUpdateState());
+registerTrustedHandle('check-for-updates', () => checkForAppUpdate());
 registerTrustedHandle('download-update', () => downloadManualUpdate());
 registerTrustedHandle('install-update', () => installManualUpdate());
 registerTrustedHandle('open-release-page', () => openReleasePage());
+registerTrustedHandle('get-pending-installed-release', () => (
+  installedReleaseNotesState?.pending ? installedReleaseNotesState.version : null
+));
+registerTrustedHandle('get-installed-release-notes', () => loadInstalledReleaseNotes());
+registerTrustedHandle('acknowledge-installed-release', () => {
+  if (!installedReleaseNotesState?.pending) return;
+  installedReleaseNotesState.pending = false;
+  recordInstalledReleaseNotesVersion(installedReleaseNotesState.version);
+});
+registerTrustedHandle('open-installed-release-page', async () => {
+  if (!installedReleaseNotesState) return false;
+  await shell.openExternal(`${PROJECT_URL}/releases/tag/v${installedReleaseNotesState.version}`);
+  return true;
+});
 
 registerTrustedHandle('get-data-directory', () => {
   return DATA_DIR;
@@ -1500,6 +1605,7 @@ registerTrustedHandle('copy-statistics-card', (event, request) => {
   assertPlainObject(request, 'Statistics card request');
   const png = validatePngBuffer(request.pngBytes, MAX_PNG_BYTES);
   clipboard.writeImage(nativeImage.createFromBuffer(png));
+  void telemetryController.recordFeatureEvent('stats-card-exported');
   return { ok: true, copiedToClipboard: true };
 });
 
@@ -1516,6 +1622,7 @@ registerTrustedHandle('save-statistics-card', async (event, request) => {
   if (result.canceled || !result.filePath) return { ok: false, canceled: true };
   const outputPath = result.filePath.toLowerCase().endsWith('.png') ? result.filePath : `${result.filePath}.png`;
   fs.writeFileSync(outputPath, png);
+  void telemetryController.recordFeatureEvent('stats-card-exported');
   return { ok: true, path: outputPath };
 });
 
@@ -1919,6 +2026,7 @@ registerTrustedHandle('export-diagnostics', async () => {
   if (result.canceled || !result.filePath) return { ok: false, canceled: true };
   const report = { ...getDiagnosticReport(), database: await dataStore.storageHealth() };
   await fs.promises.writeFile(result.filePath, JSON.stringify(report, null, 2), 'utf8');
+  void telemetryController.recordFeatureEvent('diagnostics-exported');
   return { ok: true };
 });
 
@@ -3515,6 +3623,7 @@ function createWindow() {
 }
 
 app.whenReady().then(async () => {
+  initializeInstalledReleaseNotes();
   try {
     const initResult = await dataStore.init();
     dataRecoveryNotice = initResult?.recoveryNotice || null;
@@ -3615,6 +3724,12 @@ app.whenReady().then(async () => {
   });
 
   createWindow();
+
+  if (getUpdateTarget()) {
+    const checkForUpdates = () => { void checkForAppUpdate({ background: true }); };
+    checkForUpdates();
+    setInterval(checkForUpdates, UPDATE_CHECK_INTERVAL_MS).unref();
+  }
 
   // Initialize Discord RPC and anonymous opt-in telemetry settings
   const settings = loadSettingsFromFile();

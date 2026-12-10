@@ -275,7 +275,14 @@ const TvGuideTabComponent: React.FC<TvGuideTabProps> = ({
             className="text-input"
             placeholder={t('Search channels or programmes...')}
             value={searchText}
-            onChange={(event) => { resetScroll(); updateState({ searchText: event.target.value, scrollTop: 0 }); }}
+            onChange={(event) => {
+              const nextValue = event.target.value;
+              if (!searchText.trim() && nextValue.trim()) {
+                void window.electron.recordTelemetryFeatureEvent?.('search-used')?.catch(() => {});
+              }
+              resetScroll();
+              updateState({ searchText: nextValue, scrollTop: 0 });
+            }}
           />
           <div className="tv-guide-search-icon" aria-hidden="true">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">

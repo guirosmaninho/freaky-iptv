@@ -335,7 +335,10 @@ test('builds mpegts buffer configs with rate catch-up and a chase backstop', () 
     liveSyncPlaybackRate: 1.1,
     liveBufferLatencyChasing: true,
     liveBufferLatencyMaxLatency: 16,
-    liveBufferLatencyMinRemain: 5
+    liveBufferLatencyMinRemain: 5,
+    autoCleanupSourceBuffer: true,
+    autoCleanupMaxBackwardDuration: 120,
+    autoCleanupMinBackwardDuration: 90
   });
   const level2 = buildMpegTsBufferConfig(2);
   assert.equal(level2.stashInitialSize, 4 * 1024 * 1024);
@@ -352,7 +355,8 @@ test('builds hls buffer configs with playback-rate catch-up enabled', () => {
     maxLiveSyncPlaybackRate: HLS_LIVE_CATCH_UP_PLAYBACK_RATE,
     lowLatencyMode: true,
     maxBufferLength: 30,
-    maxMaxBufferLength: 45
+    maxMaxBufferLength: 45,
+    backBufferLength: 120
   });
   assert.notEqual(HLS_LIVE_CATCH_UP_PLAYBACK_RATE, 1);
   const level2 = buildHlsBufferConfig(2);

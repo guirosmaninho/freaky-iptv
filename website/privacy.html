@@ -29,8 +29,8 @@
           <li><strong>Watch time &amp; data volume:</strong> incremental seconds watched and approximate bytes transferred.</li>
           <li><strong>Active usage &amp; local peak hours:</strong> local hour bucket (0–23), weekday (0–6), and boolean period flags computed locally so we can count daily/weekly/monthly active users without any user ID.</li>
           <li><strong>Live online count:</strong> an ephemeral random token generated in RAM on launch and discarded when the app closes (expired after 7 minutes on the server).</li>
-          <li><strong>Player health:</strong> playback engine used (<code>native</code>, <code>hls</code>, <code>mpegts</code>, <code>proxy-copy</code>, <code>proxy-hardware</code>), startup latency, stall counts, and generic failure codes.</li>
-          <li><strong>App environment &amp; features:</strong> app version, operating system, CPU architecture, installer type, language, theme, coarse playlist size bucket (e.g. <code>100-999</code>), and booleans for EPG / Discord RPC / feature usage.</li>
+          <li><strong>Player health &amp; stream quality:</strong> playback engine used (<code>native</code>, <code>hls</code>, <code>mpegts</code>, <code>mpegts-relay</code>, <code>direct</code>, <code>copy</code>, <code>hardware</code>), startup latency, buffering duration, stall counts, dropped/total video frame counts, adaptive buffer level, engine fallback counts, coarse decoded resolution tier (e.g. <code>1080p</code>), coarse frame-rate bucket (e.g. <code>50</code>, <code>60+</code>), video/audio codec families (e.g. <code>h264</code>, <code>hevc</code>, <code>aac</code>), generic quality tier (e.g. <code>FHD</code>, <code>4K</code>), viewing mode flags (timeshift, split view, fullscreen, Picture-in-Picture), and generic failure codes.</li>
+          <li><strong>App environment, preferences &amp; features:</strong> app version, operating system, CPU architecture, installer type, coarse display resolution tier (e.g. <code>1080p</code>, <code>4k+</code>), language, theme, coarse library buckets (channel count, saved playlists count, favourites count), auto-refresh and history-retention buckets, boolean preferences (EPG configured, Discord RPC, live rewind buffer, autoplay last channel, collapsed sidebar), and anonymous feature usage counters (e.g. timeshift actions, split view, search used without query text, recordings, screenshots, backups, reminders, updates, navigation tabs).</li>
           <li><strong>Crash reports (separate switch):</strong> error type and sanitized stack trace with all user paths, URLs, emails, tokens and IPs stripped before leaving your device.</li>
         </ul>
       </article>
@@ -39,7 +39,7 @@
         <h2>What is never collected</h2>
         <ul>
           <li>M3U playlist URLs, XMLTV EPG URLs, provider domains, usernames, passwords or tokens.</li>
-          <li>Channel names, categories, stream URLs, TV programme titles or EPG IDs.</li>
+          <li>Channel names, categories, stream URLs, TV programme titles, EPG IDs or search query text.</li>
           <li>Your viewing history, favourite channels, reminders or recording file names.</li>
           <li>Persistent device IDs, hardware fingerprints, cookies or cross-session user identifiers.</li>
           <li>IP addresses (web server access logging is disabled for telemetry endpoints and IPs are never written to disk or the database).</li>

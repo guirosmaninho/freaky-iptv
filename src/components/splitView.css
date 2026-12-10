@@ -1,0 +1,124 @@
+.player-shell--compact .compact-controls > .split-view-toggle.player-ghost-button:not(:last-child) {
+  display: inline-flex;
+}
+
+.player-shell--split {
+  display: grid;
+  grid-template-areas: 'toolbar toolbar' 'primary companion' 'controls controls';
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  gap: 12px;
+  align-items: stretch;
+  padding: clamp(8px, 1.5vw, 22px);
+  background: var(--ui-canvas);
+}
+
+.player-shell--split > .player-video {
+  grid-area: primary;
+  position: relative;
+  min-width: 0;
+  min-height: 0;
+  border: 1px solid var(--ui-border);
+  border-radius: 12px;
+}
+
+.split-view-pane {
+  grid-area: companion;
+  position: relative;
+  display: grid;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  border: 1px solid var(--ui-border);
+  border-radius: 12px;
+  background: #050608;
+}
+
+.split-view-placeholder {
+  place-self: center;
+  margin: 0;
+  padding: 12px;
+  color: #b4b4b4;
+  text-align: center;
+}
+
+.split-view-toolbar {
+  grid-area: toolbar;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  color: var(--ui-text-primary);
+}
+
+.split-view-source-controls, .split-view-actions, .split-view-audio {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.split-view-source-controls { flex: 1 1 320px; }
+.split-view-actions { margin-inline-start: auto; }
+.split-view-audio { gap: 2px; padding: 2px; border-radius: 8px; background: var(--ui-surface-1); }
+
+.split-view-toolbar :is(input, select, button) {
+  min-height: 34px;
+  border: 1px solid var(--ui-border);
+  border-radius: 7px;
+  background: var(--ui-surface-1);
+  color: var(--ui-text-primary);
+  font: inherit;
+  font-size: 13px;
+}
+
+.split-view-toolbar :is(input, select) { flex: 1 1 140px; min-width: 0; max-width: 100%; padding-inline: 8px; }
+.split-view-toolbar button { padding: 4px 8px; cursor: pointer; }
+.split-view-audio button { border-color: transparent; }
+.split-view-audio button[aria-pressed='true'] { background: var(--ui-accent-soft); color: var(--ui-accent); }
+.split-view-toolbar button:disabled { opacity: .48; cursor: default; }
+.split-view-toolbar .split-view-close { display: grid; place-items: center; width: 34px; }
+
+.player-shell--split > .hud-controls-shell {
+  grid-area: controls;
+  position: relative;
+  inset: auto;
+  width: 100%;
+  min-height: 0;
+  transform: none;
+  opacity: 1;
+  pointer-events: auto;
+  --liquid-radius: 12px;
+  --hud-padding-inline: 12px;
+}
+
+.player-shell--split > .hud-controls-shell.hud-controls-shell--timeshift { --liquid-radius: 12px; }
+.player-shell--split .hud-glass-layer { border-color: var(--ui-border); background: var(--ui-surface-1); box-shadow: none; }
+.player-shell--split .hud-glass-layer::before { display: none; }
+.player-shell--split .hud-controls-inner { min-height: 0; padding-block: 8px; display: flex; flex-wrap: wrap; gap: 8px; }
+.player-shell--split .live-timeshift-controls { padding-top: 8px; color: var(--ui-text-primary); }
+.player-shell--split .live-timeshift-button { background: var(--ui-selection); }
+@media (hover: hover) and (pointer: fine) {
+  .player-shell--split .live-timeshift-button:hover:not(:disabled) { background: var(--ui-surface-hover); }
+}
+.player-shell--split .hud-channel { flex: 1 1 140px; }
+.player-shell--split .hud-utilities { min-width: 0; margin-inline-start: auto; flex-wrap: wrap; }
+
+.player-shell--split > :is(.player-loading--immersive, .player-error-panel) {
+  grid-area: primary;
+  position: relative;
+  inset: auto;
+  place-self: center;
+  transform: none;
+}
+
+@media (max-width: 520px) {
+  .player-shell--split {
+    grid-template-areas: 'toolbar' 'primary' 'companion' 'controls';
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto repeat(2, minmax(0, 1fr)) auto;
+    gap: 6px;
+  }
+}

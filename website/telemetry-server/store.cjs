@@ -15,8 +15,19 @@ const ALLOWED_DISTRIBUTIONS = new Set(['nsis', 'portable', 'dmg', 'zip', 'releas
 const ALLOWED_LOCALES = new Set(['system', 'pt-PT', 'en']);
 const ALLOWED_THEMES = new Set(['system', 'light', 'dark']);
 const ALLOWED_PLAYLIST_BUCKETS = new Set(['0', '1-99', '100-999', '1k-10k', '10k+']);
+const ALLOWED_PLAYLIST_COUNT_BUCKETS = new Set(['0', '1', '2', '3-5', '6+']);
+const ALLOWED_FAVORITES_BUCKETS = new Set(['0', '1-5', '6-20', '21-50', '50+']);
+const ALLOWED_AUTO_REFRESH_BUCKETS = new Set(['off', '1-4h', '5-12h', '24h+']);
+const ALLOWED_HISTORY_RETENTION_BUCKETS = new Set(['forever', '1-30d', '31-365d', '365d+']);
+const ALLOWED_DISPLAY_RESOLUTIONS = new Set(['<=720p', '1080p', '1440p', '4k+', 'unknown']);
+const ALLOWED_QUALITY_TIERS = new Set(['4K', 'FHD', 'HEVC', 'HD', 'SD', 'Low', 'Backup', 'Source', 'unknown']);
+const ALLOWED_RESOLUTION_TIERS = new Set(['<=480p', '720p', '1080p', '1440p', '4k+', 'unknown']);
+const ALLOWED_VIDEO_CODECS = new Set(['h264', 'hevc', 'av1', 'vp9', 'mpeg2', 'other', 'unknown']);
+const ALLOWED_AUDIO_CODECS = new Set(['aac', 'ac3', 'eac3', 'opus', 'mp3', 'other', 'unknown']);
+const ALLOWED_FPS_BUCKETS = new Set(['<=25', '30', '50', '60+', 'unknown']);
+const ALLOWED_ADAPTIVE_LEVELS = new Set([0, 1, 2]);
 const ALLOWED_STREAM_MODES = new Set([
-  'native', 'hls', 'mpegts', 'proxy-copy', 'proxy-hardware', 'copy', 'hardware', 'automatic', 'unknown'
+  'native', 'hls', 'mpegts', 'mpegts-relay', 'direct', 'proxy-copy', 'proxy-hardware', 'copy', 'hardware', 'automatic', 'unknown'
 ]);
 const ALLOWED_BYTES_SOURCES = new Set(['network', 'proxy', 'direct-estimate', 'unavailable-proxy', 'unknown']);
 const ALLOWED_FAILURE_CODES = new Set([
@@ -25,7 +36,14 @@ const ALLOWED_FAILURE_CODES = new Set([
 const ALLOWED_FEATURES = new Set([
   'pip', 'recording-completed', 'recording-failed', 'screenshot',
   'backup-export', 'backup-import', 'reminder', 'update-check',
-  'update-downloaded', 'sqlite-recovered'
+  'update-downloaded', 'update-release-page', 'sqlite-recovered',
+  'timeshift-rewind', 'timeshift-pause', 'timeshift-go-live', 'timeshift-scrub',
+  'split-view-opened', 'split-view-audio-switch',
+  'playlist-added', 'playlist-switched', 'quality-switched',
+  'fullscreen-entered', 'stats-overlay-opened', 'channel-zap',
+  'favorite-added', 'search-used', 'tv-guide-opened', 'stats-tab-opened',
+  'recordings-tab-opened', 'annual-review-opened', 'stats-card-exported',
+  'release-notes-viewed', 'diagnostics-exported'
 ]);
 const ALLOWED_CRASH_KINDS = new Set([
   'main-uncaught', 'main-rejection', 'renderer-error', 'renderer-rejection',
@@ -40,6 +58,25 @@ function clampInt(value, min, max) {
   const num = Number(value);
   if (!Number.isFinite(num)) return min;
   return Math.max(min, Math.min(max, Math.round(num)));
+}
+
+function toSessionDurationBucket(seconds) {
+  const s = Number(seconds);
+  if (!Number.isFinite(s) || s < 60) return '<1m';
+  if (s < 300) return '1-5m';
+  if (s < 900) return '5-15m';
+  if (s < 3600) return '15-60m';
+  if (s < 10800) return '1-3h';
+  return '3h+';
+}
+
+function toStartupLatencyBucket(ms) {
+  const value = Number(ms);
+  if (!Number.isFinite(value) || value < 500) return '<500ms';
+  if (value < 1000) return '0.5-1s';
+  if (value < 2000) return '1-2s';
+  if (value < 5000) return '2-5s';
+  return '5s+';
 }
 
 function sanitizeVersion(value) {
@@ -125,7 +162,11 @@ function createTelemetryStore({ dbPath, now = () => new Date() }) {
       startup_latency_sum_ms INTEGER NOT NULL DEFAULT 0,
       startup_latency_count INTEGER NOT NULL DEFAULT 0,
       stall_count INTEGER NOT NULL DEFAULT 0,
-      buffering_ms INTEGER NOT NULL DEFAULT 0
+      buffering_ms INTEGER NOT NULL DEFAULT 0,
+      dropped_frames INTEGER NOT NULL DEFAULT 0,
+      total_video_frames INTEGER NOT NULL DEFAULT 0,
+      engine_fallbacks INTEGER NOT NULL DEFAULT 0,
+      fallback_sessions INTEGER NOT NULL DEFAULT 0
     );
 
     CREATE TABLE IF NOT EXISTS period_users (
@@ -185,6 +226,14 @@ function createTelemetryStore({ dbPath, now = () => new Date() }) {
     );
     CREATE INDEX IF NOT EXISTS seen_events_exp_idx ON seen_events(expires_at_ms);
   `);
+
+  // Idempotent migration for existing production databases
+  const dailyStatColumns = new Set(db.prepare('PRAGMA table_info(daily_stats)').all().map(col => col.name));
+  for (const colName of ['dropped_frames', 'total_video_frames', 'engine_fallbacks', 'fallback_sessions']) {
+    if (!dailyStatColumns.has(colName)) {
+      db.exec(`ALTER TABLE daily_stats ADD COLUMN ${colName} INTEGER NOT NULL DEFAULT 0`);
+    }
+  }
 
   function runTransaction(work) {
     db.exec('BEGIN IMMEDIATE');
@@ -264,8 +313,16 @@ function createTelemetryStore({ dbPath, now = () => new Date() }) {
     const locale = pickAllowed(body.locale, ALLOWED_LOCALES, 'system');
     const theme = pickAllowed(body.theme, ALLOWED_THEMES, 'system');
     const playlistSizeBucket = pickAllowed(body.playlistSizeBucket, ALLOWED_PLAYLIST_BUCKETS, '0');
+    const playlistCountBucket = pickAllowed(body.playlistCountBucket, ALLOWED_PLAYLIST_COUNT_BUCKETS, '');
+    const favoritesBucket = pickAllowed(body.favoritesBucket, ALLOWED_FAVORITES_BUCKETS, '');
+    const autoRefreshBucket = pickAllowed(body.autoRefreshBucket, ALLOWED_AUTO_REFRESH_BUCKETS, '');
+    const historyRetentionBucket = pickAllowed(body.historyRetentionBucket, ALLOWED_HISTORY_RETENTION_BUCKETS, '');
+    const displayResolution = pickAllowed(body.displayResolution, ALLOWED_DISPLAY_RESOLUTIONS, '');
     const hasEpg = body.hasEpg === true;
     const discordRpcEnabled = body.discordRpcEnabled === true;
+    const liveTimeshiftEnabled = typeof body.liveTimeshiftEnabled === 'boolean' ? body.liveTimeshiftEnabled : null;
+    const autoplayLastChannel = body.autoplayLastChannel === true;
+    const sidebarCollapsed = body.sidebarCollapsed === true;
     const cleanCountry = sanitizeCountry(country);
 
     return runTransaction(() => {
@@ -340,8 +397,19 @@ function createTelemetryStore({ dbPath, now = () => new Date() }) {
         bumpBreakdown(dayUtc, 'locale', locale, 1, 0, 0);
         bumpBreakdown(dayUtc, 'theme', theme, 1, 0, 0);
         bumpBreakdown(dayUtc, 'playlist_bucket', playlistSizeBucket, 1, 0, 0);
+        if (playlistCountBucket) bumpBreakdown(dayUtc, 'playlist_count_bucket', playlistCountBucket, 1, 0, 0);
+        if (favoritesBucket) bumpBreakdown(dayUtc, 'favorites_bucket', favoritesBucket, 1, 0, 0);
+        if (autoRefreshBucket) bumpBreakdown(dayUtc, 'auto_refresh_bucket', autoRefreshBucket, 1, 0, 0);
+        if (historyRetentionBucket) bumpBreakdown(dayUtc, 'history_retention_bucket', historyRetentionBucket, 1, 0, 0);
+        if (displayResolution && displayResolution !== 'unknown') {
+          bumpBreakdown(dayUtc, 'display_resolution', displayResolution, 1, 0, 0);
+        }
         if (hasEpg) bumpBreakdown(dayUtc, 'feature', 'has_epg', 1, 0, 0);
         if (discordRpcEnabled) bumpBreakdown(dayUtc, 'feature', 'discord_rpc', 1, 0, 0);
+        if (liveTimeshiftEnabled === true) bumpBreakdown(dayUtc, 'feature', 'live_timeshift_enabled', 1, 0, 0);
+        else if (liveTimeshiftEnabled === false) bumpBreakdown(dayUtc, 'feature', 'live_timeshift_disabled', 1, 0, 0);
+        if (autoplayLastChannel) bumpBreakdown(dayUtc, 'feature', 'autoplay_last_channel', 1, 0, 0);
+        if (sidebarCollapsed) bumpBreakdown(dayUtc, 'feature', 'sidebar_collapsed', 1, 0, 0);
         if (cleanCountry) bumpBreakdown(dayUtc, 'country', cleanCountry, 1, 0, 0);
       }
 
@@ -371,6 +439,21 @@ function createTelemetryStore({ dbPath, now = () => new Date() }) {
     const streamMode = pickAllowed(body.streamMode, ALLOWED_STREAM_MODES, 'unknown');
     const failed = body.failed === true;
     const failureCode = failed ? pickAllowed(body.failureCode, ALLOWED_FAILURE_CODES, 'unknown') : null;
+    const qualityTier = pickAllowed(body.qualityTier, ALLOWED_QUALITY_TIERS, 'unknown');
+    const resolutionTier = pickAllowed(body.resolutionTier, ALLOWED_RESOLUTION_TIERS, 'unknown');
+    const videoCodec = pickAllowed(body.videoCodec, ALLOWED_VIDEO_CODECS, 'unknown');
+    const audioCodec = pickAllowed(body.audioCodec, ALLOWED_AUDIO_CODECS, 'unknown');
+    const fpsBucket = pickAllowed(body.fpsBucket, ALLOWED_FPS_BUCKETS, 'unknown');
+    const droppedFrames = clampInt(body.droppedFrames || 0, 0, 100000);
+    const totalVideoFrames = clampInt(body.totalVideoFrames || 0, 0, 50000000);
+    const rawAdaptiveLevel = Number(body.adaptiveBufferLevel);
+    const hasAdaptiveLevel = body.adaptiveBufferLevel !== undefined && body.adaptiveBufferLevel !== null && ALLOWED_ADAPTIVE_LEVELS.has(rawAdaptiveLevel);
+    const adaptiveBufferLevel = hasAdaptiveLevel ? rawAdaptiveLevel : null;
+    const fallbackCount = clampInt(body.fallbackCount || 0, 0, 10);
+    const timeshiftUsed = body.timeshiftUsed === true;
+    const splitViewUsed = body.splitViewUsed === true;
+    const fullscreenUsed = body.fullscreenUsed === true;
+    const pipUsed = body.pipUsed === true;
     const localHour = clampInt(body.localHour, 0, 23);
     const localWeekday = clampInt(body.localWeekday, 0, 6);
 
@@ -391,23 +474,32 @@ function createTelemetryStore({ dbPath, now = () => new Date() }) {
       db.prepare(`
         INSERT INTO daily_stats(
           day_utc, sessions, playback_failures,
-          startup_latency_sum_ms, startup_latency_count, stall_count, buffering_ms
+          startup_latency_sum_ms, startup_latency_count, stall_count, buffering_ms,
+          dropped_frames, total_video_frames, engine_fallbacks, fallback_sessions
         )
-        VALUES (?, 1, ?, ?, ?, ?, ?)
+        VALUES (?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(day_utc) DO UPDATE SET
           sessions = sessions + 1,
           playback_failures = playback_failures + excluded.playback_failures,
           startup_latency_sum_ms = startup_latency_sum_ms + excluded.startup_latency_sum_ms,
           startup_latency_count = startup_latency_count + excluded.startup_latency_count,
           stall_count = stall_count + excluded.stall_count,
-          buffering_ms = buffering_ms + excluded.buffering_ms
+          buffering_ms = buffering_ms + excluded.buffering_ms,
+          dropped_frames = dropped_frames + excluded.dropped_frames,
+          total_video_frames = total_video_frames + excluded.total_video_frames,
+          engine_fallbacks = engine_fallbacks + excluded.engine_fallbacks,
+          fallback_sessions = fallback_sessions + excluded.fallback_sessions
       `).run(
         dayUtc,
         failed ? 1 : 0,
         startupLatencyMs ?? 0,
         startupLatencyMs !== null ? 1 : 0,
         stallCount,
-        bufferingDurationMs
+        bufferingDurationMs,
+        droppedFrames,
+        totalVideoFrames,
+        fallbackCount,
+        fallbackCount > 0 ? 1 : 0
       );
 
       db.prepare(`
@@ -418,6 +510,23 @@ function createTelemetryStore({ dbPath, now = () => new Date() }) {
       `).run(localHour, localWeekday);
 
       bumpBreakdown(dayUtc, 'engine', streamMode, 1, durationSeconds, 0);
+      bumpBreakdown(dayUtc, 'session_duration', toSessionDurationBucket(durationSeconds), 1, durationSeconds, 0);
+      if (startupLatencyMs !== null) {
+        bumpBreakdown(dayUtc, 'startup_latency', toStartupLatencyBucket(startupLatencyMs), 1, 0, 0);
+      }
+      if (qualityTier !== 'unknown') bumpBreakdown(dayUtc, 'quality_tier', qualityTier, 1, durationSeconds, 0);
+      if (resolutionTier !== 'unknown') bumpBreakdown(dayUtc, 'resolution_tier', resolutionTier, 1, durationSeconds, 0);
+      if (videoCodec !== 'unknown') bumpBreakdown(dayUtc, 'video_codec', videoCodec, 1, durationSeconds, 0);
+      if (audioCodec !== 'unknown') bumpBreakdown(dayUtc, 'audio_codec', audioCodec, 1, durationSeconds, 0);
+      if (fpsBucket !== 'unknown') bumpBreakdown(dayUtc, 'fps_bucket', fpsBucket, 1, durationSeconds, 0);
+      if (adaptiveBufferLevel !== null) {
+        bumpBreakdown(dayUtc, 'adaptive_buffer', `level-${adaptiveBufferLevel}`, 1, durationSeconds, 0);
+      }
+      if (timeshiftUsed) bumpBreakdown(dayUtc, 'session_mode', 'timeshift', 1, durationSeconds, 0);
+      if (splitViewUsed) bumpBreakdown(dayUtc, 'session_mode', 'split-view', 1, durationSeconds, 0);
+      if (fullscreenUsed) bumpBreakdown(dayUtc, 'session_mode', 'fullscreen', 1, durationSeconds, 0);
+      if (pipUsed) bumpBreakdown(dayUtc, 'session_mode', 'pip', 1, durationSeconds, 0);
+      if (fallbackCount > 0) bumpBreakdown(dayUtc, 'session_mode', 'fallback', 1, durationSeconds, 0);
       if (failed && failureCode) {
         bumpBreakdown(dayUtc, 'failure_code', failureCode, 1, 0, 0);
       }
@@ -556,18 +665,19 @@ function createTelemetryStore({ dbPath, now = () => new Date() }) {
     };
   }
 
-  function queryBreakdown(dimension, sinceDayUtc) {
+  function queryBreakdown(dimension, sinceDayUtc, limit = 24) {
+    const safeLimit = clampInt(limit, 1, 100);
     const rows = sinceDayUtc
       ? db.prepare(`
           SELECT value AS name, SUM(count) AS count, SUM(watch_seconds) AS watchSeconds, SUM(bytes_consumed) AS bytesConsumed
           FROM breakdowns WHERE dimension = ? AND day_utc >= ?
-          GROUP BY value ORDER BY count DESC, watchSeconds DESC, bytesConsumed DESC LIMIT 24
-        `).all(dimension, sinceDayUtc)
+          GROUP BY value ORDER BY count DESC, watchSeconds DESC, bytesConsumed DESC LIMIT ?
+        `).all(dimension, sinceDayUtc, safeLimit)
       : db.prepare(`
           SELECT value AS name, SUM(count) AS count, SUM(watch_seconds) AS watchSeconds, SUM(bytes_consumed) AS bytesConsumed
           FROM breakdowns WHERE dimension = ?
-          GROUP BY value ORDER BY count DESC, watchSeconds DESC, bytesConsumed DESC LIMIT 24
-        `).all(dimension);
+          GROUP BY value ORDER BY count DESC, watchSeconds DESC, bytesConsumed DESC LIMIT ?
+        `).all(dimension, safeLimit);
     return rows.map(row => ({
       name: String(row.name),
       count: Number(row.count || 0),
@@ -611,6 +721,11 @@ function createTelemetryStore({ dbPath, now = () => new Date() }) {
           bytesConsumed: Number(row?.bytes_consumed || 0),
           crashes: Number(row?.crashes || 0),
           playbackFailures: Number(row?.playback_failures || 0),
+          stalls: Number(row?.stall_count || 0),
+          bufferingMs: Number(row?.buffering_ms || 0),
+          droppedFrames: Number(row?.dropped_frames || 0),
+          totalVideoFrames: Number(row?.total_video_frames || 0),
+          engineFallbacks: Number(row?.engine_fallbacks || 0),
           avgStartupLatencyMs: latCount > 0 ? Math.round(Number(row.startup_latency_sum_ms || 0) / latCount) : null
         });
       }
@@ -626,6 +741,11 @@ function createTelemetryStore({ dbPath, now = () => new Date() }) {
           bytesConsumed: Number(row.bytes_consumed || 0),
           crashes: Number(row.crashes || 0),
           playbackFailures: Number(row.playback_failures || 0),
+          stalls: Number(row.stall_count || 0),
+          bufferingMs: Number(row.buffering_ms || 0),
+          droppedFrames: Number(row.dropped_frames || 0),
+          totalVideoFrames: Number(row.total_video_frames || 0),
+          engineFallbacks: Number(row.engine_fallbacks || 0),
           avgStartupLatencyMs: latCount > 0 ? Math.round(Number(row.startup_latency_sum_ms || 0) / latCount) : null
         });
       }
@@ -641,6 +761,10 @@ function createTelemetryStore({ dbPath, now = () => new Date() }) {
     let rangeLatCount = 0;
     let rangeStalls = 0;
     let rangeBufferingMs = 0;
+    let rangeDroppedFrames = 0;
+    let rangeTotalVideoFrames = 0;
+    let rangeEngineFallbacks = 0;
+    let rangeFallbackSessions = 0;
     for (const row of dailyRows) {
       rangeWatchSeconds += Number(row.watch_seconds || 0);
       rangeSessions += Number(row.sessions || 0);
@@ -652,6 +776,10 @@ function createTelemetryStore({ dbPath, now = () => new Date() }) {
       rangeLatCount += Number(row.startup_latency_count || 0);
       rangeStalls += Number(row.stall_count || 0);
       rangeBufferingMs += Number(row.buffering_ms || 0);
+      rangeDroppedFrames += Number(row.dropped_frames || 0);
+      rangeTotalVideoFrames += Number(row.total_video_frames || 0);
+      rangeEngineFallbacks += Number(row.engine_fallbacks || 0);
+      rangeFallbackSessions += Number(row.fallback_sessions || 0);
     }
 
     const hourlyRaw = db.prepare('SELECT local_hour, local_weekday, watch_seconds, heartbeats, sessions FROM hourly_activity').all();
@@ -729,6 +857,21 @@ function createTelemetryStore({ dbPath, now = () => new Date() }) {
         bufferingRatioPercent: rangeWatchSeconds > 0
           ? Math.round((rangeBufferingMs / (rangeWatchSeconds * 1000)) * 1000) / 10
           : 0,
+        playbackFailureRatePercent: rangeSessions > 0
+          ? Math.round((rangeFailures / rangeSessions) * 1000) / 10
+          : 0,
+        droppedFrames: rangeDroppedFrames,
+        totalVideoFrames: rangeTotalVideoFrames,
+        droppedFrameRatioPercent: rangeTotalVideoFrames > 0
+          ? Math.round((rangeDroppedFrames / rangeTotalVideoFrames) * 10000) / 100
+          : 0,
+        engineFallbacks: rangeEngineFallbacks,
+        fallbackRatePercent: rangeSessions > 0
+          ? Math.round((rangeFallbackSessions / rangeSessions) * 1000) / 10
+          : 0,
+        avgBytesPerWatchHour: rangeWatchSeconds >= 60
+          ? Math.round(rangeBytes / (rangeWatchSeconds / 3600))
+          : 0,
         peakHour: peakHourEntry && (peakHourEntry.watchSeconds > 0 || peakHourEntry.heartbeats > 0) ? peakHourEntry.hour : null,
         peakWeekday: peakWeekdayEntry && (peakWeekdayEntry.watchSeconds > 0 || peakWeekdayEntry.heartbeats > 0) ? peakWeekdayEntry.weekday : null
       },
@@ -745,7 +888,21 @@ function createTelemetryStore({ dbPath, now = () => new Date() }) {
         locales: queryBreakdown('locale', sinceDayUtc),
         themes: queryBreakdown('theme', sinceDayUtc),
         playlistBuckets: queryBreakdown('playlist_bucket', sinceDayUtc),
-        features: queryBreakdown('feature', sinceDayUtc),
+        playlistCounts: queryBreakdown('playlist_count_bucket', sinceDayUtc),
+        favoritesBuckets: queryBreakdown('favorites_bucket', sinceDayUtc),
+        autoRefreshBuckets: queryBreakdown('auto_refresh_bucket', sinceDayUtc),
+        historyRetentionBuckets: queryBreakdown('history_retention_bucket', sinceDayUtc),
+        displayResolutions: queryBreakdown('display_resolution', sinceDayUtc),
+        sessionDurations: queryBreakdown('session_duration', sinceDayUtc),
+        startupLatencies: queryBreakdown('startup_latency', sinceDayUtc),
+        qualityTiers: queryBreakdown('quality_tier', sinceDayUtc),
+        resolutionTiers: queryBreakdown('resolution_tier', sinceDayUtc),
+        videoCodecs: queryBreakdown('video_codec', sinceDayUtc),
+        audioCodecs: queryBreakdown('audio_codec', sinceDayUtc),
+        fpsBuckets: queryBreakdown('fps_bucket', sinceDayUtc),
+        adaptiveBuffers: queryBreakdown('adaptive_buffer', sinceDayUtc),
+        sessionModes: queryBreakdown('session_mode', sinceDayUtc),
+        features: queryBreakdown('feature', sinceDayUtc, 50),
         countries: queryBreakdown('country', sinceDayUtc)
       },
       recentCrashes

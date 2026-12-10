@@ -168,9 +168,17 @@ function handle(action, payload) {
       ensureDatabase();
       migrateJsonIfNeeded(payload.legacyHistoryFile, payload.legacyCacheFile);
       return { recoveryNotice };
-    case 'get-cache': return getValue('cache', null);
-    case 'set-cache': setValue('cache', payload); return true;
-    case 'clear-cache': ensureDatabase().prepare("DELETE FROM kv_store WHERE key = 'cache'").run(); return true;
+    case 'get-cache': return getValue(payload, null);
+    case 'set-cache': setValue(payload.key, payload.snapshot); return true;
+    case 'remove-playlist-caches': {
+      const db = ensureDatabase();
+      const remove = db.prepare('DELETE FROM kv_store WHERE key = ?');
+      runInTransaction(db, () => {
+        for (const key of payload) remove.run(key);
+      });
+      return true;
+    }
+    case 'clear-cache': ensureDatabase().prepare("DELETE FROM kv_store WHERE key = 'cache' OR key GLOB 'cache:*'").run(); return true;
     case 'load-history': return loadHistory();
     case 'save-history': saveHistory(payload); return true;
     case 'append-history': appendHistory(payload); return true;

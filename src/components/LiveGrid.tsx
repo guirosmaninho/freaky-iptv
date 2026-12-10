@@ -182,7 +182,14 @@ const LiveGridComponent: React.FC<LiveGridProps> = ({
               className="text-input"
               placeholder={t('Search channels or programmes...')}
               value={searchText}
-              onChange={(e) => { resetScroll(); updateState({ searchText: e.target.value, scrollTop: 0 }); }}
+              onChange={(e) => {
+                const nextValue = e.target.value;
+                if (!searchText.trim() && nextValue.trim()) {
+                  void window.electron.recordTelemetryFeatureEvent?.('search-used')?.catch(() => {});
+                }
+                resetScroll();
+                updateState({ searchText: nextValue, scrollTop: 0 });
+              }}
             />
             <div aria-hidden="true" className="live-search-icon">
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">

@@ -1,8 +1,10 @@
 ## What's new
 
-- **Anonymous opt-in telemetry & crash reporting** — strictly off by default with a clear first-launch prompt and independent controls in Settings → Privacy. Shares only aggregate counters and sanitized diagnostics with zero persistent user/device IDs, zero playlist or EPG URLs, and zero channel names, plus a live sample payload inspector.
-- **Live community stats & privacy policy** — the Freaky IPTV website now displays live opt-in anonymous community counters alongside a dedicated `/privacy` policy page.
-- **Direct platform installer downloads** — website download buttons now detect Windows and macOS automatically (with an Apple Silicon / Intel chooser when browsers hide chip architecture) and download the right installer directly, with automatic fallback to GitHub Releases.
+- **Live timeshift & rewind** — pause live streams, step backward or forward in 10-second increments (via the player HUD or `ArrowLeft`/`ArrowRight`), scrub the buffered timeline, and jump back to live with a smooth animated HUD bar. You can turn off the rewind cache in **Settings → Playback** (**Keep live rewind buffer**). Keyboard channel zapping uses `Shift + ArrowLeft/ArrowRight` or `PageUp`/`PageDown`.
+- **Split view** — watch two live channels side-by-side and switch active audio between both streams directly from the player toolbar.
+- **Multiple saved playlists** — save, rename, remove, and switch between multiple IPTV playlists and XMLTV guides in **Settings → Sources**, keeping caches, favourites, and recents scoped to each profile.
+- **In-app release notes & update notice** — after upgrading, the app presents a one-time **What's new** dialog using bundled release notes, and highlights available updates directly in the sidebar.
+- **Expanded anonymous telemetry (opt-in)** — collects additional non-identifying stream quality and usage metrics (decoded resolution/FPS tiers, codec families, dropped frames, adaptive buffer levels, engine fallbacks, coarse library/display/preference buckets, and anonymous feature counters) while keeping zero persistent IDs, zero IP storage, zero URLs, and zero channel, programme, or search content.
 
 ## Downloads
 
@@ -10,4 +12,4 @@
 - **macOS Apple Silicon** — ARM64 DMG or portable ZIP.
 - **macOS Intel** — x64 DMG or portable ZIP.
 
-The macOS DMGs and ZIPs were rebuilt with a valid ad hoc app signature. If you downloaded an earlier copy and macOS marked it as damaged, download it again. The app is not notarized by Apple, so macOS may still require **Open Anyway** in **System Settings → Privacy & Security** on first launch.
+The macOS DMGs and ZIPs use an ad hoc app signature without Apple notarization, so macOS may ask you to choose **Open Anyway** in **System Settings → Privacy & Security** on first launch.

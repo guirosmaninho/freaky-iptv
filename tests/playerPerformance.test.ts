@@ -105,5 +105,6 @@ test('indexes favorites before rebuilding refreshed playlist rows', () => {
   const refreshSource = appSource.slice(refreshStart, refreshEnd);
 
   assert.match(appSource, /\[favoriteChannelIds, setFavoriteChannelIds\] = useState<Set<string>>/);
-  assert.match(refreshSource, /isFavorite: favoriteChannelIds\.has\(channel\.id\)/);
+  assert.match(refreshSource, /const id = scopePlaylistChannelId\(targetPlaylistId, channel\.id\)/);
+  assert.match(refreshSource, /isFavorite: favoriteChannelIds\.has\(id\)/);
 });

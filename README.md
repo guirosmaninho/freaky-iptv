@@ -56,6 +56,11 @@ For installation help, including the first launch on macOS, see the [distributio
 
 Browse favourites and recent channels, set programme reminders, and review your viewing activity. The player supports HLS and MPEG-TS, with FFmpeg and LibVLC compatibility modes, Picture-in-Picture, frame capture and recording. Discord Rich Presence is optional.
 
+- Save named playlists with their own programme guides in **Settings → Sources**.
+- Expand the player to pause the live stream, rewind within the available buffer, or return to live.
+- Select **Watch two channels** in the player to choose a second channel and select which one you hear. The second player uses direct streams and requires a provider connection for each channel.
+- See the release notes on the first launch after upgrading.
+
 ## Privacy and support
 
 The app keeps viewing history and recordings on your device and uses system-backed encryption for source credentials. Anonymous usage statistics and crash reports are strictly **opt-in** (off by default, offered once on first launch, and toggleable anytime in **Settings → Privacy** with a live payload preview — never sending playlist/EPG URLs, channel names, viewing history, IPs or device IDs). See the [privacy policy](https://freakyiptv.guirosmaninho.com/privacy). Use a password-encrypted backup to move your settings between devices.

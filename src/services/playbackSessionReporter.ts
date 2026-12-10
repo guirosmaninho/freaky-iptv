@@ -6,6 +6,7 @@ type PlaybackSessionEventWithoutTimestamp = WithoutTimestamp<PlaybackSessionEven
 
 export interface PlaybackSessionReporter {
   playing: (streamMode: string) => void;
+  paused: () => void;
   bufferingStart: () => void;
   stalled: () => void;
   ended: () => void;
@@ -38,6 +39,10 @@ export function createPlaybackSessionReporter(
         streamMode
       });
       hasStarted = true;
+    },
+
+    paused() {
+      if (hasStarted) emitAt({ type: 'paused' });
     },
 
     bufferingStart() {

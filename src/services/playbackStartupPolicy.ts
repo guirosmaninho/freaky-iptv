@@ -1,4 +1,10 @@
 import type { AdaptiveBufferLevel } from '../types';
+import {
+  LIVE_REWIND_DISABLED_HLS_BACK_BUFFER_SECONDS,
+  LIVE_REWIND_DISABLED_MPEGTS_MAX_BACKWARD_SECONDS,
+  LIVE_REWIND_DISABLED_MPEGTS_MIN_BACKWARD_SECONDS,
+  LIVE_REWIND_WINDOW_SECONDS
+} from './liveTimeshift';
 import { sha256Short } from './utils';
 
 export type PlaybackEngine = 'native' | 'hls' | 'mpegts' | 'proxy-copy' | 'proxy-hardware';
@@ -189,7 +195,7 @@ export const HLS_LIVE_CATCH_UP_PLAYBACK_RATE = 1.1;
 export const POST_STALL_TARGET_BOOST_SECONDS = 2.5;
 export const POST_STALL_BOOST_MS = 45_000;
 
-export const buildMpegTsBufferConfig = (level: AdaptiveBufferLevel) => {
+export const buildMpegTsBufferConfig = (level: AdaptiveBufferLevel, liveTimeshiftEnabled = true) => {
   const profile = MPEGTS_BUFFER_PROFILES[level];
   return {
     enableStashBuffer: true,
@@ -200,19 +206,34 @@ export const buildMpegTsBufferConfig = (level: AdaptiveBufferLevel) => {
     liveSyncPlaybackRate: profile.liveSyncPlaybackRate,
     liveBufferLatencyChasing: true,
     liveBufferLatencyMaxLatency: profile.liveBufferLatencyMaxLatency,
-    liveBufferLatencyMinRemain: profile.liveBufferLatencyMinRemain
+    liveBufferLatencyMinRemain: profile.liveBufferLatencyMinRemain,
+    autoCleanupSourceBuffer: true,
+    autoCleanupMaxBackwardDuration: liveTimeshiftEnabled
+      ? LIVE_REWIND_WINDOW_SECONDS
+      : LIVE_REWIND_DISABLED_MPEGTS_MAX_BACKWARD_SECONDS,
+    autoCleanupMinBackwardDuration: liveTimeshiftEnabled
+      ? LIVE_REWIND_WINDOW_SECONDS - 30
+      : LIVE_REWIND_DISABLED_MPEGTS_MIN_BACKWARD_SECONDS
   };
 };
 
-export const buildHlsBufferConfig = (level: AdaptiveBufferLevel) => {
+export const buildHlsBufferConfig = (
+  level: AdaptiveBufferLevel,
+  delayedPlayback = false,
+  liveTimeshiftEnabled = true
+) => {
   const profile = HLS_BUFFER_PROFILES[level];
+  const holdDelay = liveTimeshiftEnabled && delayedPlayback;
   return {
     liveSyncDuration: profile.liveSyncDuration,
-    liveMaxLatencyDuration: profile.liveMaxLatencyDuration,
-    maxLiveSyncPlaybackRate: HLS_LIVE_CATCH_UP_PLAYBACK_RATE,
+    liveMaxLatencyDuration: holdDelay ? Infinity : profile.liveMaxLatencyDuration,
+    maxLiveSyncPlaybackRate: holdDelay ? 1 : HLS_LIVE_CATCH_UP_PLAYBACK_RATE,
     lowLatencyMode: true,
     maxBufferLength: profile.maxBufferLength,
-    maxMaxBufferLength: profile.maxMaxBufferLength
+    maxMaxBufferLength: profile.maxMaxBufferLength,
+    backBufferLength: liveTimeshiftEnabled
+      ? LIVE_REWIND_WINDOW_SECONDS
+      : LIVE_REWIND_DISABLED_HLS_BACK_BUFFER_SECONDS
   };
 };
 
@@ -231,6 +252,7 @@ export interface HlsRuntimeBufferConfig {
     maxBufferLength?: number;
     maxMaxBufferLength?: number;
     maxLiveSyncPlaybackRate?: number;
+    backBufferLength?: number;
   };
 }
 
@@ -239,22 +261,32 @@ export interface HlsRuntimeBufferConfig {
 export const applyHlsRuntimeProfile = (
   hls: HlsRuntimeBufferConfig | null,
   level: AdaptiveBufferLevel,
-  targetBoostSeconds = 0
+  targetBoostSeconds = 0,
+  delayedPlayback = false,
+  liveTimeshiftEnabled = true
 ) => {
   if (!hls?.config) return;
   const profile = HLS_BUFFER_PROFILES[level];
+  const holdDelay = liveTimeshiftEnabled && delayedPlayback;
   hls.config.liveSyncDuration = profile.liveSyncDuration + targetBoostSeconds;
-  hls.config.liveMaxLatencyDuration = profile.liveMaxLatencyDuration;
+  hls.config.liveMaxLatencyDuration = holdDelay ? Infinity : profile.liveMaxLatencyDuration;
   hls.config.maxBufferLength = profile.maxBufferLength;
   hls.config.maxMaxBufferLength = profile.maxMaxBufferLength;
-  hls.config.maxLiveSyncPlaybackRate = HLS_LIVE_CATCH_UP_PLAYBACK_RATE;
+  hls.config.maxLiveSyncPlaybackRate = holdDelay ? 1 : HLS_LIVE_CATCH_UP_PLAYBACK_RATE;
+  hls.config.backBufferLength = liveTimeshiftEnabled
+    ? LIVE_REWIND_WINDOW_SECONDS
+    : LIVE_REWIND_DISABLED_HLS_BACK_BUFFER_SECONDS;
 };
 
 interface MpegTsRuntimeConfig {
+  liveSync?: boolean;
+  liveBufferLatencyChasing?: boolean;
   liveSyncTargetLatency?: number;
   liveSyncMaxLatency?: number;
   liveBufferLatencyMaxLatency?: number;
   liveBufferLatencyMinRemain?: number;
+  autoCleanupMaxBackwardDuration?: number;
+  autoCleanupMinBackwardDuration?: number;
 }
 
 // mpegts.js copies the config passed to createPlayer, but its latency
@@ -265,16 +297,27 @@ interface MpegTsRuntimeConfig {
 export const applyMpegTsRuntimeProfile = (
   player: unknown,
   level: AdaptiveBufferLevel,
-  targetBoostSeconds = 0
+  targetBoostSeconds = 0,
+  delayedPlayback = false,
+  liveTimeshiftEnabled = true
 ): boolean => {
   try {
     const config = (player as { _player_engine?: { _config?: MpegTsRuntimeConfig } } | null)?._player_engine?._config;
     if (!config || typeof config.liveSyncTargetLatency !== 'number') return false;
     const profile = MPEGTS_BUFFER_PROFILES[level];
+    const holdDelay = liveTimeshiftEnabled && delayedPlayback;
+    config.liveSync = !holdDelay;
+    config.liveBufferLatencyChasing = !holdDelay;
     config.liveSyncTargetLatency = profile.liveSyncTargetLatency + targetBoostSeconds;
     config.liveSyncMaxLatency = profile.liveSyncMaxLatency + targetBoostSeconds;
     config.liveBufferLatencyMaxLatency = profile.liveBufferLatencyMaxLatency;
     config.liveBufferLatencyMinRemain = profile.liveBufferLatencyMinRemain;
+    config.autoCleanupMaxBackwardDuration = liveTimeshiftEnabled
+      ? LIVE_REWIND_WINDOW_SECONDS
+      : LIVE_REWIND_DISABLED_MPEGTS_MAX_BACKWARD_SECONDS;
+    config.autoCleanupMinBackwardDuration = liveTimeshiftEnabled
+      ? LIVE_REWIND_WINDOW_SECONDS - 30
+      : LIVE_REWIND_DISABLED_MPEGTS_MIN_BACKWARD_SECONDS;
     return true;
   } catch {
     return false;

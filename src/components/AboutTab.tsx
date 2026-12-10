@@ -13,18 +13,15 @@ const INITIAL_UPDATE_STATE: UpdateCheckResult = {
   message: ''
 };
 
-export const AboutTab: React.FC = () => {
+export const AboutTab: React.FC<{ appUpdate: UpdateCheckResult | null }> = ({ appUpdate }) => {
   const { t } = useI18n();
   const [version, setVersion] = useState('1.0.1');
-  const [update, setUpdate] = useState<UpdateCheckResult>(INITIAL_UPDATE_STATE);
+  const update = appUpdate ?? INITIAL_UPDATE_STATE;
   const [isUpdateBusy, setIsUpdateBusy] = useState(false);
+  const [updateError, setUpdateError] = useState('');
 
   useEffect(() => {
     window.electron.getAppVersion().then(setVersion).catch(() => {});
-    return window.electron.onUpdateStatus((nextState) => {
-      setUpdate(nextState);
-      if (!['checking', 'downloading'].includes(nextState.status)) setIsUpdateBusy(false);
-    });
   }, []);
 
   const openExternalUrl = (event: React.MouseEvent<HTMLAnchorElement>, url: string) => {
@@ -33,30 +30,24 @@ export const AboutTab: React.FC = () => {
   };
 
   const runUpdateAction = async (action: () => Promise<UpdateCheckResult>) => {
+    setUpdateError('');
     setIsUpdateBusy(true);
     try {
-      setUpdate(await action());
+      await action();
     } catch {
-      setUpdate({
-        ...INITIAL_UPDATE_STATE,
-        status: 'error',
-        message: 'Unable to complete the update. Try again.'
-      });
+      setUpdateError('Unable to complete the update. Try again.');
     } finally {
       setIsUpdateBusy(false);
     }
   };
 
   const updateAction = update.status === 'available' && update.target === 'release-page'
-    ? { label: 'Open GitHub Releases', action: () => runUpdateAction(async () => {
-      await window.electron.openReleasePage();
-      return { ...update, message: 'GitHub Releases opened in your browser.' };
-    }) }
+    ? { label: 'Open GitHub Releases', action: () => runUpdateAction(window.electron.downloadUpdate) }
     : update.status === 'available'
       ? { label: `Download update ${update.version}`, action: () => runUpdateAction(window.electron.downloadUpdate) }
       : update.status === 'downloaded'
       ? { label: 'Restart and install', action: () => runUpdateAction(window.electron.installUpdate) }
-      : { label: isUpdateBusy ? 'Checking for updates…' : 'Check for updates', action: () => runUpdateAction(window.electron.checkForUpdates) };
+      : { label: update.status === 'checking' || isUpdateBusy ? 'Checking for updates…' : 'Check for updates', action: () => runUpdateAction(window.electron.checkForUpdates) };
 
   return (
     <div className="about-page animate-fade">
@@ -118,7 +109,7 @@ export const AboutTab: React.FC = () => {
           <h2 id="about-updates-title" className="about-card-title">{t("Updates")}</h2>
         </div>
         <div className="about-update-status" role="status" aria-live="polite">
-          {update.message ? t(update.message) : t('No update check has been run in this session.')}
+          {t(updateError || update.message || 'No update check has been run in this session.')}
           {update.status === 'downloading' && <progress value={update.progress} max="100">{update.progress}%</progress>}
           {update.status === 'available' && <strong>{t('Update available: {version}', { version: update.version })}</strong>}
           {update.status === 'downloaded' && <strong>{t("Update ready to install.")}</strong>}

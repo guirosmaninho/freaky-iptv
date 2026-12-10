@@ -50,4 +50,19 @@ describe('playback session reporter', () => {
       reason: 'Playback timeout'
     }]);
   });
+
+  it('reports an explicit pause only after the stream has started', () => {
+    const events: PlaybackSessionEvent[] = [];
+    const atUtc = '2026-06-18T10:00:00.000Z';
+    const reporter = createPlaybackSessionReporter('session-3', (_sessionId, event) => events.push(event), 0,
+      () => Date.parse(atUtc));
+
+    reporter.paused();
+    reporter.playing('hls');
+    reporter.paused();
+    reporter.playing('hls');
+
+    assert.deepEqual(events.map(event => event.type), ['playing', 'paused', 'playing']);
+    assert.deepEqual(events[1], { type: 'paused', atUtc });
+  });
 });

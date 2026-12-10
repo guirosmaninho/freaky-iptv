@@ -1,7 +1,7 @@
 {
   "name": "freaky-iptv",
   "private": true,
-  "version": "1.3.0",
+  "version": "1.3.1",
   "description": "Desktop IPTV player with programme guide, favourites and playback statistics.",
   "author": "Freaky IPTV",
   "license": "MIT",
@@ -112,6 +112,7 @@
       "historyStorage.cjs",
       "preload.cjs",
       "package.json",
+      "RELEASE_NOTES.md",
       "THIRD_PARTY_NOTICES.md",
       "native-runtime-package/**",
       "!**/ffmpeg{,.exe} [0-9]*"

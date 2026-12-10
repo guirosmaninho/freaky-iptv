@@ -1,8 +1,10 @@
 import { useI18n } from '../hooks/useI18n';
 import React, { useEffect, useMemo, useState } from 'react';
-import type { AppLanguage, StorageInfo, TelemetrySamplePreview, UiTheme } from '../types';
+import type { AppLanguage, PlaylistSource, StorageInfo, TelemetrySamplePreview, UiTheme } from '../types';
 import { DiagnosticsTab } from './DiagnosticsTab';
 import { NumberField, SettingsSection, StatusRow } from './settings/SettingsFields';
+import { PlaylistSettings } from './settings/PlaylistSettings';
+import { getActivePlaylist, type PlaylistSelection } from '../services/playlistSources';
 import '../settings.css';
 import {
   DEFAULT_QUALITY_MAPPINGS,
@@ -11,12 +13,13 @@ import {
   validateSourceUrl
 } from '../services/settingsValidation';
 
-export interface SettingsSavePayload {
+export interface SettingsSavePayload extends PlaylistSelection {
   playlistUrl: string;
   epgUrl: string;
   qualityMappings: Record<string, string>;
   autoRefreshHours: number;
   autoplayLastChannel: boolean;
+  liveTimeshiftEnabled: boolean;
   historyRetentionDays: number;
   discordRpcEnabled: boolean;
   discordShowChannel: boolean;
@@ -31,11 +34,11 @@ export interface SettingsSavePayload {
 }
 
 interface SettingsTabProps {
-  initialPlaylistUrl: string;
-  initialEpgUrl: string;
+  initialPlaylistSelection: PlaylistSelection;
   initialQualityMappings: Record<string, string>;
   initialAutoRefreshHours: number;
   initialAutoplayLastChannel: boolean;
+  initialLiveTimeshiftEnabled: boolean;
   initialHistoryRetentionDays: number;
   initialDiscordRpcEnabled: boolean;
   initialDiscordShowChannel: boolean;
@@ -70,8 +73,8 @@ const QUALITY_MAPPING_ORDER = ['4K', 'FHD', 'HEVC', 'HD', 'SD', 'Low', 'Backup']
 export const SettingsTab: React.FC<SettingsTabProps> = (props) => {
   const { t } = useI18n();
   const {
-    initialPlaylistUrl, initialEpgUrl, initialQualityMappings, initialAutoRefreshHours,
-    initialAutoplayLastChannel, initialHistoryRetentionDays,
+    initialPlaylistSelection, initialQualityMappings, initialAutoRefreshHours,
+    initialAutoplayLastChannel, initialLiveTimeshiftEnabled, initialHistoryRetentionDays,
     initialDiscordRpcEnabled, initialDiscordShowChannel, initialDiscordShowProgram, initialDiscordShowArtwork, initialDiscordClientId,
     initialAppearance, initialLanguage, initialRecordingDirectory,
     initialTelemetryEnabled, initialCrashReportsEnabled, cacheStatus, guideStatus, statusText,
@@ -79,13 +82,12 @@ export const SettingsTab: React.FC<SettingsTabProps> = (props) => {
     onTestSources, onClearCache, onClearHistory, onClearFavorites, onClearRecents,
     onImportBackup, onDirtyChange
   } = props;
-  const [playlistUrl, setPlaylistUrl] = useState(initialPlaylistUrl);
-  const [epgUrl, setEpgUrl] = useState(initialEpgUrl);
-  const [showPlaylistUrl, setShowPlaylistUrl] = useState(false);
-  const [showEpgUrl, setShowEpgUrl] = useState(false);
+  const [playlistSelection, setPlaylistSelection] = useState(initialPlaylistSelection);
+  const [playlistFormReset, setPlaylistFormReset] = useState(0);
   const [qualityMappings, setQualityMappings] = useState(initialQualityMappings);
   const [autoRefreshHours, setAutoRefreshHours] = useState(initialAutoRefreshHours);
   const [autoplayLastChannel, setAutoplayLastChannel] = useState(initialAutoplayLastChannel);
+  const [liveTimeshiftEnabled, setLiveTimeshiftEnabled] = useState(initialLiveTimeshiftEnabled);
   const [historyRetentionDays, setHistoryRetentionDays] = useState(initialHistoryRetentionDays);
   const [discordRpcEnabled, setDiscordRpcEnabled] = useState(initialDiscordRpcEnabled);
   const [discordShowChannel, setDiscordShowChannel] = useState(initialDiscordShowChannel);
@@ -109,11 +111,18 @@ export const SettingsTab: React.FC<SettingsTabProps> = (props) => {
 
   const normalizedMappings = useMemo(() => normalizeQualityMappings(qualityMappings), [qualityMappings]);
   const duplicateQualityKeywords = useMemo(() => findDuplicateQualityKeywords(normalizedMappings), [normalizedMappings]);
-  const playlistError = validateSourceUrl(playlistUrl, false);
+  const { playlists } = playlistSelection;
+  const playlist = getActivePlaylist(playlistSelection);
+  const { playlistUrl, epgUrl } = playlist;
+  const playlistError = validateSourceUrl(playlistUrl, playlists.length > 1);
   const epgError = validateSourceUrl(epgUrl, false);
-  const hasValidationErrors = Boolean(playlistError || epgError || duplicateQualityKeywords.length > 0);
+  const invalidPlaylist = playlists.find(source => !source.name.trim() ||
+    validateSourceUrl(source.playlistUrl, playlists.length > 1) || validateSourceUrl(source.epgUrl, false));
+  const hasValidationErrors = Boolean(invalidPlaylist || duplicateQualityKeywords.length > 0);
   const isBusy = isLoading || isSaving || isTesting;
-  const footerMessage = t(message || (isDirty ? 'You have unsaved changes.' : ''));
+  const footerMessage = invalidPlaylist && invalidPlaylist !== playlist
+    ? t('Check the settings for {playlist}.', { playlist: invalidPlaylist.name.trim() || t('Unnamed playlist') })
+    : t(message || (isDirty ? 'You have unsaved changes.' : ''));
 
   useEffect(() => {
     onDirtyChange?.(isDirty);
@@ -140,12 +149,36 @@ export const SettingsTab: React.FC<SettingsTabProps> = (props) => {
     markDirty();
   };
 
+  const addPlaylist = () => {
+    const saved = playlists.length === 1 && !playlistUrl.trim() ? [] : playlists;
+    const source = { id: crypto.randomUUID(), name: `Playlist ${saved.length + 1}`, playlistUrl: '', epgUrl: '' };
+    change<PlaylistSelection>(setPlaylistSelection, { playlists: [...saved, source], activePlaylistId: source.id });
+  };
+
+  const removePlaylist = () => {
+    const remaining = playlists.filter(source => source.id !== playlist.id);
+    const next = remaining.length ? remaining : [{ id: crypto.randomUUID(), name: 'Playlist 1', playlistUrl: '', epgUrl: '' }];
+    change(setPlaylistSelection, { playlists: next, activePlaylistId: next[0].id });
+  };
+
+  const changePlaylist = (changes: Partial<PlaylistSource>) => {
+    change(setPlaylistSelection, {
+      ...playlistSelection,
+      playlists: playlists.map(source => source.id === playlist.id ? { ...source, ...changes } : source)
+    });
+  };
+
   const buildPayload = (): SettingsSavePayload => ({
+    activePlaylistId: playlist.id,
+    playlists: playlists.map(source => ({
+      ...source, name: source.name.trim(), playlistUrl: source.playlistUrl.trim(), epgUrl: source.epgUrl.trim()
+    })),
     playlistUrl: playlistUrl.trim(),
     epgUrl: epgUrl.trim(),
     qualityMappings: normalizedMappings,
     autoRefreshHours: Math.max(0, Math.min(168, Math.round(Number(autoRefreshHours) || 0))),
     autoplayLastChannel,
+    liveTimeshiftEnabled,
     historyRetentionDays: Math.max(0, Math.min(3650, Math.round(Number(historyRetentionDays) || 0))),
     discordRpcEnabled,
     discordShowChannel,
@@ -176,11 +209,12 @@ export const SettingsTab: React.FC<SettingsTabProps> = (props) => {
   };
 
   const discard = () => {
-    setPlaylistUrl(initialPlaylistUrl);
-    setEpgUrl(initialEpgUrl);
+    setPlaylistSelection(initialPlaylistSelection);
+    setPlaylistFormReset(current => current + 1);
     setQualityMappings(initialQualityMappings);
     setAutoRefreshHours(initialAutoRefreshHours);
     setAutoplayLastChannel(initialAutoplayLastChannel);
+    setLiveTimeshiftEnabled(initialLiveTimeshiftEnabled);
     setHistoryRetentionDays(initialHistoryRetentionDays);
     setDiscordRpcEnabled(initialDiscordRpcEnabled);
     setDiscordShowChannel(initialDiscordShowChannel);
@@ -191,8 +225,6 @@ export const SettingsTab: React.FC<SettingsTabProps> = (props) => {
     setRecordingDirectory(initialRecordingDirectory);
     setTelemetryEnabled(initialTelemetryEnabled);
     setCrashReportsEnabled(initialCrashReportsEnabled);
-    setShowPlaylistUrl(false);
-    setShowEpgUrl(false);
     setExportPassword('');
     setExportPasswordConfirmation('');
     setImportPassword('');
@@ -276,8 +308,11 @@ export const SettingsTab: React.FC<SettingsTabProps> = (props) => {
         </nav>
         <div className="settings-category-panel" key={category}>
       {category === 'sources' && <SettingsSection id="sources" title={t("Sources")}>
-        <SecretUrlField id="settings-playlist-url" label={t("M3U playlist URL")} value={playlistUrl} visible={showPlaylistUrl} error={playlistError} disabled={isBusy} placeholder={t("https://example.com/playlist.m3u")} onVisibility={setShowPlaylistUrl} onChange={(value) => change(setPlaylistUrl, value)} />
-        <SecretUrlField id="settings-epg-url" label={t("XMLTV EPG URL (optional)")} value={epgUrl} visible={showEpgUrl} error={epgError} disabled={isBusy} placeholder={t("https://example.com/epg.xml")} onVisibility={setShowEpgUrl} onChange={(value) => change(setEpgUrl, value)} />
+        <PlaylistSettings
+          key={playlistFormReset} playlists={playlists} playlist={playlist} disabled={isBusy}
+          onSelect={id => change(setPlaylistSelection, { ...playlistSelection, activePlaylistId: id })}
+          onAdd={addPlaylist} onRemove={removePlaylist} onChange={changePlaylist}
+        />
         <div className="settings-inline-fields">
           <NumberField zeroLabel={t("Off")} enabledValue={24} label={t("Refresh sources every (hours)")} value={autoRefreshHours} min={0} max={168} disabled={isBusy} onChange={(value) => change(setAutoRefreshHours, value)} />
         </div>
@@ -289,6 +324,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = (props) => {
 
       {category === 'playback' && <SettingsSection id="playback" title={t("Playback")}>
         <label className="settings-switch-row"><input type="checkbox" checked={autoplayLastChannel} onChange={(event) => change(setAutoplayLastChannel, event.target.checked)} disabled={isBusy} /><span><strong>{t("Play the last channel automatically")}</strong></span></label>
+        <label className="settings-switch-row"><input type="checkbox" checked={liveTimeshiftEnabled} onChange={(event) => change(setLiveTimeshiftEnabled, event.target.checked)} disabled={isBusy} /><span><strong>{t("Keep live rewind buffer")}</strong></span></label>
       </SettingsSection>}
 
       {category === 'playback' && <SettingsSection id="recordings" title={t("Recordings")}>
@@ -371,10 +407,6 @@ export const SettingsTab: React.FC<SettingsTabProps> = (props) => {
     </div>
   );
 };
-
-
-const SecretUrlField: React.FC<{ id: string; label: string; value: string; visible: boolean; error: string | null; disabled: boolean; placeholder: string; onVisibility: (visible: boolean) => void; onChange: (value: string) => void }> = ({ id, label, value, visible, error, disabled, placeholder, onVisibility, onChange }) => { const { t } = useI18n(); return <label className="settings-field" htmlFor={id}><span>{label}{error && <em id={`${id}-error`}>{t(error)}</em>}</span><div className="settings-secret-field"><input id={id} type={visible ? 'url' : 'password'} className="text-input" value={value} onChange={(event) => onChange(event.target.value)} onBlur={() => onVisibility(false)} placeholder={placeholder} disabled={disabled} aria-invalid={Boolean(error)} aria-describedby={error ? `${id}-error` : undefined} spellCheck={false} autoComplete="off" /><button type="button" className="btn-secondary" aria-controls={id} aria-pressed={visible} onMouseDown={(event) => event.preventDefault()} onClick={() => onVisibility(!visible)} disabled={disabled}>{t(visible ? 'Hide' : 'Show')}</button></div></label>; };
-
 
 
 function formatBytes(bytes: number): string { if (!bytes) return '0 KB'; const mb = bytes / (1024 * 1024); return mb >= 1 ? `${mb.toFixed(1)} MB` : `${Math.ceil(bytes / 1024)} KB`; }

@@ -88,6 +88,9 @@ test.describe('Anonymous opt-in telemetry', () => {
         const previewText = await preview.textContent();
         expect(previewText).toContain('"persistentUserId": false');
         expect(previewText).toContain('"playlistOrEpgUrlsIncluded": false');
+        expect(previewText).toContain('"liveTimeshiftEnabled": true');
+        expect(previewText).toContain('"playlistCountBucket"');
+        expect(previewText).toContain('"displayResolution"');
 
         await page.getByLabel('Share anonymous usage statistics').uncheck();
         await page.getByRole('button', { name: 'Save changes' }).click();

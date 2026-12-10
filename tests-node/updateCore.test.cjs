@@ -3,6 +3,8 @@ const test = require('node:test');
 
 const {
   compareVersions,
+  getInstalledReleaseNotesState,
+  selectInstalledReleaseNotes,
   selectReleaseCandidate,
   isTrustedGithubAssetUrl
 } = require('../electron/updateCore.cjs');
@@ -32,6 +34,28 @@ test('compares semantic app versions without accepting malformed tags', () => {
   assert.equal(compareVersions('1.2.0', '1.1.99'), 1);
   assert.equal(compareVersions('1.0.1', 'v1.0.1'), 0);
   assert.throws(() => compareVersions('1.0', '1.0.1'), /version/i);
+});
+
+test('only prompts for an installed update or an existing untracked installation', () => {
+  assert.deepEqual(getInstalledReleaseNotesState('1.3.1', null, false), {
+    version: '1.3.1', pending: false, recordBaseline: true
+  });
+  assert.deepEqual(getInstalledReleaseNotesState('1.3.1', null, true), {
+    version: '1.3.1', pending: true, recordBaseline: false
+  });
+  assert.equal(getInstalledReleaseNotesState('1.3.1', '1.3.0', true)?.pending, true);
+  assert.equal(getInstalledReleaseNotesState('1.3.1', '1.3.1', true)?.pending, false);
+  assert.equal(getInstalledReleaseNotesState('1.3.0', '1.3.1', true)?.pending, false);
+  assert.equal(getInstalledReleaseNotesState('1.3.1-beta.1', '1.3.0', true), null);
+  assert.equal(getInstalledReleaseNotesState('1.3.1', `${'9'.repeat(400)}.0.0`, true)?.pending, true);
+});
+
+test('uses notes only for the exact installed stable GitHub tag', () => {
+  assert.equal(selectInstalledReleaseNotes(release({ tag: 'v1.3.1' }), '1.3.1'), 'Release notes');
+  assert.equal(selectInstalledReleaseNotes(release({ tag: 'v1.3.2' }), '1.3.1'), null);
+  assert.equal(selectInstalledReleaseNotes(release({ tag: 'v1.3.1', draft: true }), '1.3.1'), null);
+  assert.equal(selectInstalledReleaseNotes(release({ tag: 'v1.3.1', prerelease: true }), '1.3.1'), null);
+  assert.equal(selectInstalledReleaseNotes({ ...release({ tag: 'v1.3.1' }), body: 'x'.repeat(20_000) }, '1.3.1')?.length, 16_384);
 });
 
 test('selects the newer stable portable asset from the release', () => {

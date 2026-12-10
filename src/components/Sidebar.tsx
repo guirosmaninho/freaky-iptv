@@ -7,6 +7,7 @@ interface SidebarProps {
   isCollapsed: boolean;
   onToggleCollapse: () => void;
   showYearReview: boolean;
+  updateVersion?: string;
 }
 
 interface NavItem {
@@ -103,9 +104,11 @@ const SidebarComponent: React.FC<SidebarProps> = ({
   onNavigate,
   isCollapsed,
   onToggleCollapse,
-  showYearReview
+  showYearReview,
+  updateVersion
 }) => {
   const { t } = useI18n();
+  const updateLabel = updateVersion ? t('New version {version}', { version: updateVersion }) : '';
   return (
     <aside className={`glass-panel liquid-sidebar ${isCollapsed ? 'is-collapsed' : ''}`}>
       <div className="sidebar-header">
@@ -135,6 +138,15 @@ const SidebarComponent: React.FC<SidebarProps> = ({
         ))}
       </nav>
       <div className="sidebar-footer-nav">
+        {updateLabel && (
+          <button type="button" className="sidebar-footer-button sidebar-update-button"
+            onClick={() => onNavigate('About')} aria-label={updateLabel} title={updateLabel}>
+            <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M12 16V4m-5 5 5-5 5 5M4 16v3a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-3" />
+            </svg>
+            {!isCollapsed && <span>{updateLabel}</span>}
+          </button>
+        )}
         <button type="button" className={`sidebar-footer-button ${activeSection === 'Settings' ? 'is-active' : ''}`}
           onClick={() => onNavigate('Settings')} aria-label={t('Settings')}
           aria-current={activeSection === 'Settings' ? 'page' : undefined} title={isCollapsed ? t('Settings') : undefined}>

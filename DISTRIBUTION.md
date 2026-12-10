@@ -1,85 +1,87 @@
-# Distribuição Windows e macOS
+# Windows and macOS distribution
 
-## Criar uma release completa
+## Creating a full release
 
-Na raiz do repositório, executar:
+From the repository root, run:
 
 ```powershell
 .\build-windows-release.cmd
 ```
 
-O ficheiro instala as dependências fixadas no `package-lock.json` e depois executa `npm run release:win`.
+This script installs the dependencies pinned in `package-lock.json` and then runs `npm run release:win`.
 
-Este comando executa testes, lint, build TypeScript/Vite, publica os helpers .NET self-contained, corre os testes E2E, cria os dois pacotes Windows e valida o conteúdo e o arranque da aplicação empacotada.
+That command runs unit and host tests, lint, the TypeScript/Vite build, publishes the self-contained .NET helpers, runs the E2E tests, builds both Windows packages, and verifies the packaged app's contents and startup.
 
-Os ficheiros finais ficam em `release/`:
+The final artifacts are written to `release/`:
 
-- `Freaky-IPTV-<versão>-Portable-x64.exe`: aplicação portátil, sem instalação.
-- `Freaky-IPTV-Setup-<versão>-x64.exe`: instalador com atalhos no Ambiente de Trabalho e menu Iniciar.
+- `Freaky-IPTV-<version>-Portable-x64.exe`: portable app, no installation required.
+- `Freaky-IPTV-Setup-<version>-x64.exe`: installer with Desktop and Start Menu shortcuts.
 
-O utilizador final não precisa de Node.js, .NET, VLC ou FFmpeg. Num Windows limpo de 64 bits basta abrir o portátil ou executar o instalador. A playlist e o EPG continuam a exigir acesso à Internet.
+End users do not need Node.js, .NET, VLC, or FFmpeg. On a clean 64-bit Windows installation, simply open the portable executable or run the installer. Playlists and EPG guides still require an Internet connection.
 
-Para gerar apenas os pacotes e respetiva verificação, sem executar toda a suite de qualidade:
+To build and verify only the packages without running the full quality suite:
 
 ```powershell
 npm run package:win
 ```
 
-## Requisitos do computador de build
+## Build machine requirements
 
 - Windows x64.
-- Node.js >=24.15 <25 e npm (ver `.nvmrc`).
+- Node.js >=24.15 <25 and npm (see `.nvmrc`).
 - .NET 8 SDK x64.
-- Acesso à Internet na primeira instalação/build para restaurar pacotes npm, NuGet e ferramentas do electron-builder.
+- Internet access on the first install/build to restore npm packages, NuGet packages, and electron-builder tools.
 
-Para macOS, o computador de build precisa de macOS, Node.js >=24.15 <25, .NET 8 SDK e as ferramentas de linha de comandos do Xcode. O pipeline prepara também o FFmpeg correspondente a cada arquitetura, incluindo quando os dois destinos são compilados no mesmo Mac. Os comandos abaixo produzem um DMG e um ZIP com a app para cada arquitetura:
+For macOS, the build machine requires macOS, Node.js >=24.15 <25, the .NET 8 SDK, and the Xcode command line tools. The pipeline also prepares the matching FFmpeg binary for each architecture, including when both targets are built on the same Mac. The command below produces a DMG and a ZIP containing the app for each architecture:
 
 ```sh
 npm run release:mac
 ```
 
-Para criar e validar apenas os DMGs, sem executar a suite completa de release:
+To build and verify only the macOS packages (DMG and ZIP) without running the full release suite:
 
 ```sh
 npm run package:mac
 ```
 
-Os artefactos ficam em `release/`:
+Artifacts are written to `release/`:
 
-- `Freaky-IPTV-<versão>-mac-x64.dmg` para Macs Intel;
-- `Freaky-IPTV-<versão>-mac-arm64.dmg` para Macs Apple Silicon;
-- `Freaky-IPTV-<versão>-mac-x64.zip` e `Freaky-IPTV-<versão>-mac-arm64.zip`: app sem instalação, para extrair e abrir. Os dados continuam na pasta normal de suporte da aplicação.
+- `Freaky-IPTV-<version>-mac-x64.dmg` for Intel Macs;
+- `Freaky-IPTV-<version>-mac-arm64.dmg` for Apple Silicon Macs;
+- `Freaky-IPTV-<version>-mac-x64.zip` and `Freaky-IPTV-<version>-mac-arm64.zip`: no-install app archives to extract and open. App data continues to be stored in the standard Application Support folder.
 
-A app dentro do DMG e do ZIP usa uma assinatura ad hoc. O empacotamento valida a assinatura em ambos os formatos. A distribuição ainda não usa um certificado Developer ID nem a notarização da Apple. Depois de copiar a app para Aplicações e tentar abri-la, o macOS pode pedir que selecione **Abrir mesmo assim** em **Definições do Sistema → Privacidade e Segurança**. Consulte as [instruções da Apple](https://support.apple.com/guide/mac-help/open-a-mac-app-from-an-unknown-developer-mh40616/26/mac/26).
+The app inside the DMG and ZIP uses an ad hoc signature. Packaging verifies the signature in both formats. Distribution does not yet use an Apple Developer ID certificate or Apple notarization. After copying the app to Applications and trying to open it, macOS may ask you to choose **Open Anyway** in **System Settings → Privacy & Security**. See [Apple's instructions](https://support.apple.com/guide/mac-help/open-a-mac-app-from-an-unknown-developer-mh40616/26/mac/26).
 
-## Release para ambas as plataformas
+## Releasing for both platforms
 
-Com o GitHub CLI autenticado (`gh auth login`), executar:
+With the GitHub CLI authenticated (`gh auth login`), run:
 
 ```sh
 npm run release:all
 ```
 
-O comando inicia o workflow manual `Release`: compila e valida Windows, macOS Intel e macOS Apple Silicon em runners nativos e cria/atualiza a release GitHub `v<versão>` com todos os artefactos. O comando não altera a versão; atualize `package.json` e `package-lock.json` antes de o usar.
+This command triggers the manual `Release` workflow: it builds and verifies Windows, macOS Intel, and macOS Apple Silicon on native runners and creates or updates the `v<version>` GitHub release with all artifacts. It does not change the version; update `package.json` and `package-lock.json` before running it.
 
-## Versões e atualizações
+## Versions and updates
 
-Antes de cada publicacao, alterar `version` em `package.json` e `package-lock.json`. O `appId` e a identidade NSIS sao estaveis, por isso um instalador com versao superior atualiza a instalacao existente sem apagar as definicoes do utilizador.
+Before each publication, update `version` in `package.json` and `package-lock.json`. Both `appId` and the NSIS identity remain stable, so an installer with a higher version upgrades the existing installation without erasing user settings.
 
-O processo principal, os atalhos, a janela e os metadados do ficheiro usam o nome `Freaky IPTV`; `electron.exe` não é distribuído como nome da aplicação. A logo `public/cat_icon.png` é convertida para um ícone Windows e incorporada no executável, instalador e atalhos.
+Update `RELEASE_NOTES.md` with the release changes before creating the release. The package bundles these notes so they can be shown after upgrading, even without a GitHub connection.
 
-A app so verifica atualizacoes quando o utilizador seleciona Procurar atualizacoes no About. Cada GitHub Release deve incluir o instalador NSIS, o respetivo `.blockmap`, `latest.yml`, o executavel portatil e os dois DMGs macOS. No Windows, o instalador descarrega e instala apos confirmacao; o portatil e substituido no mesmo diretorio quando a app reinicia. No macOS, a app compara a versão e abre a página da release no navegador, onde o utilizador descarrega o DMG adequado. Nao alterar `build.appId` depois da primeira publicacao.
+The main process, shortcuts, window, and file metadata use the name `Freaky IPTV`; `electron.exe` is not distributed as the application name. The logo `public/cat_icon.png` is converted into a Windows icon and embedded in the executable, installer, and shortcuts.
 
-## Assinatura digital
+The app checks for a new version on startup and repeats the check every six hours until an update is detected. When an update is found, it shows a notice above Settings that opens the About section. On Windows, the user starts the download and confirms installation in About. The portable edition is replaced in the same directory when the app restarts. On macOS, the user opens the release page from About to download the appropriate DMG. Each GitHub Release should include the NSIS installer, its `.blockmap`, `latest.yml`, the portable executable, and both macOS DMGs. Keep `build.appId` stable after the first publication.
 
-Uma release sem assinatura funciona, mas o Windows SmartScreen pode mostrar um aviso. Uma assinatura pública requer um certificado de code signing emitido para o responsável pela aplicação. Esse certificado não pode ser criado de forma confiável pelo projeto.
+## Code signing
 
-O electron-builder utiliza automaticamente um certificado quando estas variáveis estão definidas:
+An unsigned release works, but Windows SmartScreen may show a warning. Public signing requires a code signing certificate issued to the application maintainer. That certificate cannot be generated reliably by the project itself.
+
+`electron-builder` uses a certificate automatically when these environment variables are set:
 
 ```powershell
-$env:CSC_LINK = "C:\caminho\certificado.pfx"
-$env:CSC_KEY_PASSWORD = "palavra-passe-do-certificado"
+$env:CSC_LINK = "C:\path\to\certificate.pfx"
+$env:CSC_KEY_PASSWORD = "certificate-password"
 npm run release:win
 ```
 
-Também é possível fornecer `CSC_LINK` como uma variável secreta de CI. Nunca guardar o ficheiro `.pfx` ou a palavra-passe no repositório. A primeira assinatura pode ainda apresentar SmartScreen até o certificado ganhar reputação.
+You can also provide `CSC_LINK` as a CI secret. Never commit the `.pfx` file or its password to the repository. Newly signed builds may still trigger SmartScreen until the certificate builds reputation.

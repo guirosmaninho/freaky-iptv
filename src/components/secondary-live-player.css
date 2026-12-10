@@ -1,0 +1,56 @@
+.secondary-live-player {
+  display: grid;
+  grid-template-rows: minmax(0, 1fr) auto;
+  min-width: 0;
+  min-height: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  color: var(--ui-text-primary);
+  background: var(--ui-surface-1);
+}
+
+.secondary-live-player-stage {
+  position: relative;
+  display: grid;
+  min-height: 0;
+  background: #000;
+}
+
+.secondary-live-player-stage video {
+  display: block;
+  min-width: 0;
+  min-height: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.secondary-live-player-feedback {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 16px;
+  background: rgb(0 0 0 / 65%);
+  color: #f5f5f5;
+  text-align: center;
+  font-size: 13px;
+}
+
+.secondary-live-player-feedback > .btn-secondary {
+  color: inherit;
+}
+
+.secondary-live-player-title {
+  margin: 0;
+  padding: 10px 12px;
+  overflow: hidden;
+  font-size: 13px;
+  line-height: 18px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

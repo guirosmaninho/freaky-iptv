@@ -1,8 +1,12 @@
 (() => {
   const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
   const FEATURE_LABELS = {
-    has_epg: 'XMLTV TV Guide configured',
-    discord_rpc: 'Discord Rich Presence enabled',
+    has_epg: 'XMLTV TV Guide configured (daily users)',
+    discord_rpc: 'Discord Rich Presence enabled (daily users)',
+    live_timeshift_enabled: 'Live rewind buffer enabled (daily users)',
+    live_timeshift_disabled: 'Live rewind buffer disabled (daily users)',
+    autoplay_last_channel: 'Autoplay last channel enabled (daily users)',
+    sidebar_collapsed: 'Compact sidebar collapsed (daily users)',
     pip: 'Picture-in-Picture',
     'recording-completed': 'Recordings completed',
     'recording-failed': 'Recordings failed',
@@ -10,9 +14,45 @@
     'backup-export': 'Encrypted backup exports',
     'backup-import': 'Encrypted backup imports',
     reminder: 'Programme reminders',
-    'update-check': 'Update checks',
+    'update-check': 'Manual update checks',
     'update-downloaded': 'Updates downloaded',
-    'sqlite-recovered': 'SQLite auto-recoveries'
+    'update-release-page': 'Release pages opened',
+    'sqlite-recovered': 'SQLite auto-recoveries',
+    'timeshift-rewind': 'Live rewind (-10s)',
+    'timeshift-pause': 'Live pause (timeshift)',
+    'timeshift-go-live': 'Live catch-up (Go live)',
+    'timeshift-scrub': 'Timeshift timeline scrub',
+    'split-view-opened': 'Split view opened',
+    'split-view-audio-switch': 'Split view audio switches',
+    'playlist-added': 'Playlists added',
+    'playlist-switched': 'Playlist switches',
+    'quality-switched': 'Quality variant switches',
+    'fullscreen-entered': 'Fullscreen sessions entered',
+    'stats-overlay-opened': 'Playback stats HUD opened',
+    'channel-zap': 'Channel zapping (prev/next)',
+    'favorite-added': 'Favorites added',
+    'search-used': 'Channel/EPG searches',
+    'tv-guide-opened': 'TV Guide views',
+    'stats-tab-opened': 'Statistics tab views',
+    'recordings-tab-opened': 'Recordings tab views',
+    'annual-review-opened': 'Annual Review opened',
+    'stats-card-exported': 'Statistics cards exported/copied',
+    'release-notes-viewed': 'What\'s New modal viewed',
+    'diagnostics-exported': 'Diagnostics exported/copied'
+  };
+
+  const SESSION_MODE_LABELS = {
+    timeshift: 'Live timeshift used',
+    'split-view': 'Split view active',
+    fullscreen: 'Fullscreen active',
+    pip: 'Picture-in-Picture active',
+    fallback: 'Required engine fallback'
+  };
+
+  const ADAPTIVE_BUFFER_LABELS = {
+    'level-0': 'Level 0 (Low latency)',
+    'level-1': 'Level 1 (Balanced)',
+    'level-2': 'Level 2 (High stability)'
   };
 
   let currentDays = '30';
@@ -109,6 +149,8 @@
         case 'activeUsers': return row.activeUsers || 0;
         case 'sessions': return row.sessions || 0;
         case 'bytesGb': return Math.round(((row.bytesConsumed || 0) / (1024 ** 3)) * 100) / 100;
+        case 'playbackFailures': return row.playbackFailures || 0;
+        case 'stalls': return row.stalls || 0;
         case 'crashes': return row.crashes || 0;
         case 'watchHours':
         default: return Math.round(((row.watchSeconds || 0) / 3600) * 100) / 100;
@@ -124,7 +166,11 @@
     const chartH = height - padBottom - padTop;
     const step = width / series.length;
     const barW = Math.max(4, Math.min(28, step * 0.68));
-    const fillColor = currentMetric === 'crashes' ? '#ff6b72' : currentMetric === 'bytesGb' ? '#ff843b' : '#287bff';
+    const fillColor = (currentMetric === 'crashes' || currentMetric === 'playbackFailures')
+      ? '#ff6b72'
+      : (currentMetric === 'bytesGb' || currentMetric === 'stalls')
+        ? '#ff843b'
+        : '#287bff';
 
     const bars = series.map((row, i) => {
       const val = values[i];
@@ -272,10 +318,17 @@
     $('#kpi-peak').textContent = peakH !== null ? `${String(peakH).padStart(2, '0')}:00` : '—';
     $('#kpi-peak-sub').textContent = peakD !== null ? `Busiest day: ${WEEKDAYS[peakD]} · Avg session ${fmtDurationShort(data.periodSummary.avgSessionSeconds)}` : 'Waiting for viewing data';
 
+    const avgBandwidthText = data.periodSummary.avgBytesPerWatchHour > 0
+      ? `${fmtBytes(data.periodSummary.avgBytesPerWatchHour)}/hr`
+      : '—';
     $('#player-health-metrics').innerHTML = `
       <div class="mini-stat"><span>Avg startup</span><strong>${data.periodSummary.avgStartupLatencyMs !== null ? `${fmtInt(data.periodSummary.avgStartupLatencyMs)} ms` : '—'}</strong></div>
+      <div class="mini-stat"><span>Failure rate</span><strong>${data.periodSummary.playbackFailureRatePercent ?? 0}%</strong></div>
       <div class="mini-stat"><span>Stalls / watch hr</span><strong>${data.periodSummary.stallsPerWatchHour}</strong></div>
       <div class="mini-stat"><span>Buffering share</span><strong>${data.periodSummary.bufferingRatioPercent}%</strong></div>
+      <div class="mini-stat"><span>Dropped frames</span><strong>${data.periodSummary.droppedFrameRatioPercent ?? 0}%</strong></div>
+      <div class="mini-stat"><span>Engine fallbacks</span><strong>${data.periodSummary.fallbackRatePercent ?? 0}%</strong></div>
+      <div class="mini-stat"><span>Avg bandwidth</span><strong>${escapeHtml(avgBandwidthText)}</strong></div>
     `;
 
     renderDailyChart(data.dailySeries);
@@ -289,15 +342,48 @@
       formatFn: fmtBytes,
       fillClass: 'bar-fill--orange'
     });
+    renderBarList('list-resolutions', data.breakdowns.resolutionTiers || []);
+    renderBarList('list-fps', data.breakdowns.fpsBuckets || [], {
+      labelFn: (item) => `${item.name} fps`
+    });
+    renderBarList('list-video-codecs', data.breakdowns.videoCodecs || [], {
+      labelFn: (item) => item.name.toUpperCase()
+    });
+    renderBarList('list-audio-codecs', data.breakdowns.audioCodecs || [], {
+      labelFn: (item) => item.name.toUpperCase()
+    });
+    renderBarList('list-quality-tiers', data.breakdowns.qualityTiers || []);
+    renderBarList('list-adaptive-buffers', data.breakdowns.adaptiveBuffers || [], {
+      labelFn: (item) => ADAPTIVE_BUFFER_LABELS[item.name] || item.name,
+      fillClass: 'bar-fill--orange'
+    });
+    renderBarList('list-session-durations', data.breakdowns.sessionDurations || []);
+    renderBarList('list-startup-latencies', data.breakdowns.startupLatencies || [], {
+      fillClass: 'bar-fill--orange'
+    });
+    renderBarList('list-session-modes', data.breakdowns.sessionModes || [], {
+      labelFn: (item) => SESSION_MODE_LABELS[item.name] || item.name,
+      showShare: false
+    });
     renderBarList('list-versions', data.breakdowns.versions);
     renderBarList('list-platforms', data.breakdowns.platforms);
     renderBarList('list-distributions', data.breakdowns.distributions);
+    renderBarList('list-display-resolutions', data.breakdowns.displayResolutions || []);
     renderBarList('list-countries', data.breakdowns.countries);
     renderBarList('list-features', data.breakdowns.features, {
       labelFn: (item) => FEATURE_LABELS[item.name] || item.name,
-      showShare: false
+      showShare: false,
+      limit: 50
     });
     renderBarList('list-playlists', data.breakdowns.playlistBuckets);
+    renderBarList('list-playlist-counts', data.breakdowns.playlistCounts || [], {
+      labelFn: (item) => `${item.name} ${item.name === '1' ? 'playlist' : 'playlists'}`
+    });
+    renderBarList('list-favorites', data.breakdowns.favoritesBuckets || [], {
+      labelFn: (item) => `${item.name} favorites`
+    });
+    renderBarList('list-auto-refresh', data.breakdowns.autoRefreshBuckets || []);
+    renderBarList('list-history-retention', data.breakdowns.historyRetentionBuckets || []);
     renderBarList('list-locales', data.breakdowns.locales);
     renderBarList('list-themes', data.breakdowns.themes);
     renderCrashes(data.recentCrashes || []);

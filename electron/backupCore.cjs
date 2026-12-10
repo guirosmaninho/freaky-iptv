@@ -1,5 +1,6 @@
 const crypto = require('node:crypto');
 const { promisify } = require('node:util');
+const { MAX_PLAYLISTS, validatePlaylistSettings } = require('./playlistProfiles.cjs');
 
 const scrypt = promisify(crypto.scrypt);
 const BACKUP_VERSION = 2;
@@ -43,6 +44,7 @@ function validateBackupPayload(payload) {
   try {
     if (!payload || typeof payload !== 'object' || Array.isArray(payload) || ![1, 2].includes(payload.schemaVersion)) throw new Error();
     if (!payload.settings || typeof payload.settings !== 'object' || Array.isArray(payload.settings)) throw new Error();
+    validatePlaylistSettings(payload.settings);
     if (!Array.isArray(payload.history) || payload.history.length > 100000) throw new Error();
     if (payload.history.some(item => !item || typeof item !== 'object' || Array.isArray(item))) throw new Error();
     if (payload.schemaVersion === 2 && payload.reminders !== undefined && (!Array.isArray(payload.reminders) || payload.reminders.length > 10000)) throw new Error();
@@ -111,7 +113,7 @@ function mergeImportedData(current, imported) {
   const settings = {
     ...importedSettings,
     favoriteChannelIds: dedupeStrings(importedSettings.favoriteChannelIds, currentSettings.favoriteChannelIds),
-    recentlyViewedChannelIds: dedupeStrings(importedSettings.recentlyViewedChannelIds, currentSettings.recentlyViewedChannelIds, 24),
+    recentlyViewedChannelIds: dedupeStrings(importedSettings.recentlyViewedChannelIds, currentSettings.recentlyViewedChannelIds, 24 * MAX_PLAYLISTS),
     openedReviewIds: dedupeStrings(importedSettings.openedReviewIds, currentSettings.openedReviewIds, 128),
     dismissedReviewIds: dedupeStrings(importedSettings.dismissedReviewIds, currentSettings.dismissedReviewIds, 128)
   };

@@ -4,6 +4,9 @@ function resolveWorkerPath(directory = __dirname) {
   return path.join(directory.replace(/([/\\])app\.asar(?=[/\\]|$)/, '$1app.asar.unpacked'), 'dataWorker.cjs');
 }
 const { Worker } = require('node:worker_threads');
+const { LEGACY_PLAYLIST_ID } = require('./playlistProfiles.cjs');
+
+const cacheKey = id => !id || id === LEGACY_PLAYLIST_ID ? 'cache' : `cache:${id}`;
 
 function createDataStore({ dataDir, legacyHistoryFile, legacyCacheFile }) {
   let worker = null;
@@ -55,8 +58,9 @@ function createDataStore({ dataDir, legacyHistoryFile, legacyCacheFile }) {
 
   return {
     init: () => request('init', { legacyHistoryFile, legacyCacheFile }),
-    getCache: () => request('get-cache'),
-    setCache: snapshot => request('set-cache', snapshot),
+    getCache: playlistId => request('get-cache', cacheKey(playlistId)),
+    setCache: (snapshot, playlistId) => request('set-cache', { snapshot, key: cacheKey(playlistId) }),
+    removePlaylistCaches: playlistIds => request('remove-playlist-caches', playlistIds.map(cacheKey)),
     clearCache: () => request('clear-cache'),
     loadHistory: () => request('load-history'),
     saveHistory: sessions => request('save-history', sessions),

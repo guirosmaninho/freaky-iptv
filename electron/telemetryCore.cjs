@@ -17,8 +17,19 @@ const ALLOWED_DISTRIBUTIONS = new Set(['nsis', 'portable', 'dmg', 'zip', 'releas
 const ALLOWED_LOCALES = new Set(['system', 'pt-PT', 'en']);
 const ALLOWED_THEMES = new Set(['system', 'light', 'dark']);
 const ALLOWED_PLAYLIST_BUCKETS = new Set(['0', '1-99', '100-999', '1k-10k', '10k+']);
+const ALLOWED_PLAYLIST_COUNT_BUCKETS = new Set(['0', '1', '2', '3-5', '6+']);
+const ALLOWED_FAVORITES_BUCKETS = new Set(['0', '1-5', '6-20', '21-50', '50+']);
+const ALLOWED_AUTO_REFRESH_BUCKETS = new Set(['off', '1-4h', '5-12h', '24h+']);
+const ALLOWED_HISTORY_RETENTION_BUCKETS = new Set(['forever', '1-30d', '31-365d', '365d+']);
+const ALLOWED_DISPLAY_RESOLUTIONS = new Set(['<=720p', '1080p', '1440p', '4k+', 'unknown']);
+const ALLOWED_QUALITY_TIERS = new Set(['4K', 'FHD', 'HEVC', 'HD', 'SD', 'Low', 'Backup', 'Source', 'unknown']);
+const ALLOWED_RESOLUTION_TIERS = new Set(['<=480p', '720p', '1080p', '1440p', '4k+', 'unknown']);
+const ALLOWED_VIDEO_CODECS = new Set(['h264', 'hevc', 'av1', 'vp9', 'mpeg2', 'other', 'unknown']);
+const ALLOWED_AUDIO_CODECS = new Set(['aac', 'ac3', 'eac3', 'opus', 'mp3', 'other', 'unknown']);
+const ALLOWED_FPS_BUCKETS = new Set(['<=25', '30', '50', '60+', 'unknown']);
+const ALLOWED_ADAPTIVE_LEVELS = new Set([0, 1, 2]);
 const ALLOWED_STREAM_MODES = new Set([
-  'native', 'hls', 'mpegts', 'proxy-copy', 'proxy-hardware', 'copy', 'hardware', 'automatic', 'unknown'
+  'native', 'hls', 'mpegts', 'mpegts-relay', 'direct', 'proxy-copy', 'proxy-hardware', 'copy', 'hardware', 'automatic', 'unknown'
 ]);
 const ALLOWED_BYTES_SOURCES = new Set(['network', 'proxy', 'direct-estimate', 'unavailable-proxy', 'unknown']);
 const ALLOWED_FAILURE_CODES = new Set([
@@ -27,7 +38,14 @@ const ALLOWED_FAILURE_CODES = new Set([
 const ALLOWED_FEATURES = new Set([
   'pip', 'recording-completed', 'recording-failed', 'screenshot',
   'backup-export', 'backup-import', 'reminder', 'update-check',
-  'update-downloaded', 'sqlite-recovered'
+  'update-downloaded', 'update-release-page', 'sqlite-recovered',
+  'timeshift-rewind', 'timeshift-pause', 'timeshift-go-live', 'timeshift-scrub',
+  'split-view-opened', 'split-view-audio-switch',
+  'playlist-added', 'playlist-switched', 'quality-switched',
+  'fullscreen-entered', 'stats-overlay-opened', 'channel-zap',
+  'favorite-added', 'search-used', 'tv-guide-opened', 'stats-tab-opened',
+  'recordings-tab-opened', 'annual-review-opened', 'stats-card-exported',
+  'release-notes-viewed', 'diagnostics-exported'
 ]);
 const ALLOWED_CRASH_KINDS = new Set([
   'main-uncaught', 'main-rejection', 'renderer-error', 'renderer-rejection',
@@ -51,6 +69,111 @@ function toPlaylistSizeBucket(channelCount) {
   if (count < 1000) return '100-999';
   if (count <= 10000) return '1k-10k';
   return '10k+';
+}
+
+function toPlaylistCountBucket(playlistCount) {
+  const count = Number(playlistCount);
+  if (!Number.isFinite(count) || count <= 0) return '0';
+  if (count === 1) return '1';
+  if (count === 2) return '2';
+  if (count <= 5) return '3-5';
+  return '6+';
+}
+
+function toFavoritesBucket(favoriteCount) {
+  const count = Number(favoriteCount);
+  if (!Number.isFinite(count) || count <= 0) return '0';
+  if (count <= 5) return '1-5';
+  if (count <= 20) return '6-20';
+  if (count <= 50) return '21-50';
+  return '50+';
+}
+
+function toAutoRefreshBucket(hours) {
+  const value = Number(hours);
+  if (!Number.isFinite(value) || value <= 0) return 'off';
+  if (value <= 4) return '1-4h';
+  if (value <= 12) return '5-12h';
+  return '24h+';
+}
+
+function toHistoryRetentionBucket(days) {
+  const value = Number(days);
+  if (!Number.isFinite(value) || value <= 0) return 'forever';
+  if (value <= 30) return '1-30d';
+  if (value <= 365) return '31-365d';
+  return '365d+';
+}
+
+function toDisplayResolutionBucket(width, height) {
+  const w = Number(width);
+  const h = Number(height);
+  if (!Number.isFinite(w) || !Number.isFinite(h) || w <= 0 || h <= 0) return 'unknown';
+  const longEdge = Math.max(w, h);
+  const shortEdge = Math.min(w, h);
+  if (longEdge >= 3800 || shortEdge >= 2100) return '4k+';
+  if (longEdge >= 2500 || shortEdge >= 1400) return '1440p';
+  if (longEdge >= 1900 || shortEdge >= 1000) return '1080p';
+  return '<=720p';
+}
+
+function toResolutionTier(videoHeight) {
+  const h = Number(videoHeight);
+  if (!Number.isFinite(h) || h <= 0) return 'unknown';
+  if (h <= 480) return '<=480p';
+  if (h <= 760) return '720p';
+  if (h <= 1120) return '1080p';
+  if (h <= 1500) return '1440p';
+  return '4k+';
+}
+
+function toFpsBucket(fps) {
+  const value = Number(fps);
+  if (!Number.isFinite(value) || value <= 0) return 'unknown';
+  if (value <= 27) return '<=25';
+  if (value <= 35) return '30';
+  if (value <= 54) return '50';
+  return '60+';
+}
+
+function normalizeQualityTier(label) {
+  if (typeof label !== 'string') return 'unknown';
+  const trimmed = label.trim();
+  if (ALLOWED_QUALITY_TIERS.has(trimmed)) return trimmed;
+  const upper = trimmed.toUpperCase();
+  if (upper === '4K' || upper === 'UHD') return '4K';
+  if (upper === 'FHD' || upper === '1080P') return 'FHD';
+  if (upper === 'HEVC' || upper === 'H265') return 'HEVC';
+  if (upper === 'HD' || upper === '720P') return 'HD';
+  if (upper === 'SD') return 'SD';
+  if (upper === 'LOW') return 'Low';
+  if (upper === 'BACKUP') return 'Backup';
+  if (upper === 'SOURCE') return 'Source';
+  return 'unknown';
+}
+
+function normalizeVideoCodec(codec) {
+  if (typeof codec !== 'string') return 'unknown';
+  const lower = codec.trim().toLowerCase();
+  if (!lower || lower === 'unknown' || lower === 'unavailable') return 'unknown';
+  if (lower.startsWith('avc') || lower.includes('h264') || lower.includes('h.264')) return 'h264';
+  if (lower.startsWith('hvc') || lower.startsWith('hev') || lower.includes('hevc') || lower.includes('h265') || lower.includes('h.265')) return 'hevc';
+  if (lower.startsWith('av01') || lower === 'av1') return 'av1';
+  if (lower.startsWith('vp09') || lower.startsWith('vp9')) return 'vp9';
+  if (lower.includes('mp2v') || lower.includes('mpeg2') || lower.includes('mpgv')) return 'mpeg2';
+  return 'other';
+}
+
+function normalizeAudioCodec(codec) {
+  if (typeof codec !== 'string') return 'unknown';
+  const lower = codec.trim().toLowerCase();
+  if (!lower || lower === 'unknown' || lower === 'unavailable') return 'unknown';
+  if (lower.includes('mp3') || lower.includes('mp4a.40.34')) return 'mp3';
+  if (lower.startsWith('mp4a') || lower.includes('aac')) return 'aac';
+  if (lower.includes('ec-3') || lower.includes('eac3') || lower.includes('e-ac-3')) return 'eac3';
+  if (lower.includes('ac-3') || lower.includes('ac3') || lower.includes('a52')) return 'ac3';
+  if (lower.includes('opus')) return 'opus';
+  return 'other';
 }
 
 function getDayKeyUtc(date) {
@@ -245,7 +368,15 @@ function createTelemetryController(options) {
     theme: 'system',
     hasEpg: false,
     playlistSizeBucket: '0',
-    discordRpcEnabled: false
+    playlistCountBucket: '0',
+    favoritesBucket: '0',
+    discordRpcEnabled: false,
+    liveTimeshiftEnabled: true,
+    autoplayLastChannel: true,
+    autoRefreshBucket: '1-4h',
+    historyRetentionBucket: '31-365d',
+    displayResolution: 'unknown',
+    sidebarCollapsed: false
   };
 
   // Live playback accounting for incremental deltas (independent of local history storage).
@@ -306,7 +437,15 @@ function createTelemetryController(options) {
       theme: context.theme,
       hasEpg: Boolean(context.hasEpg),
       playlistSizeBucket: context.playlistSizeBucket,
-      discordRpcEnabled: Boolean(context.discordRpcEnabled)
+      playlistCountBucket: context.playlistCountBucket,
+      favoritesBucket: context.favoritesBucket,
+      discordRpcEnabled: Boolean(context.discordRpcEnabled),
+      liveTimeshiftEnabled: Boolean(context.liveTimeshiftEnabled),
+      autoplayLastChannel: Boolean(context.autoplayLastChannel),
+      autoRefreshBucket: context.autoRefreshBucket,
+      historyRetentionBucket: context.historyRetentionBucket,
+      displayResolution: context.displayResolution,
+      sidebarCollapsed: Boolean(context.sidebarCollapsed)
     };
 
     return { payload, periodKeys: { dayKey, weekKey, monthKey }, flags };
@@ -432,7 +571,32 @@ function createTelemetryController(options) {
     if (partial.playlistSizeBucket !== undefined) {
       context.playlistSizeBucket = pickAllowed(partial.playlistSizeBucket, ALLOWED_PLAYLIST_BUCKETS, context.playlistSizeBucket);
     }
+    if (partial.playlistCount !== undefined) context.playlistCountBucket = toPlaylistCountBucket(partial.playlistCount);
+    if (partial.playlistCountBucket !== undefined) {
+      context.playlistCountBucket = pickAllowed(partial.playlistCountBucket, ALLOWED_PLAYLIST_COUNT_BUCKETS, context.playlistCountBucket);
+    }
+    if (partial.favoritesCount !== undefined) context.favoritesBucket = toFavoritesBucket(partial.favoritesCount);
+    if (partial.favoritesBucket !== undefined) {
+      context.favoritesBucket = pickAllowed(partial.favoritesBucket, ALLOWED_FAVORITES_BUCKETS, context.favoritesBucket);
+    }
     if (partial.discordRpcEnabled !== undefined) context.discordRpcEnabled = Boolean(partial.discordRpcEnabled);
+    if (partial.liveTimeshiftEnabled !== undefined) context.liveTimeshiftEnabled = Boolean(partial.liveTimeshiftEnabled);
+    if (partial.autoplayLastChannel !== undefined) context.autoplayLastChannel = Boolean(partial.autoplayLastChannel);
+    if (partial.autoRefreshHours !== undefined) context.autoRefreshBucket = toAutoRefreshBucket(partial.autoRefreshHours);
+    if (partial.autoRefreshBucket !== undefined) {
+      context.autoRefreshBucket = pickAllowed(partial.autoRefreshBucket, ALLOWED_AUTO_REFRESH_BUCKETS, context.autoRefreshBucket);
+    }
+    if (partial.historyRetentionDays !== undefined) context.historyRetentionBucket = toHistoryRetentionBucket(partial.historyRetentionDays);
+    if (partial.historyRetentionBucket !== undefined) {
+      context.historyRetentionBucket = pickAllowed(partial.historyRetentionBucket, ALLOWED_HISTORY_RETENTION_BUCKETS, context.historyRetentionBucket);
+    }
+    if (partial.displayWidth !== undefined && partial.displayHeight !== undefined) {
+      context.displayResolution = toDisplayResolutionBucket(partial.displayWidth, partial.displayHeight);
+    }
+    if (partial.displayResolution !== undefined) {
+      context.displayResolution = pickAllowed(partial.displayResolution, ALLOWED_DISPLAY_RESOLUTIONS, context.displayResolution);
+    }
+    if (partial.sidebarCollapsed !== undefined) context.sidebarCollapsed = Boolean(partial.sidebarCollapsed);
   }
 
   function setPlaybackState(nextState) {
@@ -473,6 +637,8 @@ function createTelemetryController(options) {
   async function recordPlaybackSession(summary) {
     if (!telemetryEnabled || !endpointBase || !summary || typeof summary !== 'object') return false;
     const currentDate = now();
+    const rawLevel = Number(summary.adaptiveBufferLevel);
+    const adaptiveBufferLevel = ALLOWED_ADAPTIVE_LEVELS.has(rawLevel) ? rawLevel : 0;
     const payload = {
       eventId: crypto.randomUUID(),
       durationSeconds: clampInt(Math.round((Number(summary.playingDurationMs) || 0) / 1000), 0, 86400),
@@ -485,6 +651,23 @@ function createTelemetryController(options) {
       bytesSource: pickAllowed(summary.bytesSource, ALLOWED_BYTES_SOURCES, 'unknown'),
       failed: Boolean(summary.failureCode),
       failureCode: summary.failureCode ? pickAllowed(summary.failureCode, ALLOWED_FAILURE_CODES, 'unknown') : null,
+      qualityTier: normalizeQualityTier(summary.qualityTier),
+      resolutionTier: summary.videoHeight !== undefined && summary.videoHeight !== null
+        ? toResolutionTier(summary.videoHeight)
+        : pickAllowed(summary.resolutionTier, ALLOWED_RESOLUTION_TIERS, 'unknown'),
+      videoCodec: normalizeVideoCodec(summary.videoCodec),
+      audioCodec: normalizeAudioCodec(summary.audioCodec),
+      fpsBucket: summary.fps !== undefined && summary.fps !== null
+        ? toFpsBucket(summary.fps)
+        : pickAllowed(summary.fpsBucket, ALLOWED_FPS_BUCKETS, 'unknown'),
+      droppedFrames: clampInt(summary.droppedFrames || 0, 0, 100000),
+      totalVideoFrames: clampInt(summary.totalVideoFrames || 0, 0, 50000000),
+      adaptiveBufferLevel,
+      fallbackCount: clampInt(summary.fallbackCount || 0, 0, 10),
+      timeshiftUsed: Boolean(summary.timeshiftUsed),
+      splitViewUsed: Boolean(summary.splitViewUsed),
+      fullscreenUsed: Boolean(summary.fullscreenUsed),
+      pipUsed: Boolean(summary.pipUsed),
       localHour: clampInt(currentDate.getHours(), 0, 23),
       localWeekday: clampInt(currentDate.getDay(), 0, 6),
       appVersion: envInfo.appVersion,
@@ -562,10 +745,21 @@ function createTelemetryController(options) {
 }
 
 module.exports = {
+  ALLOWED_AUDIO_CODECS,
+  ALLOWED_AUTO_REFRESH_BUCKETS,
   ALLOWED_CRASH_KINDS,
+  ALLOWED_DISPLAY_RESOLUTIONS,
   ALLOWED_FAILURE_CODES,
+  ALLOWED_FAVORITES_BUCKETS,
   ALLOWED_FEATURES,
+  ALLOWED_FPS_BUCKETS,
+  ALLOWED_HISTORY_RETENTION_BUCKETS,
+  ALLOWED_PLAYLIST_BUCKETS,
+  ALLOWED_PLAYLIST_COUNT_BUCKETS,
+  ALLOWED_QUALITY_TIERS,
+  ALLOWED_RESOLUTION_TIERS,
   ALLOWED_STREAM_MODES,
+  ALLOWED_VIDEO_CODECS,
   DEFAULT_TELEMETRY_BASE_URL,
   PRIVACY_POLICY_URL,
   computeCrashSignature,
@@ -573,8 +767,18 @@ module.exports = {
   getDayKeyUtc,
   getIsoWeekKeyUtc,
   getMonthKeyUtc,
+  normalizeAudioCodec,
   normalizeCrashReport,
+  normalizeQualityTier,
+  normalizeVideoCodec,
   sanitizeCrashText,
   sanitizeVersion,
-  toPlaylistSizeBucket
+  toAutoRefreshBucket,
+  toDisplayResolutionBucket,
+  toFavoritesBucket,
+  toFpsBucket,
+  toHistoryRetentionBucket,
+  toPlaylistCountBucket,
+  toPlaylistSizeBucket,
+  toResolutionTier
 };

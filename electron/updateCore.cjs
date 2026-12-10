@@ -21,6 +21,31 @@ function compareVersions(left, right) {
   return 0;
 }
 
+function normalizedVersion(value) {
+  try {
+    const parts = parseVersion(value);
+    return parts.every(Number.isSafeInteger) ? parts.join('.') : null;
+  } catch {
+    return null;
+  }
+}
+
+function getInstalledReleaseNotesState(currentVersion, lastSeenVersion, hadSettings) {
+  const version = normalizedVersion(currentVersion);
+  if (!version) return null;
+  const previous = normalizedVersion(lastSeenVersion);
+  return {
+    version,
+    pending: previous ? compareVersions(version, previous) > 0 : hadSettings,
+    recordBaseline: !previous && !hadSettings
+  };
+}
+
+function selectInstalledReleaseNotes(release, version) {
+  if (!release || release.draft || release.prerelease || release.tag_name !== `v${version}`) return null;
+  return typeof release.body === 'string' ? release.body.slice(0, 16 * 1024).trim() : '';
+}
+
 function isTrustedGithubAssetUrl(urlText) {
   try {
     const url = new URL(urlText);
@@ -81,8 +106,10 @@ module.exports = {
   PROJECT_OWNER,
   PROJECT_REPOSITORY,
   compareVersions,
+  getInstalledReleaseNotesState,
   isTrustedGithubAssetUrl,
   isTrustedGithubRedirectUrl,
   parseVersion,
+  selectInstalledReleaseNotes,
   selectReleaseCandidate
 };

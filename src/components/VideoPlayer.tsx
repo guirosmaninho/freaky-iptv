@@ -1,5 +1,7 @@
 import { useI18n } from '../hooks/useI18n';
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { SecondaryLivePlayer } from './SecondaryLivePlayer';
+import { SplitViewToolbar } from './SplitViewToolbar';
 import { createPlaybackSessionReporter } from '../services/playbackSessionReporter';
 import { classifyPlaybackFailure, playbackFailureMessage, redactPlaybackDiagnostic } from '../services/playbackFailure';
 import { normalizeProxyStartResult } from '../services/proxyStartResult';
@@ -28,11 +30,23 @@ import {
 } from '../services/playbackStartupPolicy';
 import type { PlaybackEngine, PlaybackStartupProfile, PlaybackStreamKind } from '../services/playbackStartupPolicy';
 import { getChannelBaseNamePreserveCase, getChannelQualityLabel } from '../services/utils';
+import {
+  getBufferedSeekTime,
+  getForwardTarget,
+  getLiveTimeline,
+  getRewindTarget,
+  LIVE_REWIND_SECONDS,
+  LIVE_REWIND_WINDOW_SECONDS
+} from '../services/liveTimeshift';
+import type { LiveTimeline } from '../services/liveTimeshift';
+import { isEditableShortcutTarget } from '../services/channelNavigation';
+import { LiveTimeshiftControls } from './LiveTimeshiftControls';
 
 import type { AdaptiveBufferLevel, Channel, EPGProgram, PlaybackAttempt, PlaybackFailure, PlaybackSessionEvent, PlaybackStatus, RecordingState } from '../types';
 
 interface VideoPlayerProps {
   channel: Channel;
+  availableChannels: readonly Channel[];
   volume: number;
   onVolumeChange: (vol: number) => void;
   onStop: () => void;
@@ -45,6 +59,7 @@ interface VideoPlayerProps {
   currentProgress: number;
   onPlayChannel: (channel: Channel) => void;
   qualityMappings?: Record<string, string>;
+  liveTimeshiftEnabled?: boolean;
   onPlaybackEvent?: (sessionId: string, event: PlaybackSessionEvent) => void;
 }
 
@@ -120,6 +135,7 @@ const isDirectMediaFileUrl = (url: string) => {
 
 export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   channel,
+  availableChannels,
   volume,
   onVolumeChange,
   onStop,
@@ -132,6 +148,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   currentProgress,
   onPlayChannel,
   qualityMappings,
+  liveTimeshiftEnabled = true,
   onPlaybackEvent
 }) => {
   const { t } = useI18n();
@@ -143,17 +160,39 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   const lastTimeRef = useRef<number>(0);
   const onRecordSessionBytesRef = useRef(onRecordSessionBytes);
   const onPlaybackEventRef = useRef(onPlaybackEvent);
+  const playbackReporterRef = useRef<ReturnType<typeof createPlaybackSessionReporter> | null>(null);
   const onStopRef = useRef(onStop);
   const onNextChannelRef = useRef(onNextChannel);
   const onPrevChannelRef = useRef(onPrevChannel);
   const currentProgramRef = useRef(currentProgram);
   const userPausedRef = useRef(false);
+  const delayedPlaybackRef = useRef(false);
+  const liveTimeshiftEnabledRef = useRef(liveTimeshiftEnabled);
   const isLocalProxyPlaybackRef = useRef(false);
   const playbackRelayRef = useRef<{ id: string; url: string; sourceUrl: string } | null>(null);
   const controlsHideTimerRef = useRef<number | null>(null);
   const fullscreenTransitionTimerRef = useRef<number | null>(null);
   const fullscreenTransitioningRef = useRef(false);
   const isFullscreenRef = useRef(false);
+  const isSplitViewRef = useRef(false);
+  const sessionIdRef = useRef(sessionId);
+  const mpegtsMediaCodecsRef = useRef<{ videoCodec: string; audioCodec: string }>({ videoCodec: '', audioCodec: '' });
+  const sessionTelemetryRef = useRef({
+    sessionId: '',
+    baselineDroppedFrames: 0,
+    baselineTotalFrames: 0,
+    droppedFrames: 0,
+    totalVideoFrames: 0,
+    videoHeight: 0,
+    fps: 0,
+    videoCodec: '',
+    audioCodec: '',
+    fallbackCount: 0,
+    timeshiftUsed: false,
+    splitViewUsed: false,
+    fullscreenUsed: false,
+    pipUsed: false
+  });
   const immersiveControlsVisibleRef = useRef(true);
   const statsTickInFlightRef = useRef(false);
   const mpegtsSpeedKbpsRef = useRef<number | null>(null);
@@ -164,6 +203,13 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   const mediaNoticeTimerRef = useRef<number | null>(null);
   
   const [isPlaying, setIsPlaying] = useState(false);
+  const [isUserPaused, setIsUserPaused] = useState(false);
+  const [delayedSession, setDelayedSession] = useState<{ session: string; delayed: boolean }>({ session: sessionId, delayed: false });
+  const [liveTimelineSnapshot, setLiveTimelineSnapshot] = useState<{
+    session: string;
+    timeline: LiveTimeline;
+    available: boolean;
+  } | null>(null);
   const [isBuffering, setIsBuffering] = useState(false);
   const [bufferingText, setBufferingText] = useState('Idle');
   const [showStats, setShowStats] = useState(false);
@@ -200,12 +246,75 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   });
 
   const [preMuteVolume, setPreMuteVolume] = useState(80);
+  const [splitView, setSplitView] = useState<{ request: number; channelId: string; secondAudio: boolean } | null>(null);
+  const splitToggleRef = useRef<HTMLButtonElement>(null);
+  const rewindButtonRef = useRef<HTMLButtonElement>(null);
+  const playPauseButtonRef = useRef<HTMLButtonElement>(null);
   const isExpanded = expandedPresentation.request === collapseRequest && expandedPresentation.expanded;
-  const isImmersive = isExpanded || isFullscreen;
+  const activeSplitView = splitView?.request === collapseRequest ? splitView : null;
+  const isSplitView = activeSplitView !== null;
+  const isImmersive = isExpanded || isFullscreen || isSplitView;
+  const showPlayAction = isUserPaused || bufferingText === 'Click to start playback';
+  const canControlPlayback = showPlayAction || playbackStatus === 'playing' || playbackStatus === 'buffering';
+  const isDelayedPlayback = liveTimeshiftEnabled && delayedSession.session === sessionId && delayedSession.delayed;
+  const activeLiveSnapshot = liveTimeshiftEnabled && liveTimelineSnapshot?.session === sessionId ? liveTimelineSnapshot : null;
+  const liveTimeline = activeLiveSnapshot?.timeline ?? null;
+  const liveTimelineAvailable = Boolean(activeLiveSnapshot?.available);
+  const canRewindLive = Boolean(
+    liveTimeshiftEnabled && canControlPlayback && liveTimelineAvailable && liveTimeline && getRewindTarget(liveTimeline, LIVE_REWIND_SECONDS) !== null
+  );
+  const isTimeshiftOpen = liveTimeshiftEnabled && isDelayedPlayback && liveTimeline !== null;
+  const secondChannelOptions = useMemo(() => {
+    if (!isSplitView) return [];
+    const primaryVariants = [channel, ...(channel.variants ?? [])];
+    const primaryIds = new Set(primaryVariants.map(variant => variant.id));
+    const primaryUrls = new Set(primaryVariants.map(variant => variant.streamUrl));
+    const representsPrimary = (candidate: Channel) => primaryIds.has(candidate.id) || primaryUrls.has(candidate.streamUrl);
+    return availableChannels.filter(candidate => !representsPrimary(candidate) && !candidate.variants?.some(representsPrimary));
+  }, [availableChannels, channel, isSplitView]);
+  const secondChannel = secondChannelOptions.find(candidate => candidate.id === activeSplitView?.channelId);
+  const listenToSecond = Boolean(secondChannel && activeSplitView?.secondAudio);
 
   useEffect(() => {
     isFullscreenRef.current = isFullscreen;
   }, [isFullscreen]);
+
+  useEffect(() => {
+    isSplitViewRef.current = isSplitView;
+  }, [isSplitView]);
+
+  useEffect(() => {
+    sessionIdRef.current = sessionId;
+  }, [sessionId]);
+
+  const emitSessionMetrics = useCallback(() => {
+    const currentSessionId = sessionIdRef.current;
+    if (!currentSessionId) return;
+    const metrics = sessionTelemetryRef.current;
+    if (metrics.sessionId !== currentSessionId) return;
+    onPlaybackEventRef.current?.(currentSessionId, {
+      type: 'metrics',
+      atUtc: new Date().toISOString(),
+      videoHeight: metrics.videoHeight > 0 ? metrics.videoHeight : undefined,
+      videoCodec: metrics.videoCodec || undefined,
+      audioCodec: metrics.audioCodec || undefined,
+      fps: metrics.fps > 0 ? metrics.fps : undefined,
+      droppedFrames: metrics.droppedFrames,
+      totalVideoFrames: metrics.totalVideoFrames,
+      adaptiveBufferLevel: adaptiveBufferLevelRef.current,
+      fallbackCount: metrics.fallbackCount,
+      timeshiftUsed: metrics.timeshiftUsed,
+      splitViewUsed: metrics.splitViewUsed,
+      fullscreenUsed: metrics.fullscreenUsed,
+      pipUsed: metrics.pipUsed
+    });
+  }, []);
+
+  const handleTimeshiftScrub = useCallback(() => {
+    sessionTelemetryRef.current.timeshiftUsed = true;
+    emitSessionMetrics();
+    void window.electron.recordTelemetryFeatureEvent?.('timeshift-scrub')?.catch(() => {});
+  }, [emitSessionMetrics]);
 
   useEffect(() => {
     immersiveControlsVisibleRef.current = areImmersiveControlsVisible;
@@ -236,8 +345,218 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   }, [currentProgram]);
 
   const applyLiveBufferProfiles = useCallback((targetBoostSeconds = 0) => {
-    applyHlsRuntimeProfile(hlsRef.current, adaptiveBufferLevelRef.current, targetBoostSeconds);
-    applyMpegTsRuntimeProfile(mpegtsRef.current, adaptiveBufferLevelRef.current, targetBoostSeconds);
+    const allowTimeshift = liveTimeshiftEnabledRef.current;
+    applyHlsRuntimeProfile(hlsRef.current, adaptiveBufferLevelRef.current, targetBoostSeconds, delayedPlaybackRef.current, allowTimeshift);
+    applyMpegTsRuntimeProfile(mpegtsRef.current, adaptiveBufferLevelRef.current, targetBoostSeconds, delayedPlaybackRef.current, allowTimeshift);
+  }, []);
+
+  const setDelayedPlayback = useCallback((delayed: boolean) => {
+    const nextDelayed = liveTimeshiftEnabledRef.current ? delayed : false;
+    delayedPlaybackRef.current = nextDelayed;
+    setDelayedSession({ session: sessionId, delayed: nextDelayed });
+    applyLiveBufferProfiles();
+    const video = videoRef.current;
+    if (video && video.playbackRate !== 1) video.playbackRate = 1;
+  }, [applyLiveBufferProfiles, sessionId]);
+
+  const getTargetLiveTime = useCallback((video: HTMLVideoElement): number | null => {
+    const hls = hlsRef.current;
+    if (hls) return hls.latestLevelDetails?.live ? hls.liveSyncPosition : null;
+
+    const lastBuffered = video.buffered.length - 1;
+    if (mpegtsRef.current && lastBuffered >= 0) {
+      const { liveSyncTargetLatency } = MPEGTS_BUFFER_PROFILES[adaptiveBufferLevelRef.current];
+      return Math.max(video.buffered.start(lastBuffered), video.buffered.end(lastBuffered) - liveSyncTargetLatency);
+    }
+
+    const lastSeekable = video.seekable.length - 1;
+    if (video.duration === Infinity && lastSeekable >= 0) {
+      return Math.max(video.seekable.start(lastSeekable), video.seekable.end(lastSeekable) - 2);
+    }
+
+    return null;
+  }, []);
+
+  useEffect(() => {
+    liveTimeshiftEnabledRef.current = liveTimeshiftEnabled;
+    if (!liveTimeshiftEnabled && delayedPlaybackRef.current) {
+      delayedPlaybackRef.current = false;
+      const video = videoRef.current;
+      if (video) {
+        const target = getTargetLiveTime(video);
+        const liveTime = target === null
+          ? null
+          : (hlsRef.current ? target : getBufferedSeekTime(video.buffered, target));
+        if (liveTime !== null && !userPausedRef.current) {
+          video.currentTime = liveTime;
+        }
+        if (video.playbackRate !== 1) video.playbackRate = 1;
+      }
+    }
+    applyLiveBufferProfiles();
+  }, [applyLiveBufferProfiles, getTargetLiveTime, liveTimeshiftEnabled]);
+
+  const readLiveTimeline = useCallback(() => {
+    if (!liveTimeshiftEnabledRef.current) return null;
+    const video = videoRef.current;
+    if (!video) return null;
+    const liveTime = getTargetLiveTime(video);
+    return liveTime === null ? null : getLiveTimeline(video.buffered, video.currentTime, liveTime);
+  }, [getTargetLiveTime]);
+
+  const refreshLiveTimeline = useCallback(() => {
+    if (!liveTimeshiftEnabledRef.current) return;
+    const timeline = readLiveTimeline();
+    setLiveTimelineSnapshot(current => {
+      const active = current?.session === sessionId ? current : null;
+      // Some engines temporarily report no buffered range after a seek.
+      if (!timeline) return active?.available ? { ...active, available: false } : active;
+      const last = active?.timeline;
+      if (active?.available && last?.start === timeline.start && last.end === timeline.end && last.position === timeline.position) {
+        return active;
+      }
+      return { session: sessionId, timeline, available: true };
+    });
+  }, [readLiveTimeline, sessionId]);
+
+  useEffect(() => {
+    if (!liveTimeshiftEnabled || !isImmersive || !canControlPlayback) return;
+    const initialTimer = window.setTimeout(refreshLiveTimeline, 0);
+    const timer = window.setInterval(refreshLiveTimeline, 250);
+    return () => {
+      window.clearTimeout(initialTimer);
+      window.clearInterval(timer);
+    };
+  }, [canControlPlayback, isImmersive, liveTimeshiftEnabled, refreshLiveTimeline]);
+
+  const pausePlayback = useCallback(() => {
+    const video = videoRef.current;
+    if (!video || userPausedRef.current) return;
+    userPausedRef.current = true;
+    video.autoplay = false;
+    setIsUserPaused(true);
+    if (liveTimeshiftEnabledRef.current) {
+      setDelayedPlayback(true);
+      sessionTelemetryRef.current.timeshiftUsed = true;
+      emitSessionMetrics();
+      void window.electron.recordTelemetryFeatureEvent?.('timeshift-pause')?.catch(() => {});
+    }
+    video.pause();
+    if (liveTimeshiftEnabledRef.current) refreshLiveTimeline();
+    playbackReporterRef.current?.paused();
+  }, [emitSessionMetrics, refreshLiveTimeline, setDelayedPlayback]);
+
+  const resumePlayback = useCallback(() => {
+    const video = videoRef.current;
+    if (!video) return;
+    userPausedRef.current = false;
+    video.autoplay = true;
+    setIsUserPaused(false);
+    const targetLive = getTargetLiveTime(video);
+    if (targetLive !== null) {
+      if (!liveTimeshiftEnabledRef.current) {
+        const liveTime = hlsRef.current ? targetLive : getBufferedSeekTime(video.buffered, targetLive);
+        if (liveTime !== null && Math.abs(liveTime - video.currentTime) > 0.1) video.currentTime = liveTime;
+      } else if (delayedPlaybackRef.current) {
+        const position = getBufferedSeekTime(video.buffered, video.currentTime);
+        if (position !== null && Math.abs(position - video.currentTime) > 0.1) video.currentTime = position;
+      }
+    }
+    video.play().catch(() => {
+      if (videoRef.current === video && video.paused && !video.ended) setIsUserPaused(true);
+    });
+  }, [getTargetLiveTime]);
+
+  const seekLivePlayback = useCallback((position: number) => {
+    if (!liveTimeshiftEnabledRef.current) return;
+    const video = videoRef.current;
+    const timeline = readLiveTimeline();
+    if (!video || !timeline) return;
+    const target = getBufferedSeekTime(video.buffered, position, timeline.start, timeline.end);
+    if (target === null) return;
+    setDelayedPlayback(true);
+    video.currentTime = target;
+    refreshLiveTimeline();
+  }, [readLiveTimeline, refreshLiveTimeline, setDelayedPlayback]);
+
+  const rewindLivePlayback = useCallback(() => {
+    if (!liveTimeshiftEnabledRef.current) return false;
+    const timeline = readLiveTimeline();
+    if (!timeline) return false;
+    const targetPosition = getRewindTarget(timeline, LIVE_REWIND_SECONDS);
+    if (targetPosition === null) return false;
+    seekLivePlayback(targetPosition);
+    sessionTelemetryRef.current.timeshiftUsed = true;
+    emitSessionMetrics();
+    void window.electron.recordTelemetryFeatureEvent?.('timeshift-rewind')?.catch(() => {});
+    return true;
+  }, [emitSessionMetrics, readLiveTimeline, seekLivePlayback]);
+
+  const goLive = useCallback(() => {
+    const video = videoRef.current;
+    if (!video) return;
+    const target = getTargetLiveTime(video);
+    if (target === null) return;
+    const liveTime = hlsRef.current ? target : getBufferedSeekTime(video.buffered, target);
+    if (liveTime === null) return;
+    setDelayedPlayback(false);
+    video.currentTime = liveTime;
+    resumePlayback();
+    refreshLiveTimeline();
+    void window.electron.recordTelemetryFeatureEvent?.('timeshift-go-live')?.catch(() => {});
+  }, [getTargetLiveTime, refreshLiveTimeline, resumePlayback, setDelayedPlayback]);
+
+  const forwardLivePlayback = useCallback(() => {
+    if (!liveTimeshiftEnabledRef.current || !delayedPlaybackRef.current) return false;
+    const timeline = readLiveTimeline();
+    if (!timeline) return false;
+    const target = getForwardTarget(timeline, LIVE_REWIND_SECONDS);
+    if (!target) return false;
+    if (target.goLive) {
+      goLive();
+    } else {
+      seekLivePlayback(target.position);
+    }
+    return true;
+  }, [goLive, readLiveTimeline, seekLivePlayback]);
+
+  useEffect(() => {
+    if (!liveTimeshiftEnabled || !canControlPlayback) return;
+    const handleTimeshiftKeyDown = (event: KeyboardEvent) => {
+      if (
+        event.defaultPrevented ||
+        event.altKey ||
+        event.ctrlKey ||
+        event.metaKey ||
+        event.shiftKey ||
+        isEditableShortcutTarget(event.target as HTMLElement | null)
+      ) {
+        return;
+      }
+      if (document.querySelector('.annual-review')) return;
+      const role = (event.target as HTMLElement | null)?.getAttribute?.('role');
+      if (role === 'tab' || role === 'radio' || role === 'menuitemradio') return;
+
+      if (event.key === 'ArrowLeft') {
+        if (rewindLivePlayback() || isImmersive) {
+          event.preventDefault();
+        }
+      } else if (event.key === 'ArrowRight') {
+        if (forwardLivePlayback() || isImmersive) {
+          event.preventDefault();
+        }
+      }
+    };
+    window.addEventListener('keydown', handleTimeshiftKeyDown);
+    return () => window.removeEventListener('keydown', handleTimeshiftKeyDown);
+  }, [canControlPlayback, forwardLivePlayback, isImmersive, liveTimeshiftEnabled, rewindLivePlayback]);
+
+  const focusTransportAfterTimeshiftClose = useCallback(() => {
+    if (rewindButtonRef.current && !rewindButtonRef.current.disabled) {
+      rewindButtonRef.current.focus();
+    } else {
+      playPauseButtonRef.current?.focus();
+    }
   }, []);
 
   useEffect(() => {
@@ -511,12 +830,17 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     // Reset session bytes tracking
     bytesRef.current = 0;
     userPausedRef.current = false;
+    delayedPlaybackRef.current = false;
+    video.autoplay = true;
+    video.playbackRate = 1;
     mpegtsSpeedKbpsRef.current = null;
     connectionSpeedKbpsRef.current = 0;
     isLocalProxyPlaybackRef.current = false;
     lastTimeRef.current = Date.now();
     setBufferingText('Opening stream');
     setIsPlaying(false);
+    setIsUserPaused(false);
+    setDelayedSession({ session: sessionId, delayed: false });
     setIsBuffering(true);
     setPlaybackStatus('starting');
     setPlaybackFailure(null);
@@ -524,6 +848,26 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
 
     // Clean up previous instances
     cleanupPlayers();
+    mpegtsMediaCodecsRef.current = { videoCodec: '', audioCodec: '' };
+    const initialPlaybackQuality = video.getVideoPlaybackQuality?.();
+    sessionTelemetryRef.current = {
+      sessionId,
+      baselineDroppedFrames: initialPlaybackQuality?.droppedVideoFrames ?? 0,
+      baselineTotalFrames: initialPlaybackQuality?.totalVideoFrames ?? 0,
+      droppedFrames: 0,
+      totalVideoFrames: 0,
+      videoHeight: 0,
+      fps: 0,
+      videoCodec: '',
+      audioCodec: '',
+      fallbackCount: 0,
+      timeshiftUsed: false,
+      splitViewUsed: isSplitViewRef.current,
+      fullscreenUsed: isFullscreenRef.current,
+      pipUsed: document.pictureInPictureElement === video
+    };
+    sessionIdRef.current = sessionId;
+    emitSessionMetrics();
 
     let isCancelled = false;
     let hasStartedPlayback = false;
@@ -575,6 +919,13 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       firstStartupDataAt = null;
       lastStartupDataAt = null;
       attempts = [...attempts, { engine, startedAtUtc: new Date().toISOString(), result: 'pending' }];
+      if (attempts.length > 1) {
+        sessionTelemetryRef.current.fallbackCount = Math.max(
+          sessionTelemetryRef.current.fallbackCount,
+          attempts.length - 1
+        );
+        emitSessionMetrics();
+      }
       publishAttempts();
       return activeAttemptId;
     };
@@ -592,6 +943,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       sessionId,
       (reportedSessionId, event) => onPlaybackEventRef.current?.(reportedSessionId, event)
     );
+    playbackReporterRef.current = playbackReporter;
 
     const getCurrentStreamMode = () => currentProxyMode
       || (isHls ? 'hls' : (isNativeMediaFile ? 'native' : (activeRelayId ? 'mpegts-relay' : 'direct')));
@@ -662,6 +1014,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     };
 
     const playAttachedMedia = () => {
+      if (userPausedRef.current) return;
       const playPromise = video.play();
       if (playPromise) {
         playPromise.catch((e: unknown) => {
@@ -818,19 +1171,17 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         url,
         isLive: true
       }, {
-        ...buildMpegTsBufferConfig(adaptiveBufferLevelRef.current),
+        ...buildMpegTsBufferConfig(adaptiveBufferLevelRef.current, liveTimeshiftEnabledRef.current),
         enableWorker: true,
         lazyLoad: false,
-        autoCleanupSourceBuffer: true,
-        autoCleanupMaxBackwardDuration: 60,
-        autoCleanupMinBackwardDuration: 30,
         fixAudioTimestampGap: true
       });
 
       mpegtsRef.current = player;
       player.attachMediaElement(video);
       player.load();
-      const playPromise = player.play();
+      if (delayedPlaybackRef.current) applyLiveBufferProfiles();
+      const playPromise = userPausedRef.current ? undefined : player.play();
       if (playPromise) {
         playPromise.catch((e: unknown) => {
           if (!isCurrentAttempt(attemptId)) return;
@@ -844,7 +1195,19 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       }
 
       player.on(mpegts.Events.MEDIA_INFO, (mediaInfo) => {
-        if (!isCurrentAttempt(attemptId) || !allowVlcFallback || copyProxyAttempted) return;
+        if (!isCurrentAttempt(attemptId)) return;
+        const detectedVideoCodec = typeof mediaInfo.videoCodec === 'string' ? mediaInfo.videoCodec.trim() : '';
+        const detectedAudioCodec = typeof mediaInfo.audioCodec === 'string' ? mediaInfo.audioCodec.trim() : '';
+        if (detectedVideoCodec || detectedAudioCodec) {
+          mpegtsMediaCodecsRef.current = {
+            videoCodec: detectedVideoCodec || mpegtsMediaCodecsRef.current.videoCodec,
+            audioCodec: detectedAudioCodec || mpegtsMediaCodecsRef.current.audioCodec
+          };
+          if (detectedVideoCodec) sessionTelemetryRef.current.videoCodec = detectedVideoCodec;
+          if (detectedAudioCodec) sessionTelemetryRef.current.audioCodec = detectedAudioCodec;
+          emitSessionMetrics();
+        }
+        if (!allowVlcFallback || copyProxyAttempted) return;
         
         // If audio is present but not a supported format (like AC3/EAC3 or MP3 in some Chromium builds), fallback to VLC
         const codecStr = mediaInfo.audioCodec ? mediaInfo.audioCodec.toLowerCase() : '';
@@ -1026,11 +1389,10 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
 
       if (Hls.isSupported()) {
         const hls = new Hls({
-          ...buildHlsBufferConfig(adaptiveBufferLevelRef.current),
+          ...buildHlsBufferConfig(adaptiveBufferLevelRef.current, delayedPlaybackRef.current, liveTimeshiftEnabledRef.current),
           ...HLS_QUALITY_CONFIG,
           startLevel: -1,
           maxBufferSize: 60 * 1000 * 1000,
-          backBufferLength: 15,
           maxBufferHole: 0.5,
           nudgeOffset: 0.2,
           nudgeMaxRetry: 5,
@@ -1193,6 +1555,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       setBufferingText('Increasing live buffer');
       rememberAdaptiveBufferLevel(sourceUrl, adaptiveBufferLevelRef.current, window.localStorage);
       applyLiveBufferProfiles(activeTargetBoostSeconds);
+      emitSessionMetrics();
     };
 
     const refillBeforeResuming = () => {
@@ -1211,7 +1574,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     };
 
     const joinLiveEdgeOnce = () => {
-      if (performedLiveEdgeJoin || !mpegtsRef.current || video.buffered.length === 0) return;
+      if (performedLiveEdgeJoin || delayedPlaybackRef.current || !mpegtsRef.current || video.buffered.length === 0) return;
       performedLiveEdgeJoin = true;
       const targetLatency = MPEGTS_BUFFER_PROFILES[adaptiveBufferLevelRef.current].liveSyncTargetLatency;
       const bufferedEnd = video.buffered.end(video.buffered.length - 1);
@@ -1229,6 +1592,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       console.log('[VideoPlayer] Video playing event fired. Playback successfully started.');
       hasStartedPlayback = true;
       userPausedRef.current = false;
+      setIsUserPaused(false);
       clearStartupTimer();
       clearProxyTrafficPolling();
       clearBufferingIndicatorTimer();
@@ -1259,6 +1623,8 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       }
       joinLiveEdgeOnce();
       playbackReporter.playing(getCurrentStreamMode());
+      if (video.videoHeight > 0) sessionTelemetryRef.current.videoHeight = video.videoHeight;
+      emitSessionMetrics();
 
       const activeAttempt = attempts.at(-1);
       if (activeAttempt?.result === 'pending') {
@@ -1362,7 +1728,18 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     // transient buffered ranges and repeated seeks/play() calls make the
     // interruption much worse.
     const gapSkipperInterval = setInterval(() => {
-      if (userPausedRef.current) return;
+      if (userPausedRef.current) {
+        if (!liveTimeshiftEnabledRef.current) return;
+        const lastBuffered = video.buffered.length - 1;
+        if (lastBuffered >= 0 && (mpegtsRef.current || hlsRef.current?.latestLevelDetails?.live)) {
+          const cutoff = video.buffered.end(lastBuffered) - LIVE_REWIND_WINDOW_SECONDS;
+          if (cutoff - video.currentTime > 1) {
+            const position = getBufferedSeekTime(video.buffered, cutoff, cutoff);
+            if (position !== null) video.currentTime = position;
+          }
+        }
+        return;
+      }
       if (!video || !hasStartedPlayback || video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA) return;
       const prevTime = video.currentTime;
       jumpBufferGaps();
@@ -1375,6 +1752,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
 
     return () => {
       isCancelled = true;
+      if (playbackReporterRef.current === playbackReporter) playbackReporterRef.current = null;
       clearStartupTimer();
       clearProxyTrafficPolling();
       clearBufferingIndicatorTimer();
@@ -1399,30 +1777,14 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       clearInterval(gapSkipperInterval);
       cleanupPlayers();
     };
-  }, [applyLiveBufferProfiles, channel.name, channel.streamUrl, cleanupPlayers, qualityMappings, retryNonce, sessionId]);
+  }, [applyLiveBufferProfiles, channel.name, channel.streamUrl, cleanupPlayers, emitSessionMetrics, qualityMappings, retryNonce, sessionId]);
 
   // Publish system Now Playing metadata (macOS Control Center / notch widgets, Windows SMTC, Linux MPRIS)
   useEffect(() => {
     let cancelled = false;
     const handlers = {
-      play: () => {
-        userPausedRef.current = false;
-        const video = videoRef.current;
-        if (!video) return;
-        if ((hlsRef.current || mpegtsRef.current) && video.buffered.length > 0) {
-          const lastIndex = video.buffered.length - 1;
-          const bufferedStart = video.buffered.start(lastIndex);
-          const bufferedEnd = video.buffered.end(lastIndex);
-          if (bufferedEnd - video.currentTime > 10) {
-            video.currentTime = Math.max(bufferedStart, bufferedEnd - 2);
-          }
-        }
-        video.play().catch(() => {});
-      },
-      pause: () => {
-        userPausedRef.current = true;
-        videoRef.current?.pause();
-      },
+      play: resumePlayback,
+      pause: pausePlayback,
       stop: () => onStopRef.current(),
       previoustrack: () => onPrevChannelRef.current(),
       nexttrack: () => onNextChannelRef.current()
@@ -1465,7 +1827,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [channel.logoUrl, channel.name, currentProgram, qualityMappings, t]);
+  }, [channel.logoUrl, channel.name, currentProgram, pausePlayback, qualityMappings, resumePlayback, t]);
 
   useEffect(() => () => {
     mediaSessionCoordinator.clear('live');
@@ -1480,7 +1842,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
 
     const tick = async () => {
       const video = videoRef.current;
-      if (!video || (video.paused && !isPlaying) || video.ended || statsTickInFlightRef.current) return;
+      if (!video || (video.paused && !isPlaying && !userPausedRef.current) || video.ended || statsTickInFlightRef.current) return;
       statsTickInFlightRef.current = true;
 
       try {
@@ -1522,6 +1884,58 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       const bytesDiff = bytesRef.current - lastBytes;
       lastBytes = bytesRef.current;
       if (cancelled) return;
+
+      // Capture lightweight session quality metrics for anonymous telemetry even when the stats HUD is closed
+      let measuredFps = 0;
+      let droppedText = '0';
+      const telemetryMetrics = sessionTelemetryRef.current;
+      if (video.videoHeight > 0 && telemetryMetrics.sessionId === sessionId) {
+        telemetryMetrics.videoHeight = video.videoHeight;
+      }
+      if (video.getVideoPlaybackQuality) {
+        const quality = video.getVideoPlaybackQuality();
+        const frameDiff = Math.max(0, quality.totalVideoFrames - lastFrameCount);
+        lastFrameCount = quality.totalVideoFrames;
+        if (timeDiffSec > 0) {
+          measuredFps = Math.round(frameDiff / timeDiffSec);
+        }
+        droppedText = quality.droppedVideoFrames.toString();
+        if (telemetryMetrics.sessionId === sessionId) {
+          if (quality.totalVideoFrames < telemetryMetrics.baselineTotalFrames) {
+            telemetryMetrics.baselineTotalFrames = 0;
+            telemetryMetrics.baselineDroppedFrames = 0;
+          }
+          telemetryMetrics.totalVideoFrames = Math.max(0, quality.totalVideoFrames - telemetryMetrics.baselineTotalFrames);
+          telemetryMetrics.droppedFrames = Math.max(0, quality.droppedVideoFrames - telemetryMetrics.baselineDroppedFrames);
+          if (measuredFps > 0) telemetryMetrics.fps = measuredFps;
+        }
+      }
+
+      // Codecs detection
+      let videoCodec = 'Unknown';
+      let audioCodec = 'Unknown';
+      if (hlsRef.current) {
+        const activeLevel = hlsRef.current.levels[hlsRef.current.currentLevel];
+        if (activeLevel) {
+          const codecStr = activeLevel.attrs.CODECS || '';
+          const parts = codecStr.split(',');
+          if (parts[0]) videoCodec = parts[0].trim().split('.')[0];
+          if (parts[1]) audioCodec = parts[1].trim().split('.')[0];
+        }
+      } else if (mpegtsRef.current) {
+        videoCodec = mpegtsMediaCodecsRef.current.videoCodec || 'h264';
+        audioCodec = mpegtsMediaCodecsRef.current.audioCodec || 'aac';
+      } else if (video.videoHeight > 0 || isPlaying) {
+        videoCodec = 'h264';
+        audioCodec = 'aac';
+      }
+
+      if (telemetryMetrics.sessionId === sessionId) {
+        if (videoCodec !== 'Unknown') telemetryMetrics.videoCodec = videoCodec;
+        if (audioCodec !== 'Unknown') telemetryMetrics.audioCodec = audioCodec;
+        emitSessionMetrics();
+      }
+
       if (!showStats && !isBuffering) return;
 
       // Extract resolution
@@ -1529,20 +1943,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         ? `${video.videoWidth}x${video.videoHeight}`
         : 'Unavailable';
 
-      // Estimate FPS and Dropped Frames
-      let fpsText = 'Unavailable';
-      let droppedText = '0';
-      if (video.getVideoPlaybackQuality) {
-        const quality = video.getVideoPlaybackQuality();
-        const frameDiff = quality.totalVideoFrames - lastFrameCount;
-        lastFrameCount = quality.totalVideoFrames;
-
-        if (timeDiffSec > 0) {
-          const fps = Math.round(frameDiff / timeDiffSec);
-          fpsText = fps > 0 ? `${fps} fps` : 'Unavailable';
-        }
-        droppedText = quality.droppedVideoFrames.toString();
-      }
+      const fpsText = measuredFps > 0 ? `${measuredFps} fps` : 'Unavailable';
 
       const curBitrateKbps = timeDiffSec > 0 ? Math.round((bytesDiff * 8) / (1024 * timeDiffSec)) : 0;
       if (curBitrateKbps > 0) {
@@ -1564,25 +1965,6 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
           const nextBufferingText = `Buffering ${percent}%`;
           setBufferingText(current => current === nextBufferingText ? current : nextBufferingText);
         }
-      }
-
-      // Codecs detection
-      let videoCodec = 'Unknown';
-      let audioCodec = 'Unknown';
-      if (hlsRef.current) {
-        const activeLevel = hlsRef.current.levels[hlsRef.current.currentLevel];
-        if (activeLevel) {
-          const codecStr = activeLevel.attrs.CODECS || '';
-          const parts = codecStr.split(',');
-          if (parts[0]) videoCodec = parts[0].trim().split('.')[0];
-          if (parts[1]) audioCodec = parts[1].trim().split('.')[0];
-        }
-      } else if (mpegtsRef.current) {
-        videoCodec = 'h264';
-        audioCodec = 'aac';
-      } else {
-        videoCodec = 'h264';
-        audioCodec = 'aac';
       }
 
       if (showStats) {
@@ -1617,7 +1999,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       cancelled = true;
       clearInterval(timer);
     };
-  }, [channel.streamUrl, isPlaying, isBuffering, sessionId, showStats]);
+  }, [channel.streamUrl, emitSessionMetrics, isPlaying, isBuffering, sessionId, showStats]);
 
   const handleMuteToggle = () => {
     if (volume > 0) {
@@ -1686,6 +2068,29 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     }));
   }, [collapseRequest, isExpanded]);
 
+  const closeSplitView = () => {
+    setSplitView(null);
+    window.requestAnimationFrame(() => splitToggleRef.current?.focus());
+  };
+
+  const renderSplitViewToggle = () => availableChannels.length > 1 && (
+    <button ref={splitToggleRef} type="button" className="player-ghost-button split-view-toggle"
+      title={t('Watch two channels')} aria-label={t('Watch two channels')}
+      onClick={() => {
+        if (document.pictureInPictureElement === videoRef.current && document.pictureInPictureElement) {
+          void document.exitPictureInPicture().catch(() => {});
+        }
+        sessionTelemetryRef.current.splitViewUsed = true;
+        emitSessionMetrics();
+        void window.electron.recordTelemetryFeatureEvent?.('split-view-opened')?.catch(() => {});
+        setSplitView({ request: collapseRequest, channelId: '', secondAudio: false });
+      }}>
+      <svg width="16" height="16" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="1.7" fill="none" aria-hidden="true">
+        <rect x="3" y="5" width="18" height="14" rx="2" /><path d="M12 5v14" />
+      </svg>
+    </button>
+  );
+
   const renderQualitySelector = (mode: 'compact' | 'immersive') => {
     if (!channel.variants || channel.variants.length <= 1) return null;
 
@@ -1724,6 +2129,9 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                     key={variant.id}
                     onClick={() => {
                       setIsQualityOpen(false);
+                      if (!isSelected) {
+                        void window.electron.recordTelemetryFeatureEvent?.('quality-switched')?.catch(() => {});
+                      }
                       onPlayChannel(variant);
                     }}
                     className={`player-quality-option ${isSelected ? 'is-selected' : ''}`}
@@ -1752,6 +2160,8 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
 
     const handleEnterPictureInPicture = () => {
       setIsPictureInPicture(true);
+      sessionTelemetryRef.current.pipUsed = true;
+      emitSessionMetrics();
       void window.electron.recordTelemetryFeatureEvent('pip').catch(() => {});
     };
     const handleLeavePictureInPicture = () => {
@@ -1765,7 +2175,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       video.removeEventListener('enterpictureinpicture', handleEnterPictureInPicture);
       video.removeEventListener('leavepictureinpicture', handleLeavePictureInPicture);
     };
-  }, []);
+  }, [emitSessionMetrics]);
 
   // Commit the renderer change only when macOS has completed its native
   // fullscreen transition. This prevents a competing layout pass mid-animation.
@@ -1775,8 +2185,14 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         window.clearTimeout(fullscreenTransitionTimerRef.current);
         fullscreenTransitionTimerRef.current = null;
       }
+      const wasFullscreen = isFullscreenRef.current;
       fullscreenTransitioningRef.current = false;
       isFullscreenRef.current = active;
+      if (active && !wasFullscreen) {
+        sessionTelemetryRef.current.fullscreenUsed = true;
+        emitSessionMetrics();
+        void window.electron.recordTelemetryFeatureEvent?.('fullscreen-entered')?.catch(() => {});
+      }
       if (active && !immersiveControlsVisibleRef.current) {
         immersiveControlsVisibleRef.current = true;
         setAreImmersiveControlsVisible(true);
@@ -1798,7 +2214,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         window.clearTimeout(fullscreenTransitionTimerRef.current);
       }
     };
-  }, []);
+  }, [emitSessionMetrics]);
 
   const copyDiagnostics = useCallback(() => {
     const diagnostic = redactPlaybackDiagnostic(JSON.stringify({
@@ -1808,13 +2224,17 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       attempts: playbackAttempts,
       createdAtUtc: new Date().toISOString()
     }, null, 2));
-    void window.electron.copyText(diagnostic).then(() => showMediaNotice('Playback diagnostics copied.'));
+    void window.electron.copyText(diagnostic).then(() => {
+      void window.electron.recordTelemetryFeatureEvent?.('diagnostics-exported')?.catch(() => {});
+      showMediaNotice('Playback diagnostics copied.');
+    });
   }, [channel.name, playbackAttempts, playbackFailure, playbackStatus, showMediaNotice]);
 
   const tryAnotherQuality = useCallback(() => {
     const variants = channel.variants || [];
     if (variants.length < 2) return;
     const currentIndex = variants.findIndex(variant => variant.id === channel.id);
+    void window.electron.recordTelemetryFeatureEvent?.('quality-switched')?.catch(() => {});
     onPlayChannel(variants[(currentIndex + 1 + variants.length) % variants.length]);
   }, [channel, onPlayChannel]);
 
@@ -1850,21 +2270,27 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
 
   const networkHistoryPeak = Math.max(1, ...stats.networkHistory);
   const displayChannelName = getChannelBaseNamePreserveCase(channel.name, qualityMappings) || channel.name;
+  const playPauseLabel = t(showPlayAction ? 'Play' : 'Pause');
+  const rewindLabel = t('Rewind {seconds} seconds', { seconds: LIVE_REWIND_SECONDS });
 
   return (
     <div 
       id="player-container"
-      className={`player-shell ${isImmersive ? 'player-shell--immersive' : 'player-shell--compact'} ${isExpanded ? 'player-shell--expanded' : ''} ${isFullscreen ? 'player-shell--fullscreen' : ''} ${isImmersive && !areImmersiveControlsVisible ? 'player-shell--controls-hidden' : ''} ${isCapturing ? 'player-shell--capturing' : ''}`}
+      className={`player-shell ${isImmersive ? 'player-shell--immersive' : 'player-shell--compact'} ${isExpanded ? 'player-shell--expanded' : ''} ${isFullscreen ? 'player-shell--fullscreen' : ''} ${isSplitView ? 'player-shell--split' : ''} ${isImmersive && !isSplitView && !areImmersiveControlsVisible ? 'player-shell--controls-hidden' : ''} ${isCapturing ? 'player-shell--capturing' : ''}`}
       onMouseMove={isImmersive ? revealImmersiveControls : undefined}
       onPointerDown={isImmersive ? revealImmersiveControls : undefined}
       onTouchStart={isImmersive ? revealImmersiveControls : undefined}
       onFocusCapture={isImmersive ? revealImmersiveControls : undefined}
+      onKeyDown={event => {
+        if (event.key === 'Escape' && isSplitView && !isFullscreen && !isQualityOpen) closeSplitView();
+      }}
     >
       {/* Video element (Always rendered to avoid unmounting, styled relative to the player state) */}
       <video
         ref={videoRef}
         autoPlay
         playsInline
+        muted={listenToSecond}
         preload="auto"
         className={`player-video ${isImmersive ? 'player-video--immersive' : 'player-video--compact'}`}
         tabIndex={0}
@@ -1877,6 +2303,26 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
           else toggleExpanded();
         }}
       />
+
+      {isSplitView && (
+        <>
+          <SplitViewToolbar channels={secondChannelOptions} secondChannel={secondChannel} secondAudio={listenToSecond}
+            onSelect={channelId => setSplitView(current => current && { ...current, channelId })}
+            onSelectAudio={secondAudio => setSplitView(current => {
+              if (!current) return current;
+              if (current.secondAudio !== secondAudio) {
+                void window.electron.recordTelemetryFeatureEvent?.('split-view-audio-switch')?.catch(() => {});
+              }
+              return { ...current, secondAudio };
+            })}
+            onClose={closeSplitView} />
+          <div className="split-view-pane">
+            {secondChannel
+              ? <SecondaryLivePlayer channel={secondChannel} volume={volume} muted={!listenToSecond} />
+              : <p className="split-view-placeholder">{t('Select second channel')}</p>}
+          </div>
+        </>
+      )}
 
       {/* Video Placeholder in flex flow (only in compact mode to reserve space for absolute video element) */}
       {!isImmersive && (
@@ -1961,9 +2407,21 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
 
       {/* Expanded Controls Overlay Bar - Redesigned as macOS Floating HUD Dock */}
       {isImmersive && (
-        <div className={`hud-controls-shell ${areImmersiveControlsVisible ? 'hud-controls-shell--visible' : 'hud-controls-shell--hidden'}`}>
+        <div className={`hud-controls-shell ${areImmersiveControlsVisible ? 'hud-controls-shell--visible' : 'hud-controls-shell--hidden'} ${isTimeshiftOpen ? 'hud-controls-shell--timeshift' : ''}`}>
           <div className="hud-glass-layer" aria-hidden="true" />
-
+          {liveTimeshiftEnabled && (
+            <LiveTimeshiftControls
+              key={sessionId}
+              open={isTimeshiftOpen}
+              enabled={canControlPlayback}
+              timeline={liveTimeline}
+              available={liveTimelineAvailable}
+              onSeek={seekLivePlayback}
+              onGoLive={goLive}
+              onScrubStart={handleTimeshiftScrub}
+              onCollapseFocus={focusTransportAfterTimeshiftClose}
+            />
+          )}
           <div className="hud-controls-inner">
           {/* Left Section: Active Channel Details */}
           <div className="hud-channel">
@@ -1988,6 +2446,25 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
               </svg>
             </button>
 
+            {liveTimeshiftEnabled && (
+              <button
+                ref={rewindButtonRef}
+                type="button"
+                className="player-circle-button live-timeshift-rewind"
+                aria-label={rewindLabel}
+                title={rewindLabel}
+                disabled={!canRewindLive}
+                onClick={rewindLivePlayback}
+              >
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="M4 9.5a8.5 8.5 0 1 1 1.2 8" />
+                  <path d="M4 4.5v5h5" />
+                  <path d="M8.5 11.4 9.8 10.5V16" strokeWidth="1.8" />
+                  <rect x="12.3" y="10.5" width="3.5" height="5.5" rx="1.75" strokeWidth="1.8" />
+                </svg>
+              </button>
+            )}
+
             <button
               onClick={onStop}
               className="player-stop-button"
@@ -1995,6 +2472,20 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
             >
               <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor">
                 <rect x="4" y="4" width="16" height="16" rx="2" />
+              </svg>
+            </button>
+
+            <button
+              ref={playPauseButtonRef}
+              type="button"
+              className="player-circle-button"
+              aria-label={playPauseLabel}
+              title={playPauseLabel}
+              disabled={!canControlPlayback}
+              onClick={showPlayAction ? resumePlayback : pausePlayback}
+            >
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                {showPlayAction ? <path d="M8 5v14l11-7z" /> : <path d="M7 5h4v14H7zm6 0h4v14h-4z" />}
               </svg>
             </button>
 
@@ -2042,7 +2533,11 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
 
             {renderMediaActions(15)}
 
-            <button onClick={() => setShowStats(!showStats)} className={`player-ghost-button ${showStats ? 'is-active' : ''}`} title={t("Playback statistics")}>
+            <button onClick={() => setShowStats(current => {
+              const next = !current;
+              if (next) void window.electron.recordTelemetryFeatureEvent?.('stats-overlay-opened')?.catch(() => {});
+              return next;
+            })} className={`player-ghost-button ${showStats ? 'is-active' : ''}`} title={t("Playback statistics")}>
               <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
                 <line x1="18" y1="20" x2="18" y2="10" />
                 <line x1="12" y1="20" x2="12" y2="4" />
@@ -2050,7 +2545,8 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
               </svg>
             </button>
 
-            <button onClick={handlePipToggle} className="player-ghost-button" title={t("Picture-in-Picture")}>
+            {!isSplitView && renderSplitViewToggle()}
+            <button onClick={handlePipToggle} className="player-ghost-button" disabled={isSplitView} title={t("Picture-in-Picture")}>
               <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
                 <rect x="2" y="4" width="20" height="16" rx="2" ry="2" />
                 <rect x="13" y="11" width="7" height="7" rx="1" />
@@ -2069,11 +2565,11 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
               )}
             </button>
 
-            <button onClick={toggleExpanded} className="player-ghost-button" title={t("Collapse player")}>
+            {!isSplitView && <button onClick={toggleExpanded} className="player-ghost-button" title={t("Collapse player")}>
               <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
                 <polyline points="6 9 12 15 18 9" />
               </svg>
-            </button>
+            </button>}
           </div>
           </div>
         </div>
@@ -2208,6 +2704,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
             </button>
 
             {/* Expand Toggle */}
+            {renderSplitViewToggle()}
             <button 
               onClick={toggleExpanded}
               className="player-ghost-button"

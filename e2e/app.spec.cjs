@@ -208,7 +208,7 @@ test('renders the main screens at supported window sizes', async () => {
   await page.screenshot({ animations: 'disabled', path: 'output/playwright/settings-desktop.png' });
 });
 
-test('checks for updates only after an explicit About action', async () => {
+test('offers a manual update check in About on a development build', async () => {
   await page.setViewportSize({ width: 1280, height: 720 });
   await page.getByRole('button', { name: 'About', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Updates' })).toBeVisible();
@@ -334,9 +334,17 @@ test('zaps with arrow keys, wraps channels, and preserves full app mode', async 
   });
   expect(stopAlignment).toBeLessThanOrEqual(1);
 
-  await page.keyboard.press('ArrowRight');
+  await page.keyboard.press('Shift+ArrowRight');
   await expect(page.locator('.zap-overlay')).toContainText('Sport Two');
+  await expect(page.locator('.hud-title')).toHaveText('Sport Two');
   await expect(page.locator('.player-shell')).toHaveClass(/player-shell--expanded/);
+
+  await page.keyboard.press('PageDown');
+  await expect(page.locator('.zap-overlay')).toContainText('News One');
+  await expect(page.locator('.hud-title')).toHaveText('News One');
+  await page.keyboard.press('PageUp');
+  await expect(page.locator('.zap-overlay')).toContainText('Sport Two');
+  await expect(page.locator('.hud-title')).toHaveText('Sport Two');
 
   const slider = page.getByRole('slider', { name: 'Playback volume' });
   const before = Number(await slider.inputValue());
@@ -569,4 +577,53 @@ test('presents overlapping seasonal reviews in priority order', async () => {
 
   const dismissedSettings = await page.evaluate(() => window.electron.loadSettings());
   expect(dismissedSettings.dismissedReviewIds).toEqual(expect.arrayContaining(['annual:2022', 'monthly:2022-12']));
+});
+
+test('plays two channels independently and lets the viewer choose the audio', async () => {
+  await page.setViewportSize({ width: 1024, height: 640 });
+  await page.getByRole('button', { name: 'Live TV', exact: true }).click();
+  await page.getByRole('button', { name: 'Play News One', exact: true }).click();
+  const primary = page.getByLabel('News One live video', { exact: true });
+  await expect.poll(() => primary.evaluate(video => video.currentTime)).toBeGreaterThan(0.1);
+
+  await page.getByRole('button', { name: 'Watch two channels', exact: true }).click();
+  const secondChannel = page.getByRole('combobox', { name: 'Second channel', exact: true });
+  await page.getByRole('searchbox', { name: 'Search for a second channel' }).fill('sport');
+  await secondChannel.selectOption({ label: 'Sport Two' });
+  const secondary = page.getByLabel('Sport Two live video', { exact: true });
+  await expect.poll(() => secondary.evaluate(video => video.currentTime)).toBeGreaterThan(0.1);
+  const primaryBox = await primary.boundingBox();
+  const secondaryBox = await secondary.boundingBox();
+  expect(primaryBox.x + primaryBox.width).toBeLessThan(secondaryBox.x);
+  expect(secondaryBox.x + secondaryBox.width).toBeLessThanOrEqual(1024);
+  await expect(primary).toHaveJSProperty('muted', false);
+  await expect(secondary).toHaveJSProperty('muted', true);
+
+  await page.getByRole('button', { name: 'Second channel audio' }).click();
+  await expect(primary).toHaveJSProperty('muted', true);
+  await expect(secondary).toHaveJSProperty('muted', false);
+  await page.getByRole('searchbox', { name: 'Search for a second channel' }).fill('cinema');
+  await secondChannel.selectOption({ label: 'Cinema Three' });
+  const replacement = page.getByLabel('Cinema Three live video', { exact: true });
+  await expect.poll(() => replacement.evaluate(video => video.currentTime)).toBeGreaterThan(0.1);
+  await expect(replacement).toHaveJSProperty('muted', false);
+
+  const elapsed = await primary.evaluate(video => video.currentTime);
+  await page.getByRole('button', { name: 'Close side-by-side' }).click();
+  await expect(replacement).toHaveCount(0);
+  await expect(primary).toHaveJSProperty('muted', false);
+  await expect.poll(() => primary.evaluate(video => video.currentTime)).toBeGreaterThan(elapsed);
+
+  await page.evaluate(() => window.electron.patchSettings({ language: 'pt-PT', appearance: 'light' }));
+  await page.setViewportSize({ width: 680, height: 600 });
+  await page.reload();
+  await page.getByRole('button', { name: 'TV em direto', exact: true }).click();
+  await page.getByRole('button', { name: 'Reproduzir News One', exact: true }).click();
+  await page.getByRole('button', { name: 'Ver dois canais lado a lado', exact: true }).click();
+  await page.getByRole('combobox', { name: 'Segundo canal', exact: true }).selectOption({ label: 'Sport Two' });
+  await expect(page.getByRole('button', { name: 'Fechar vista lado a lado' })).toBeInViewport();
+  const fit = await page.locator('.player-shell--split').evaluate(element => ({
+    width: element.clientWidth, contentWidth: element.scrollWidth
+  }));
+  expect(fit.contentWidth).toBeLessThanOrEqual(fit.width + 1);
 });

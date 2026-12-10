@@ -1,9 +1,14 @@
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { DatabaseSync } = require('node:sqlite');
 const { describe, it } = require('node:test');
 
 const { createCloudflareAccessVerifier } = require('../website/telemetry-server/cloudflareAccess.cjs');
 const { createTelemetryServer } = require('../website/telemetry-server/server.cjs');
+const { createTelemetryStore } = require('../website/telemetry-server/store.cjs');
 
 function base64Url(input) {
   return Buffer.from(input).toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
@@ -154,7 +159,15 @@ describe('Cloudflare Access verification and telemetry server', () => {
         theme: 'dark',
         hasEpg: true,
         playlistSizeBucket: '100-999',
-        discordRpcEnabled: true
+        playlistCountBucket: '2',
+        favoritesBucket: '6-20',
+        autoRefreshBucket: '24h+',
+        historyRetentionBucket: '1-30d',
+        displayResolution: '4k+',
+        discordRpcEnabled: true,
+        liveTimeshiftEnabled: true,
+        autoplayLastChannel: true,
+        sidebarCollapsed: true
       };
 
       const r1 = await fetch(`${srv.baseUrl}/api/v1/telemetry/heartbeat`, {
@@ -183,6 +196,19 @@ describe('Cloudflare Access verification and telemetry server', () => {
           streamMode: 'hls',
           bytesSource: 'network',
           failed: false,
+          qualityTier: 'FHD',
+          resolutionTier: '1080p',
+          videoCodec: 'h264',
+          audioCodec: 'aac',
+          fpsBucket: '50',
+          droppedFrames: 50,
+          totalVideoFrames: 10000,
+          adaptiveBufferLevel: 1,
+          fallbackCount: 1,
+          timeshiftUsed: true,
+          splitViewUsed: true,
+          fullscreenUsed: true,
+          pipUsed: false,
           localHour: 21,
           localWeekday: 0,
           appVersion: '1.2.3',
@@ -196,6 +222,12 @@ describe('Cloudflare Access verification and telemetry server', () => {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ eventId: 'evt-feat-0001', feature: 'pip' })
+      });
+
+      await fetch(`${srv.baseUrl}/api/v1/telemetry/feature`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ eventId: 'evt-feat-0002', feature: 'timeshift-rewind' })
       });
 
       await fetch(`${srv.baseUrl}/api/v1/telemetry/crash`, {
@@ -248,8 +280,39 @@ describe('Cloudflare Access verification and telemetry server', () => {
       assert.equal(overview.periodSummary.mauCurrent, 1);
       assert.equal(overview.periodSummary.peakHour, 21);
       assert.equal(overview.periodSummary.avgStartupLatencyMs, 820);
+      assert.equal(overview.periodSummary.playbackFailureRatePercent, 0);
+      assert.equal(overview.periodSummary.droppedFrames, 50);
+      assert.equal(overview.periodSummary.totalVideoFrames, 10000);
+      assert.equal(overview.periodSummary.droppedFrameRatioPercent, 0.5);
+      assert.equal(overview.periodSummary.engineFallbacks, 1);
+      assert.equal(overview.periodSummary.fallbackRatePercent, 100);
+      assert.equal(overview.periodSummary.avgBytesPerWatchHour, 3_000_000_000);
       assert.equal(overview.breakdowns.countries[0].name, 'PT');
       assert.equal(overview.breakdowns.engines[0].name, 'hls');
+      assert.equal(overview.breakdowns.sessionDurations[0].name, '5-15m');
+      assert.equal(overview.breakdowns.startupLatencies[0].name, '0.5-1s');
+      assert.equal(overview.breakdowns.qualityTiers[0].name, 'FHD');
+      assert.equal(overview.breakdowns.resolutionTiers[0].name, '1080p');
+      assert.equal(overview.breakdowns.videoCodecs[0].name, 'h264');
+      assert.equal(overview.breakdowns.audioCodecs[0].name, 'aac');
+      assert.equal(overview.breakdowns.fpsBuckets[0].name, '50');
+      assert.equal(overview.breakdowns.adaptiveBuffers[0].name, 'level-1');
+      assert.equal(overview.breakdowns.playlistCounts[0].name, '2');
+      assert.equal(overview.breakdowns.favoritesBuckets[0].name, '6-20');
+      assert.equal(overview.breakdowns.autoRefreshBuckets[0].name, '24h+');
+      assert.equal(overview.breakdowns.historyRetentionBuckets[0].name, '1-30d');
+      assert.equal(overview.breakdowns.displayResolutions[0].name, '4k+');
+      const modeNames = new Set(overview.breakdowns.sessionModes.map(m => m.name));
+      assert.equal(modeNames.has('timeshift'), true);
+      assert.equal(modeNames.has('split-view'), true);
+      assert.equal(modeNames.has('fullscreen'), true);
+      assert.equal(modeNames.has('fallback'), true);
+      assert.equal(modeNames.has('pip'), false);
+      const featureNames = new Set(overview.breakdowns.features.map(f => f.name));
+      assert.equal(featureNames.has('timeshift-rewind'), true);
+      assert.equal(featureNames.has('live_timeshift_enabled'), true);
+      assert.equal(featureNames.has('autoplay_last_channel'), true);
+      assert.equal(featureNames.has('sidebar_collapsed'), true);
       assert.equal(overview.recentCrashes.length, 1);
       assert.doesNotMatch(overview.recentCrashes[0].message, /secret|provider\.test/);
       assert.doesNotMatch(overview.recentCrashes[0].stackSample, /guirosmaninho/);
@@ -278,6 +341,56 @@ describe('Cloudflare Access verification and telemetry server', () => {
       assert.equal(pubAfterClose.watchingNow, 0);
     } finally {
       await srv.close();
+    }
+  });
+
+  it('migrates legacy daily_stats tables cleanly without losing existing rows', () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'freaky-telemetry-migrate-'));
+    const dbPath = path.join(tmpDir, 'legacy.sqlite');
+    try {
+      const legacyDb = new DatabaseSync(dbPath);
+      legacyDb.exec(`
+        CREATE TABLE daily_stats (
+          day_utc TEXT PRIMARY KEY NOT NULL,
+          watch_seconds INTEGER NOT NULL DEFAULT 0,
+          sessions INTEGER NOT NULL DEFAULT 0,
+          active_users INTEGER NOT NULL DEFAULT 0,
+          new_users INTEGER NOT NULL DEFAULT 0,
+          bytes_consumed INTEGER NOT NULL DEFAULT 0,
+          crashes INTEGER NOT NULL DEFAULT 0,
+          playback_failures INTEGER NOT NULL DEFAULT 0,
+          startup_latency_sum_ms INTEGER NOT NULL DEFAULT 0,
+          startup_latency_count INTEGER NOT NULL DEFAULT 0,
+          stall_count INTEGER NOT NULL DEFAULT 0,
+          buffering_ms INTEGER NOT NULL DEFAULT 0
+        );
+        INSERT INTO daily_stats(day_utc, watch_seconds, sessions) VALUES ('2026-12-01', 1200, 3);
+      `);
+      legacyDb.close();
+
+      const store = createTelemetryStore({ dbPath, now: () => new Date('2026-12-06T20:00:00.000Z') });
+      try {
+        store.recordSession({
+          eventId: 'evt-migrated-1',
+          durationSeconds: 300,
+          startupLatencyMs: 600,
+          streamMode: 'mpegts-relay',
+          droppedFrames: 5,
+          totalVideoFrames: 5000,
+          fallbackCount: 1,
+          localHour: 20,
+          localWeekday: 0
+        });
+        const overview = store.getAdminOverview({ days: 30 });
+        assert.equal(overview.periodSummary.sessions, 4);
+        assert.equal(overview.periodSummary.droppedFrames, 5);
+        assert.equal(overview.periodSummary.engineFallbacks, 1);
+        assert.equal(overview.breakdowns.engines[0].name, 'mpegts-relay');
+      } finally {
+        store.close();
+      }
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
 });

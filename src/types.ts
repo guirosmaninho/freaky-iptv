@@ -72,7 +72,16 @@ export interface TelemetryContextUpdate {
   theme?: UiTheme;
   hasEpg?: boolean;
   channelCount?: number;
+  playlistCount?: number;
+  favoritesCount?: number;
   discordRpcEnabled?: boolean;
+  liveTimeshiftEnabled?: boolean;
+  autoplayLastChannel?: boolean;
+  autoRefreshHours?: number;
+  historyRetentionDays?: number;
+  displayWidth?: number;
+  displayHeight?: number;
+  sidebarCollapsed?: boolean;
 }
 
 export interface TelemetryPlaybackSummary {
@@ -83,6 +92,19 @@ export interface TelemetryPlaybackSummary {
   streamMode?: string;
   bytesSource?: WatchSession['bytesSource'];
   failureCode?: PlaybackFailureCode;
+  qualityTier?: string;
+  videoHeight?: number;
+  videoCodec?: string;
+  audioCodec?: string;
+  fps?: number;
+  droppedFrames?: number;
+  totalVideoFrames?: number;
+  adaptiveBufferLevel?: AdaptiveBufferLevel;
+  fallbackCount?: number;
+  timeshiftUsed?: boolean;
+  splitViewUsed?: boolean;
+  fullscreenUsed?: boolean;
+  pipUsed?: boolean;
 }
 
 export interface TelemetryCrashInput {
@@ -102,11 +124,42 @@ export type TelemetryFeatureEvent =
   | 'reminder'
   | 'update-check'
   | 'update-downloaded'
-  | 'sqlite-recovered';
+  | 'update-release-page'
+  | 'sqlite-recovered'
+  | 'timeshift-rewind'
+  | 'timeshift-pause'
+  | 'timeshift-go-live'
+  | 'timeshift-scrub'
+  | 'split-view-opened'
+  | 'split-view-audio-switch'
+  | 'playlist-added'
+  | 'playlist-switched'
+  | 'quality-switched'
+  | 'fullscreen-entered'
+  | 'stats-overlay-opened'
+  | 'channel-zap'
+  | 'favorite-added'
+  | 'search-used'
+  | 'tv-guide-opened'
+  | 'stats-tab-opened'
+  | 'recordings-tab-opened'
+  | 'annual-review-opened'
+  | 'stats-card-exported'
+  | 'release-notes-viewed'
+  | 'diagnostics-exported';
+
+export interface PlaylistSource {
+  id: string;
+  name: string;
+  playlistUrl: string;
+  epgUrl: string;
+}
 
 export interface AppSettings {
   playlistUrl: string;
   epgUrl: string;
+  playlists?: PlaylistSource[];
+  activePlaylistId?: string;
   lastPlayedChannelId: string;
   favoriteChannelIds: string[];
   recentlyViewedChannelIds: string[];
@@ -114,6 +167,7 @@ export interface AppSettings {
   qualityMappings?: Record<string, string>;
   autoRefreshHours?: number;
   autoplayLastChannel?: boolean;
+  liveTimeshiftEnabled?: boolean;
   historyRetentionDays?: number;
   discordRpcEnabled?: boolean;
   discordShowChannel?: boolean;
@@ -310,8 +364,24 @@ export type PlaybackSessionEvent =
       streamMode: string;
     }
   | {
-      type: 'buffering-start' | 'stalled' | 'ended';
+      type: 'buffering-start' | 'stalled' | 'paused' | 'ended';
       atUtc: string;
+    }
+  | {
+      type: 'metrics';
+      atUtc: string;
+      videoHeight?: number;
+      videoCodec?: string;
+      audioCodec?: string;
+      fps?: number;
+      droppedFrames?: number;
+      totalVideoFrames?: number;
+      adaptiveBufferLevel?: AdaptiveBufferLevel;
+      fallbackCount?: number;
+      timeshiftUsed?: boolean;
+      splitViewUsed?: boolean;
+      fullscreenUsed?: boolean;
+      pipUsed?: boolean;
     }
   | {
       type: 'failure';
@@ -352,7 +422,7 @@ export interface SettingsEnvelope {
 }
 
 export type SettingsPatch = Partial<Pick<AppSettings,
-  'volume' | 'appearance' | 'language' | 'discordRpcEnabled' | 'discordShowChannel' |
+  'volume' | 'appearance' | 'language' | 'liveTimeshiftEnabled' | 'discordRpcEnabled' | 'discordShowChannel' |
   'discordShowProgram' | 'discordShowArtwork' | 'telemetryConsent' | 'telemetryEnabled' | 'crashReportsEnabled'>>;
 
 export interface Reminder {
@@ -413,10 +483,10 @@ declare global {
     electron: {
       platform: string;
       loadSettings: () => Promise<AppSettings>;
-      saveSettings: (settings: AppSettings) => Promise<boolean>;
+      saveSettings: (settings: AppSettings, preservePlaylists?: boolean) => Promise<boolean>;
       patchSettings: (patch: SettingsPatch) => Promise<{ ok: boolean; settings?: AppSettings; revision?: number; error?: string }>;
-      loadCache: () => Promise<CacheSnapshot | null>;
-      saveCache: (snapshot: CacheSnapshot) => Promise<boolean>;
+      loadCache: (playlistId?: string) => Promise<CacheSnapshot | null>;
+      saveCache: (snapshot: CacheSnapshot, playlistId?: string) => Promise<boolean>;
       loadHistory: () => Promise<WatchSession[]>;
       saveHistory: (sessions: WatchSession[]) => Promise<boolean>;
       appendHistory: (session: WatchSession) => Promise<boolean>;
@@ -429,10 +499,15 @@ declare global {
       selectRecordingDirectory: () => Promise<string | null>;
       openRecordingDirectory: () => Promise<{ ok: boolean; path?: string; error?: string }>;
       getAppVersion: () => Promise<string>;
+      getAppUpdateState: () => Promise<UpdateCheckResult>;
       checkForUpdates: () => Promise<UpdateCheckResult>;
       downloadUpdate: () => Promise<UpdateCheckResult>;
       installUpdate: () => Promise<UpdateCheckResult>;
       openReleasePage: () => Promise<boolean>;
+      getPendingInstalledRelease: () => Promise<string | null>;
+      getInstalledReleaseNotes: () => Promise<string | null>;
+      acknowledgeInstalledRelease: () => Promise<void>;
+      openInstalledReleasePage: () => Promise<boolean>;
       onUpdateStatus: (callback: (state: UpdateCheckResult) => void) => () => void;
       getDataDirectory: () => Promise<string>;
       openDataDirectory: () => Promise<{ ok: boolean; path?: string; error?: string }>;

@@ -5,7 +5,7 @@ import { it } from 'node:test';
 
 const readProjectFile = (fileName: string) => readFileSync(join(process.cwd(), fileName), 'utf8');
 
-it('keeps application updates manual and confines downloads to trusted GitHub releases', () => {
+it('keeps application downloads and installs manual and uses trusted GitHub releases', () => {
   const mainSource = readProjectFile('main.cjs');
   const preloadSource = readProjectFile('preload.cjs');
   const typeSource = readProjectFile('src/types.ts');
@@ -16,20 +16,22 @@ it('keeps application updates manual and confines downloads to trusted GitHub re
     build?: { publish?: Array<{ provider?: string; owner?: string; repo?: string }> };
   };
 
-  assert.equal(packageJson.version, '1.3.0');
+  assert.equal(packageJson.version, '1.3.1');
   assert.ok(packageJson.dependencies?.['electron-updater']);
   assert.deepEqual(packageJson.build?.publish, [{ provider: 'github', owner: 'guirosmaninho', repo: 'freaky-iptv' }]);
   assert.match(mainSource, /autoDownload\s*=\s*false/);
   assert.match(mainSource, /autoInstallOnAppQuit\s*=\s*false/);
+  assert.match(mainSource, /registerTrustedHandle\('get-app-update-state'/);
   assert.match(mainSource, /registerTrustedHandle\('check-for-updates'/);
   assert.match(mainSource, /registerTrustedHandle\('download-update'/);
   assert.match(mainSource, /registerTrustedHandle\('install-update'/);
-  assert.doesNotMatch(mainSource, /app\.whenReady\(\)\.then\([\s\S]*checkForUpdates\(/);
   assert.match(preloadSource, /checkForUpdates/);
+  assert.match(preloadSource, /getAppUpdateState/);
   assert.match(preloadSource, /downloadUpdate/);
   assert.match(preloadSource, /installUpdate/);
   assert.match(preloadSource, /openReleasePage/);
   assert.match(typeSource, /UpdateCheckResult/);
+  assert.match(typeSource, /getAppUpdateState: \(\) => Promise<UpdateCheckResult>/);
   assert.match(aboutSource, /Check for updates/);
   assert.match(mainSource, /process\.platform === 'darwin'/);
   assert.match(mainSource, /target === 'release-page'/);

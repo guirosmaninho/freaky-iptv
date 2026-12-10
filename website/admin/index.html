@@ -76,6 +76,8 @@
             <button type="button" class="metric-tab" data-metric="activeUsers">DAU</button>
             <button type="button" class="metric-tab" data-metric="sessions">Sessions</button>
             <button type="button" class="metric-tab" data-metric="bytesGb">Data (GB)</button>
+            <button type="button" class="metric-tab" data-metric="playbackFailures">Failures</button>
+            <button type="button" class="metric-tab" data-metric="stalls">Stalls</button>
             <button type="button" class="metric-tab" data-metric="crashes">Crashes</button>
           </div>
         </div>
@@ -94,12 +96,12 @@
       </article>
     </section>
 
-    <section class="breakdowns-grid" aria-label="Health, platforms and adoption">
+    <section class="breakdowns-grid" aria-label="Health, stream quality and sessions">
       <article class="panel">
         <div class="panel-head">
           <div>
             <h2>Player health &amp; engines</h2>
-            <p id="player-health-sub">Startup latency, stalls &amp; failure codes</p>
+            <p id="player-health-sub">Startup latency, stalls, dropped frames &amp; fallbacks</p>
           </div>
         </div>
         <div class="mini-stats" id="player-health-metrics"></div>
@@ -114,16 +116,57 @@
       <article class="panel">
         <div class="panel-head">
           <div>
+            <h2>Stream quality &amp; codecs</h2>
+            <p>Decoded resolution, frame rate, codecs &amp; adaptive buffer</p>
+          </div>
+        </div>
+        <h3 class="sub-heading">Decoded resolution &amp; FPS</h3>
+        <div class="split-lists">
+          <div class="bar-list" id="list-resolutions"></div>
+          <div class="bar-list" id="list-fps"></div>
+        </div>
+        <h3 class="sub-heading">Video &amp; audio codecs</h3>
+        <div class="split-lists">
+          <div class="bar-list" id="list-video-codecs"></div>
+          <div class="bar-list" id="list-audio-codecs"></div>
+        </div>
+        <h3 class="sub-heading">Channel quality tiers</h3>
+        <div class="bar-list" id="list-quality-tiers"></div>
+        <h3 class="sub-heading">Adaptive buffer level</h3>
+        <div class="bar-list" id="list-adaptive-buffers"></div>
+      </article>
+
+      <article class="panel">
+        <div class="panel-head">
+          <div>
+            <h2>Sessions &amp; viewing modes</h2>
+            <p>Duration buckets, startup speed &amp; playback modes</p>
+          </div>
+        </div>
+        <h3 class="sub-heading">Session duration</h3>
+        <div class="bar-list" id="list-session-durations"></div>
+        <h3 class="sub-heading">Startup latency buckets</h3>
+        <div class="bar-list" id="list-startup-latencies"></div>
+        <h3 class="sub-heading">Modes used in sessions</h3>
+        <div class="bar-list" id="list-session-modes"></div>
+      </article>
+
+      <article class="panel">
+        <div class="panel-head">
+          <div>
             <h2>Versions &amp; platforms</h2>
-            <p>Active installations by release, OS and package</p>
+            <p>Active installations by release, OS, display &amp; region</p>
           </div>
         </div>
         <h3 class="sub-heading">App versions</h3>
         <div class="bar-list" id="list-versions"></div>
         <h3 class="sub-heading">OS &amp; architecture</h3>
         <div class="bar-list" id="list-platforms"></div>
-        <h3 class="sub-heading">Distribution format</h3>
-        <div class="bar-list" id="list-distributions"></div>
+        <h3 class="sub-heading">Distribution &amp; display</h3>
+        <div class="split-lists">
+          <div class="bar-list" id="list-distributions"></div>
+          <div class="bar-list" id="list-display-resolutions"></div>
+        </div>
         <h3 class="sub-heading">Countries (edge header, no IPs)</h3>
         <div class="bar-list" id="list-countries"></div>
       </article>
@@ -131,19 +174,38 @@
       <article class="panel">
         <div class="panel-head">
           <div>
-            <h2>Features &amp; preferences</h2>
-            <p>Anonymous adoption without playlist content</p>
+            <h2>Library &amp; preferences</h2>
+            <p>Anonymous settings &amp; library size buckets</p>
           </div>
         </div>
-        <h3 class="sub-heading">Feature usage</h3>
-        <div class="bar-list" id="list-features"></div>
-        <h3 class="sub-heading">Playlist size buckets</h3>
-        <div class="bar-list" id="list-playlists"></div>
+        <h3 class="sub-heading">Channel count &amp; saved playlists</h3>
+        <div class="split-lists">
+          <div class="bar-list" id="list-playlists"></div>
+          <div class="bar-list" id="list-playlist-counts"></div>
+        </div>
+        <h3 class="sub-heading">Favorites count</h3>
+        <div class="bar-list" id="list-favorites"></div>
+        <h3 class="sub-heading">Auto-refresh &amp; history retention</h3>
+        <div class="split-lists">
+          <div class="bar-list" id="list-auto-refresh"></div>
+          <div class="bar-list" id="list-history-retention"></div>
+        </div>
         <h3 class="sub-heading">Language &amp; theme</h3>
         <div class="split-lists">
           <div class="bar-list" id="list-locales"></div>
           <div class="bar-list" id="list-themes"></div>
         </div>
+      </article>
+
+      <article class="panel">
+        <div class="panel-head">
+          <div>
+            <h2>Feature adoption &amp; usage</h2>
+            <p>Anonymous event counters &amp; enabled preferences</p>
+          </div>
+        </div>
+        <h3 class="sub-heading">Features &amp; actions</h3>
+        <div class="bar-list bar-list--scroll" id="list-features"></div>
       </article>
     </section>
 

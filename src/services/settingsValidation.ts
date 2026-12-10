@@ -27,6 +27,7 @@ export const DEFAULT_QUALITY_MAPPINGS: Record<string, string> = {
 export const DEFAULT_APP_BEHAVIOUR = {
   autoRefreshHours: 4,
   autoplayLastChannel: true,
+  liveTimeshiftEnabled: true,
   historyRetentionDays: 365
 };
 

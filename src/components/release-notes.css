@@ -1,0 +1,65 @@
+.release-notes-modal {
+  width: min(540px, calc(100vw - 32px));
+  max-height: calc(100vh - 32px);
+  margin: auto;
+  padding: clamp(18px, 4vw, 28px);
+  border: 1px solid var(--ui-border);
+  border-radius: var(--ui-radius-card);
+  background: var(--ui-surface-1);
+  color: var(--ui-text-primary);
+  box-shadow: 0 24px 64px rgba(0, 0, 0, .35);
+}
+
+.release-notes-modal[open] { display: flex; flex-direction: column; gap: 20px; }
+.release-notes-modal::backdrop { background: rgba(0, 0, 0, .66); }
+:root[data-theme="light"] .release-notes-modal::backdrop { background: rgba(16, 18, 24, .45); }
+
+.release-notes-header,
+.release-notes-footer { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.release-notes-header h2 { margin: 0; font-size: clamp(19px, 3.5vw, 24px); line-height: 1.2; }
+.release-notes-footer { flex-wrap: wrap; }
+
+.release-notes-close,
+.release-notes-link,
+.release-notes-continue { cursor: pointer; font-family: inherit; }
+.release-notes-close {
+  display: grid;
+  place-items: center;
+  flex: 0 0 32px;
+  width: 32px;
+  height: 32px;
+  border: 0;
+  border-radius: var(--ui-radius-control);
+  background: transparent;
+  color: var(--ui-text-secondary);
+}
+.release-notes-close:hover { background: var(--ui-surface-hover); color: var(--ui-text-primary); }
+.release-notes-link { padding: 8px 0; border: 0; background: transparent; color: var(--ui-accent); font-weight: 600; }
+.release-notes-link:hover { text-decoration: underline; text-underline-offset: 3px; }
+.release-notes-continue {
+  min-height: 38px;
+  margin-left: auto;
+  padding: 0 16px;
+  border: 1px solid transparent;
+  border-radius: var(--ui-radius-control);
+  background: var(--ui-text-primary);
+  color: var(--ui-canvas);
+  font-weight: 650;
+}
+
+.release-notes-content {
+  display: grid;
+  min-height: 0;
+  overflow: auto;
+  gap: 12px;
+  color: var(--ui-text-secondary);
+  font-size: 13px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.release-notes-content p { margin: 0; white-space: pre-line; }
+.release-notes-content h3 { margin: 0; color: var(--ui-text-primary); font-size: 14px; }
+.release-notes-content ul { display: grid; gap: 10px; margin: 0; padding: 0 0 0 18px; }
+.release-notes-content strong { color: var(--ui-text-primary); }
+.release-notes-content li::marker { color: var(--ui-accent); }
+.release-notes-error { margin: 0; color: var(--ui-danger); font-size: 13px; }
