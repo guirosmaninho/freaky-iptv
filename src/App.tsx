@@ -1146,6 +1146,7 @@ export const App: React.FC = () => {
       const previousSessionSave = endCurrentSessionRef.current();
 
       // Open new channel
+      activeChannelRef.current = playbackChannel;
       setActiveChannel(playbackChannel);
       if (!preserveExpanded) setPlayerCollapseRequest(current => current + 1);
       setStatusText(`Playing ${playbackChannel.name}.`);
@@ -1250,6 +1251,7 @@ export const App: React.FC = () => {
     }
     await finishActiveRecording();
     await endCurrentSessionRef.current();
+    activeChannelRef.current = null;
     setActiveChannel(null);
     setActiveSessionId('');
     setCurrentPlayStartTime('');
@@ -1466,16 +1468,19 @@ export const App: React.FC = () => {
 
   const tuneChannelRelative = useCallback((offset: number) => {
     if (channels.length === 0) return;
-    
-    const currentIndex = activeChannel
-      ? playableChannelIndex.indexById.get(activeChannel.id) ?? -1
+
+    const currentChannel = activeChannelRef.current;
+    const currentIndex = currentChannel
+      ? playableChannelIndex.indexById.get(currentChannel.id) ?? -1
       : -1;
-      
+
     const nextIndex = getRelativeChannelIndex(currentIndex, offset, channels.length);
+    const nextChannel = channels[nextIndex];
+    activeChannelRef.current = nextChannel;
     void window.electron.recordTelemetryFeatureEvent?.('channel-zap')?.catch(() => {});
-    showZapPreview(channels[nextIndex]);
-    void playChannel(channels[nextIndex], true, true);
-  }, [activeChannel, channels, playableChannelIndex, playChannel, showZapPreview]);
+    showZapPreview(nextChannel);
+    void playChannel(nextChannel, true, true);
+  }, [channels, playableChannelIndex, playChannel, showZapPreview]);
 
   const handleNextChannel = useCallback(() => tuneChannelRelative(1), [tuneChannelRelative]);
   const handlePrevChannel = useCallback(() => tuneChannelRelative(-1), [tuneChannelRelative]);
@@ -1493,7 +1498,7 @@ export const App: React.FC = () => {
           defaultPrevented: event.defaultPrevented,
           target: event.target as HTMLElement | null
         },
-        Boolean(activeChannel)
+        Boolean(activeChannelRef.current)
       );
       if (!action) return;
       event.preventDefault();
@@ -1509,7 +1514,7 @@ export const App: React.FC = () => {
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [activeChannel, effectiveActiveSection, handleNextChannel, handlePrevChannel, handleVolumeChange, volume]);
+  }, [effectiveActiveSection, handleNextChannel, handlePrevChannel, handleVolumeChange, volume]);
 
   const handleRefreshStats = useCallback(async () => {
     setStatsError('');

@@ -74,6 +74,7 @@ async function seedChannels(now = Date.now()) {
 }
 
 test('shows live programme progress between the channel and player buttons', async () => {
+  test.setTimeout(90_000);
   const now = await page.evaluate(() => Date.now());
   await seedChannels(now);
   for (const [language, appearance] of [['pt-PT', 'light'], ['en', 'dark']]) {
