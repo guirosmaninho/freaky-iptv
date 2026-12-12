@@ -9,6 +9,15 @@ let app, page, dataDir;
 const sizes = [[1024, 600], [1440, 900], [1728, 1000]];
 const settings = {playlistUrl:'',epgUrl:'',favoriteChannelIds:[],recentlyViewedChannelIds:[],autoplayLastChannel:false,autoRefreshHours:0,historyRetentionDays:3650,discordRpcEnabled:false,appearance:'light',language:'en',openedReviewIds:[],dismissedReviewIds:[]};
 
+async function revealHud() {
+  const { width, height } = await page.evaluate(() => ({ width: window.innerWidth, height: window.innerHeight }));
+  const x = Math.round(width / 2);
+  const y = Math.round(height / 2);
+  await page.mouse.move(Math.max(16, x - 16), y);
+  await page.mouse.move(x, y);
+  await expect(page.locator('.hud-controls-shell')).toHaveClass(/hud-controls-shell--visible/);
+}
+
 async function resizeNative(width, height) {
   const actual = await app.evaluate(({BrowserWindow},size)=>{const win=BrowserWindow.getAllWindows()[0];win.setContentSize(...size);return win.getContentSize();},[width,height]);
   // No page.setViewportSize: Chromium must follow the real desktop window.
@@ -84,7 +93,7 @@ test('shows live programme progress between the channel and player buttons', asy
     await expect(progress).toHaveAttribute('aria-valuetext', `${times.join(' – ')} · ${remaining}`);
     for (const width of [1024, 1201, 1280, 1321, 1440]) {
       await resizeNative(width, 688);
-      await page.mouse.move(width / 2, 300);
+      await revealHud();
       await hud.screenshot({ path: `output/layout/${language}-${width}-hud.png`, animations: 'disabled' });
       const [channel, programme, transport] = await hud.evaluate(el =>
         ['.hud-channel', '.hud-programme', '.hud-transport'].map(selector => {
@@ -105,6 +114,7 @@ test('shows live programme progress between the channel and player buttons', asy
     const initial = await transport.boundingBox();
     await expect(pip).toBeVisible();
     await expect(actions).toBeHidden();
+    await revealHud();
     await more.click();
     await expect(actions).toBeInViewport();
     await expect(actions.getByRole('button')).toHaveCount(4);
@@ -115,9 +125,11 @@ test('shows live programme progress between the channel and player buttons', asy
     await page.keyboard.press('Escape');
     await expect(actions).toBeHidden();
     await expect(more).toBeFocused();
+    await revealHud();
     await more.click();
     await more.click();
     await expect(actions).toBeHidden();
+    await revealHud();
     await more.click();
     await actions.getByRole('button', { name: en ? 'Playback statistics' : 'Estatísticas de reprodução' }).click();
     await expect(actions).toBeHidden();
@@ -125,12 +137,14 @@ test('shows live programme progress between the channel and player buttons', asy
     await page.locator('.player-stats-panel button').first().click();
     const engine = hud.getByRole('combobox');
     await expect(engine).toBeHidden();
+    await revealHud();
     await hud.locator('.player-quality-button').click();
     await expect(engine).toBeInViewport();
     await page.keyboard.press('Escape');
     await expect(engine).toBeHidden();
     const volume = hud.locator('.hud-volume-slider');
     await expect(volume).toHaveCSS('opacity', '0');
+    await revealHud();
     await hud.locator('.player-volume button').hover();
     await expect(volume).toHaveCSS('opacity', '1');
     await volume.locator('input').hover();

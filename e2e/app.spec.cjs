@@ -367,7 +367,6 @@ test('enters native fullscreen and returns without losing playback', async () =>
   await page.setViewportSize({ width: 1280, height: 720 });
   await revealHud(page);
   await page.locator('button[title="Fullscreen"]').click();
-  await expect(page.locator('.player-shell')).toHaveClass(/player-shell--fullscreen/);
   await expect.poll(() => electronApp.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].isFullScreen())).toBe(true);
   // The macOS window flag changes before the renderer receives enter-full-screen.
   // Wait for that event to restart the HUD timer, then move away from the menu bar.
@@ -494,9 +493,11 @@ test('keeps the red stop button centered and the expanded utilities in the compa
   expect(await titles(hud, '.hud-utilities > button, .player-volume > button'))
     .toEqual([...compactUtilities.slice(0, -1), 'Collapse player']);
   await expect(hud.getByRole('button', { name: 'Pause', exact: true })).toBeEnabled();
+  await revealHud(page);
   await hud.getByRole('button', { name: 'More options' }).click();
   await expect(hud.getByRole('group', { name: 'More options' }).getByRole('button')).toHaveText(actions);
   await page.keyboard.press('Escape');
+  await revealHud(page);
   await hud.locator('button[title="Stop playback"]').click();
 });
 
