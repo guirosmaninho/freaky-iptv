@@ -1,11 +1,12 @@
 ## What's new
 
-- **Live timeshift & rewind** — pause live streams, step backward or forward in 10-second increments (via the player HUD or `ArrowLeft`/`ArrowRight`), scrub the buffered timeline, and jump back to live with a smooth animated HUD bar. You can turn off the rewind cache in **Settings → Playback** (**Keep live rewind buffer**). Keyboard channel zapping uses `Shift + ArrowLeft/ArrowRight` or `PageUp`/`PageDown`.
-- **WebGL2 Liquid Glass player bar** — upgraded the floating player HUD and compact dock bar with real-time WebGL2 refractive glass powered by Liquid Glass UI (`bilalgursen/liquid-glass`), featuring curved-bevel refraction, chromatic edge dispersion, cursor-reactive rim lighting, and clean contrast over bright video.
-- **Split view** — watch two live channels side-by-side and switch active audio between both streams directly from the player toolbar.
-- **Multiple saved playlists** — save, rename, remove, and switch between multiple IPTV playlists and XMLTV guides in **Settings → Sources**, keeping caches, favourites, and recents scoped to each profile.
-- **In-app release notes & update notice** — after upgrading, the app presents a one-time **What's new** dialog using bundled release notes, and highlights available updates directly in the sidebar.
-- **Expanded anonymous telemetry (opt-in)** — collects additional non-identifying stream quality and usage metrics (decoded resolution/FPS tiers, codec families, dropped frames, adaptive buffer levels, engine fallbacks, coarse library/display/preference buckets, and anonymous feature counters) while keeping zero persistent IDs, zero IP storage, zero URLs, and zero channel, programme, or search content.
+- **Xtream Codes & Catch-up** — add Xtream Codes accounts in **Settings → Sources** with connection testing, connection-limit warnings, automatic XMLTV EPG (with optional custom override), and **TV Guide → Catch-up** playback with pause and free seeking when supported by your provider.
+- **Automatic playback recovery & quality fallback** — automatically steps through available engines (`Direct → FFmpeg → LibVLC`) and remembers the best working engine per channel while respecting manual pins. In **Settings → Playback**, automatic quality can fall back to a lower quality or backup variant on failed or stalling streams, and automatic reconnection recovers interrupted live streams.
+- **Volume normalization** — optional loudness peak compression for supported HLS and MPEG-TS streams in **Settings → Playback**.
+- **Customizable Home & Continue watching** — reorder or hide sections from **Home → Customize home**, resume recordings and archived programmes from your last position, and view **Up next on favourites**, **Starting soon**, and **Frequently watched**.
+- **Player bar & fullscreen improvements** — added the **More options (`…`)** menu (screenshot, recording, playback statistics, and Watch two channels) directly to the compact bar with a centered stop control at every window size, channel-name priority on narrow windows, and direct collapse from native fullscreen back to the playback bar.
+- **Reminders & TV Guide recovery** — fixed programme reminders when an alert is scheduled inside its lead time, opens alerts in their original playlist, and keeps the last usable guide with an XMLTV-only retry when a refresh fails.
+- **Playback statistics & encrypted storage** — filter **Statistics** by playlist, channel, and local date with buffering and failed-start metrics; encrypts local playlist caches and upgrades saved credentials to OS-backed protection (on Windows, open this version under your original Windows account and export a password-protected backup before moving to another computer).
 
 ## Downloads
 
@@ -13,4 +14,4 @@
 - **macOS Apple Silicon** — ARM64 DMG or portable ZIP.
 - **macOS Intel** — x64 DMG or portable ZIP.
 
-The macOS DMGs and ZIPs use an ad hoc app signature without Apple notarization, so macOS may ask you to choose **Open Anyway** in **System Settings → Privacy & Security** on first launch.
+Local and unsigned macOS builds use an ad hoc signature without Apple notarization, so macOS may ask you to choose **Open Anyway** in **System Settings → Privacy & Security** on first launch unless Developer ID signing and notarization are configured.

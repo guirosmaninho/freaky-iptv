@@ -50,7 +50,19 @@ Artifacts are written to `release/`:
 - `Freaky-IPTV-<version>-mac-arm64.dmg` for Apple Silicon Macs;
 - `Freaky-IPTV-<version>-mac-x64.zip` and `Freaky-IPTV-<version>-mac-arm64.zip`: no-install app archives to extract and open. App data continues to be stored in the standard Application Support folder.
 
-The app inside the DMG and ZIP uses an ad hoc signature. Packaging verifies the signature in both formats. Distribution does not yet use an Apple Developer ID certificate or Apple notarization. After copying the app to Applications and trying to open it, macOS may ask you to choose **Open Anyway** in **System Settings → Privacy & Security**. See [Apple's instructions](https://support.apple.com/guide/mac-help/open-a-mac-app-from-an-unknown-developer-mh40616/26/mac/26).
+Local and fork builds use an ad hoc signature by default. Official builds can enable Developer ID signing and notarization as described below. Packaging checks the bundle identifier, version, architecture and signature in the DMG, ZIP and build output. On a matching Mac, the verifier starts both the build output and the freshly extracted ZIP with disposable profiles and checks the LibVLC runtime. Cross-builds still need a matching Mac for these startup tests.
+
+### Opening the portable macOS app
+
+1. Download the ZIP for your Mac from a trusted release. Keep the ZIP in a local folder such as Downloads. If iCloud Drive syncs Desktop or Documents, avoid extracting the app there. You can store the compressed ZIP in a synced folder.
+2. Double-click the ZIP in Finder. Quit any running copy of Freaky IPTV before opening the extracted app. The portable copy uses the same Application Support profile as the installed app.
+3. If Finder shows an empty or incomplete app, extract the original ZIP again in a fresh local folder. If macOS reports a damaged app or an invalid signature, stop and check the download against the published checksum. Keep Gatekeeper enabled. See [Apple’s guidance for opening apps](https://support.apple.com/guide/mac-help/open-a-mac-app-from-an-unknown-developer-mh40616/26/mac/26).
+
+Developers with a checkout can extract a trusted archive from the project root using the following command. Replace the filename with your ZIP. The script uses `ditto`, checks the bundle metadata and signature, and prints the path to a new folder’s app under Downloads. It neither replaces an existing copy nor launches the app. Ad hoc verification checks integrity only.
+
+```sh
+node scripts/extract-macos-portable.cjs "$HOME/Downloads/Freaky-IPTV-1.3.2-mac-arm64.zip"
+```
 
 ## Releasing for both platforms
 
@@ -60,7 +72,7 @@ With the GitHub CLI authenticated (`gh auth login`), run:
 npm run release:all
 ```
 
-This command triggers the manual `Release` workflow: it builds and verifies Windows, macOS Intel, and macOS Apple Silicon on native runners and creates or updates the `v<version>` GitHub release with all artifacts. It does not change the version; update `package.json` and `package-lock.json` before running it.
+This command triggers the manual `Release` workflow: it validates and uploads one renderer build, then packages Windows x64, macOS Intel and macOS Apple Silicon in parallel. The Intel build runs its packaged startup and LibVLC probe on macos-15-intel. Each target restores its native helper cache or rebuilds on a miss. The publish job creates or updates the `v<version>` GitHub release with all artifacts. The optional workflow input `skip_e2e` defaults to false. Set it only for a commit whose Electron tests already passed. Package verification still runs for every target. The workflow preserves the version; update `package.json` and `package-lock.json` before running it.
 
 ## Versions and updates
 
@@ -72,16 +84,38 @@ The main process, shortcuts, window, and file metadata use the name `Freaky IPTV
 
 The app checks for a new version on startup and repeats the check every six hours until an update is detected. When an update is found, it shows a notice above Settings that opens the About section. On Windows, the user starts the download and confirms installation in About. The portable edition is replaced in the same directory when the app restarts. On macOS, the user opens the release page from About to download the appropriate DMG. Each GitHub Release should include the NSIS installer, its `.blockmap`, `latest.yml`, the portable executable, and both macOS DMGs. Keep `build.appId` stable after the first publication.
 
+## Credential migration on Windows and macOS
+
+This release writes credentials through Electron safeStorage in the main process. It reads the unversioned `safeStorage:` format used by 1.3.x, older Windows DPAPI ciphertext, the Windows `fallback:` AES format, and historical plaintext URLs. A successful migration atomically rewrites settings with `v2:safeStorage:` values. Windows packages retain the self-contained `dpapi-helper.exe` so users can still recover older data under their original Windows account. Password-encrypted backups remain portable across machines and platforms.
+
+M3U and Xtream snapshots in SQLite use AES-256-GCM with a fresh key per save. Electron protects each key with safeStorage. On the first launch, the app encrypts existing M3U caches for all saved profiles, checkpoints the SQLite write-ahead log and retires the old `cache/snapshot.json` in the active data directory. If the OS credential store is locked, unlock it and relaunch the app to retry. New snapshots are never saved as plaintext. Older backup copies and separate legacy data directories remain unchanged and may still contain private stream URLs.
+
+Before upgrading past the transitional release on Windows, open it under the original account, verify the saved playlists and guides, then export a password-encrypted backup. Users who skip the transitional release and still have raw DPAPI data can install that release on the original machine, export the backup, then upgrade and import it. An existing password-encrypted backup can be imported directly.
+
+For the following release, record the published transitional version and its download link in the upgrade instructions. Test a direct upgrade from an unmigrated Windows fixture and the backup recovery path. Then remove the DPAPI reader and `dpapi-helper/`, the `build:dpapi-helper` script and its call in `build:native:win`, and the DPAPI entry in `build.win.signExts`. Remove its dependency audit from `.github/workflows/ci.yml`, its path from the release cache key, its package-verifier assertions, stale ignore rules and the corresponding distribution-test expectations. Bump the native cache key version and inspect the unpacked Windows package to confirm the binary is absent. Preserve the LibVLC helper build and the portable backup tests.
+
 ## Code signing
 
-An unsigned release works, but Windows SmartScreen may show a warning. Public signing requires a code signing certificate issued to the application maintainer. That certificate cannot be generated reliably by the project itself.
+The release workflow accepts signing credentials only in the packaging step for the corresponding OS. Builds without signing inputs use unsigned Windows executables and ad hoc macOS signatures. A partial set of signing inputs fails packaging. To require production signing even if a secret is removed, set the GitHub Actions repository variable `REQUIRE_WINDOWS_CODE_SIGNING` or `REQUIRE_MACOS_CODE_SIGNING` to `true`.
 
-`electron-builder` uses a certificate automatically when these environment variables are set:
+| Platform | GitHub Actions repository secrets | Value |
+| --- | --- | --- |
+| Windows certificate | `WIN_CSC_LINK`, `WIN_CSC_KEY_PASSWORD` | Base64-encoded PFX and its password |
+| macOS Developer ID | `CSC_LINK`, `CSC_KEY_PASSWORD` | Base64-encoded Developer ID Application P12 containing its private key, and its password |
+| Apple notarization with a team API key | `APPLE_API_KEY`, `APPLE_API_KEY_ID`, `APPLE_API_ISSUER` | Complete multiline P8 private key, key ID and issuer ID |
+| Apple notarization with an Apple ID | `APPLE_ID`, `APPLE_APP_SPECIFIC_PASSWORD`, `APPLE_TEAM_ID` | Account email, app-specific password and developer team ID |
+
+Select one Apple notarization method together with the Developer ID certificate. The workflow writes the P8 to a private temporary file and removes it when packaging finishes. Local builds take an absolute P8 file path in `APPLE_API_KEY`. Local `WIN_CSC_LINK` and `CSC_LINK` can also be certificate file paths. [Electron notarization documentation](https://github.com/electron/notarize)
+
+For local unsigned checks, start a shell without signing inputs and run `npm run package:win` on Windows or `npm run package:mac:arm64` on Apple Silicon. For a signed build, load the platform credentials above from your local secret store, set `REQUIRE_CODE_SIGNING=true` in the same shell and run the same package command. Use `npm run package:mac:x64` on Intel. To verify existing packages separately, use the commands below.
 
 ```powershell
-$env:CSC_LINK = "C:\path\to\certificate.pfx"
-$env:CSC_KEY_PASSWORD = "certificate-password"
-npm run release:win
+$env:REQUIRE_CODE_SIGNING = "true"
+npm run verify:package:win
 ```
 
-You can also provide `CSC_LINK` as a CI secret. Never commit the `.pfx` file or its password to the repository. Newly signed builds may still trigger SmartScreen until the certificate builds reputation.
+```sh
+REQUIRE_CODE_SIGNING=true npm run verify:package:mac -- arm64
+```
+
+Windows strict verification checks Authenticode on the installed app, FFmpeg, both native helpers, the installer and the portable executable. macOS strict verification checks the unpacked app and both archived copies with codesign and Gatekeeper. The Windows integration uses the certificate signing route. A SignPath account, signing policy and approval integration would be a separate provider configuration.

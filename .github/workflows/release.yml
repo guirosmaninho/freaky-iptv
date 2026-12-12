@@ -2,81 +2,157 @@ name: Release
 
 on:
   workflow_dispatch:
+    inputs:
+      skip_e2e:
+        description: Skip UI tests for an already verified commit
+        type: boolean
+        default: false
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  windows:
-    runs-on: windows-latest
-    timeout-minutes: 50
+  prepare:
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 24.15.0
+          node-version-file: .nvmrc
           cache: npm
-      - uses: actions/setup-dotnet@v4
-        with:
-          dotnet-version: 8.0.x
       - run: npm ci
       - run: npm audit --audit-level=low
-      - run: npm run release:win
+      - run: npm run lint
+      - run: npm test
+      - run: npm run build:renderer
       - uses: actions/upload-artifact@v4
         with:
-          name: release-windows
-          path: |
-            release/Freaky-IPTV-Setup-*.exe
-            release/Freaky-IPTV-Setup-*.exe.blockmap
-            release/Freaky-IPTV-*-Portable-x64.exe
-            release/latest.yml
+          name: renderer
+          path: dist/
           if-no-files-found: error
+          retention-days: 1
 
-  macos:
-    name: macOS (${{ matrix.arch }})
+  build:
+    needs: prepare
+    name: Build ${{ matrix.runtime }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          - runner: macos-15-intel
-            arch: x64
+          - runner: windows-latest
+            runtime: win-x64
+            script: win
+            artifacts: |
+              release/Freaky-IPTV-Setup-*.exe
+              release/Freaky-IPTV-Setup-*.exe.blockmap
+              release/Freaky-IPTV-*-Portable-x64.exe
+              release/latest.yml
           - runner: macos-15
-            arch: arm64
+            runtime: darwin-arm64
+            script: mac:arm64
+            artifacts: |
+              release/Freaky-IPTV-*-mac-arm64.dmg
+              release/Freaky-IPTV-*-mac-arm64.zip
+          # Retain native Intel startup and LibVLC verification.
+          - runner: macos-15-intel
+            runtime: darwin-x64
+            script: mac:x64
+            artifacts: |
+              release/Freaky-IPTV-*-mac-x64.dmg
+              release/Freaky-IPTV-*-mac-x64.zip
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 50
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 24.15.0
+          node-version-file: .nvmrc
           cache: npm
+      - uses: actions/cache@v4
+        with:
+          path: ${{ runner.os == 'Windows' && '~/AppData/Local/electron/Cache' || '~/Library/Caches/electron' }}
+          key: electron-${{ matrix.runtime }}-${{ hashFiles('package-lock.json') }}
+      - uses: actions/cache@v4
+        with:
+          path: ${{ runner.os == 'Windows' && '~/AppData/Local/electron-builder/Cache' || '~/Library/Caches/electron-builder' }}
+          key: electron-builder-${{ matrix.runtime }}-${{ hashFiles('package-lock.json') }}
+      - run: npm ci
+      - uses: actions/download-artifact@v4
+        with:
+          name: renderer
+          path: dist
+      - uses: actions/cache@v4
+        id: native
+        with:
+          path: native-runtime/${{ matrix.runtime }}
+          # Bump the prefix when changing dotnet publish flags in package.json.
+          key: native-v1-${{ matrix.runtime }}-${{ hashFiles('dpapi-helper/**', 'libvlc-proxy-helper/**', 'scripts/prune-libvlc-runtime.cjs', 'scripts/prepare-macos-libvlc.cjs') }}
       - uses: actions/setup-dotnet@v4
+        if: steps.native.outputs.cache-hit != 'true'
         with:
           dotnet-version: 8.0.x
-      - run: npm ci
-      - run: npm audit --audit-level=low
-      - run: npm test
-      - run: npm run lint
-      - run: npm run package:mac:${{ matrix.arch }}
-      # Native fullscreen is covered on a real Mac; hosted macOS runners lack
-      # a normal interactive desktop. Keep all other UI regression checks.
-      - run: npx playwright test --grep-invert 'native fullscreen'
+      - name: Build native helpers
+        if: steps.native.outputs.cache-hit != 'true'
+        run: npm run build:native:${{ matrix.script }}
+      - run: npm run stage:${{ matrix.script }}
+      - name: Electron flows on Windows
+        if: runner.os == 'Windows' && !inputs.skip_e2e
+        env:
+          FREAKYIPTV_E2E_VISIBLE: '1'
+        run: npx playwright test
+      # Hosted macOS runners lack a normal interactive fullscreen desktop.
+      - name: Electron flows on macOS
+        if: runner.os == 'macOS' && !inputs.skip_e2e
+        run: npx playwright test --grep-invert 'native fullscreen'
+      - name: Package and verify Windows
+        if: runner.os == 'Windows'
+        env:
+          WIN_CSC_LINK: ${{ secrets.WIN_CSC_LINK }}
+          WIN_CSC_KEY_PASSWORD: ${{ secrets.WIN_CSC_KEY_PASSWORD }}
+          REQUIRE_CODE_SIGNING: ${{ vars.REQUIRE_WINDOWS_CODE_SIGNING == 'true' || secrets.WIN_CSC_LINK != '' || secrets.WIN_CSC_KEY_PASSWORD != '' }}
+        run: npm run pack:win
+      - name: Package and verify macOS
+        if: runner.os == 'macOS'
+        env:
+          CSC_LINK: ${{ secrets.CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
+          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          REQUIRE_CODE_SIGNING: ${{ vars.REQUIRE_MACOS_CODE_SIGNING == 'true' || secrets.CSC_LINK != '' || secrets.CSC_KEY_PASSWORD != '' || secrets.APPLE_API_KEY != '' || secrets.APPLE_API_KEY_ID != '' || secrets.APPLE_API_ISSUER != '' || secrets.APPLE_ID != '' || secrets.APPLE_APP_SPECIFIC_PASSWORD != '' || secrets.APPLE_TEAM_ID != '' }}
+        shell: bash
+        run: |
+          # The builder imports an empty CSC_LINK as a certificate path.
+          if [[ -z "$CSC_LINK" ]]; then unset CSC_LINK; fi
+          if [[ -n "$APPLE_API_KEY_P8" ]]; then
+            APPLE_API_KEY="$(mktemp "$RUNNER_TEMP/notary-key.XXXXXXXX")"
+            export APPLE_API_KEY
+            trap 'rm -f -- "$APPLE_API_KEY"' EXIT
+            printf '%s\n' "$APPLE_API_KEY_P8" > "$APPLE_API_KEY"
+            unset APPLE_API_KEY_P8
+          fi
+          npm run pack:${{ matrix.script }}
       - uses: actions/upload-artifact@v4
         with:
-          name: release-macos-${{ matrix.arch }}
-          path: |
-            release/Freaky-IPTV-*-mac-${{ matrix.arch }}.dmg
-            release/Freaky-IPTV-*-mac-${{ matrix.arch }}.zip
+          name: release-${{ matrix.runtime }}
+          path: ${{ matrix.artifacts }}
+          compression-level: 0
           if-no-files-found: error
 
   publish:
-    needs: [windows, macos]
+    needs: build
+    permissions:
+      contents: write
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
+          pattern: release-*
           path: release-artifacts
           merge-multiple: true
       - name: Create or update GitHub Release

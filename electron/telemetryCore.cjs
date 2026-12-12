@@ -29,7 +29,7 @@ const ALLOWED_AUDIO_CODECS = new Set(['aac', 'ac3', 'eac3', 'opus', 'mp3', 'othe
 const ALLOWED_FPS_BUCKETS = new Set(['<=25', '30', '50', '60+', 'unknown']);
 const ALLOWED_ADAPTIVE_LEVELS = new Set([0, 1, 2]);
 const ALLOWED_STREAM_MODES = new Set([
-  'native', 'hls', 'mpegts', 'mpegts-relay', 'direct', 'proxy-copy', 'proxy-hardware', 'copy', 'hardware', 'automatic', 'unknown'
+  'native', 'hls', 'mpegts', 'mpegts-relay', 'direct', 'ffmpeg', 'libvlc', 'proxy-copy', 'proxy-hardware', 'copy', 'hardware', 'automatic', 'unknown'
 ]);
 const ALLOWED_BYTES_SOURCES = new Set(['network', 'proxy', 'direct-estimate', 'unavailable-proxy', 'unknown']);
 const ALLOWED_FAILURE_CODES = new Set([
@@ -203,7 +203,8 @@ function sanitizeCrashText(value, maxLength = 2000) {
   if (typeof value !== 'string' || !value) return '';
   let text = value;
   // Redact URLs (including credentials, query tokens, hosts)
-  text = text.replace(/\b(?:https?|rtsp|rtmp|mms|udp|rtp|file):\/\/[^\s'"<>)}\]]+/gi, '<redacted-url>');
+  text = text.replace(/\b(?:https?|rtsp|rtmp|mms|udp|rtp|file):\/\/[^\s"<>]+/gi, '<redacted-url>');
+  text = text.replace(/\/(?:live|timeshift|series|movie)\/[^\s"<>]+/gi, '<redacted-path>');
   // Redact email addresses
   text = text.replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, '<redacted-email>');
   // Redact Windows user home paths (e.g., C:\Users\John\...)
@@ -215,7 +216,7 @@ function sanitizeCrashText(value, maxLength = 2000) {
   // Redact IPv6 addresses
   text = text.replace(/\b(?:[0-9a-f]{0,4}:){3,7}[0-9a-f]{0,4}\b/gi, '<redacted-ip>');
   // Redact common credential key-value fragments
-  text = text.replace(/\b(token|password|passwd|pwd|secret|apikey|api_key|auth|authorization|key)\s*[:=]\s*[^\s,;'"&]+/gi, '$1=<redacted>');
+  text = text.replace(/\b(username|token|password|passwd|pwd|secret|apikey|api_key|auth|authorization|key)["']?\s*[:=]\s*(?:Bearer\s+)?(?:"(?:\\.|[^"\\])*"|'[^']*'|[^\s&]+)/gi, '$1=<redacted>');
   // Strip control characters except newlines and tabs
   text = text.replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g, '');
   return text.trim().slice(0, maxLength);

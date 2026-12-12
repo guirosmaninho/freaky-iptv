@@ -126,3 +126,99 @@ it('resolves the SQLite worker outside ASAR without changing ordinary developmen
   const developmentDirectory = path.join(os.tmpdir(), 'freaky-development', 'electron');
   assert.equal(resolveWorkerPath(developmentDirectory), path.join(developmentDirectory, 'dataWorker.cjs'));
 });
+
+it('keeps Xtream credentials out of SQLite and rejects unreadable or swapped snapshots', async () => {
+  const { root, store } = createStore();
+  await store.init();
+  const snapshot = { channels: [{ streamUrl: 'https://provider.invalid/live/testaccount/testpassword/5.ts' }] };
+  let key;
+  const wrap = input => { key = input; return 'v2:safeStorage:mock'; };
+  await store.setCache(snapshot, 'first', wrap);
+  assert.deepEqual(await store.getCache('first', () => key), snapshot);
+  assert.equal(await store.getCache('first'), null);
+  assert.equal(await store.getCache('first', () => Buffer.alloc(32).toString('base64')), null);
+  for (const file of fs.readdirSync(root)) {
+    assert.equal(fs.readFileSync(path.join(root, file)).includes('testpassword'), false);
+  }
+  const database = new DatabaseSync(path.join(root, 'freaky-iptv.sqlite'));
+  try {
+    database.exec("UPDATE kv_store SET key = 'cache:second' WHERE key = 'cache:first'");
+    assert.equal(await store.getCache('second', () => key), null);
+  } finally { database.close(); }
+});
+
+function mockOsStorage() {
+  const keys = new Map();
+  return {
+    encrypt(key) {
+      const wrapped = 'v2:safeStorage:' + keys.size;
+      keys.set(wrapped, key);
+      return wrapped;
+    },
+    decrypt: wrapped => keys.get(wrapped)
+  };
+}
+
+function assertCacheProtected(root) {
+  for (const file of fs.readdirSync(root)) {
+    assert.equal(fs.readFileSync(path.join(root, file)).includes('synthetic-private-token'), false, file);
+  }
+}
+
+it('never saves M3U snapshots in plaintext when credential storage fails', async () => {
+  const { root, store } = createStore();
+  const { encrypt, decrypt } = mockOsStorage();
+  await store.init();
+  const value = { channels: [{ streamUrl: 'https://provider.invalid/?token=synthetic-private-token' }] };
+  await store.setCache(value, 'legacy', encrypt);
+  await assert.rejects(store.setCache(value, 'legacy'), /Cache protection/);
+  await assert.rejects(store.setCache(value, 'legacy', key => key), /Cache protection/);
+  assert.deepEqual(await store.getCache('legacy', decrypt), value);
+  assertCacheProtected(root);
+  const info = await store.cacheInfo();
+  assert.ok(info.bytes > 0 && Date.parse(info.updatedAtUtc) > 0);
+  await store.clearCache();
+  assert.deepEqual(await store.cacheInfo(), { bytes: 0, updatedAtUtc: '' });
+});
+
+it('migrates active and inactive legacy M3U caches and scrubs SQLite and its WAL, rejecting plaintext Xtream', async () => {
+  const { root, store } = createStore();
+  await store.init();
+  const { encrypt, decrypt } = mockOsStorage();
+  const profiles = () => [{ id: 'legacy' }, { id: 'news', type: 'm3u' }, { id: 'other', type: 'xtream' }];
+  const cache = { channels: [{ streamUrl: 'synthetic-private-token'.repeat(2048) }] };
+  const db = new DatabaseSync(path.join(root, 'freaky-iptv.sqlite'));
+  const insert = db.prepare("INSERT INTO kv_store VALUES (?, ?, 'now')");
+  for (const name of ['cache', 'cache:news', 'cache:other']) insert.run(name, JSON.stringify(cache));
+  db.exec('PRAGMA wal_checkpoint(PASSIVE)');
+  db.close();
+  assert.equal(await store.getCache('legacy', decrypt), null);
+  await assert.rejects(store.migrateCaches(profiles, () => { throw new Error('Locked'); }), /Locked/);
+  await store.migrateCaches(profiles, encrypt);
+  assert.deepEqual(await store.getCache('legacy', decrypt), cache);
+  assert.deepEqual(await store.getCache('news', decrypt), cache);
+  assert.equal(await store.getCache('other', decrypt), null);
+  await store.migrateCaches(() => assert.fail('migration must be idempotent'), encrypt);
+  assertCacheProtected(root);
+});
+
+it('imports snapshot.json directly into encrypted storage and retries after a locked keychain', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'freaky-cache-import-'));
+  roots.push(root);
+  const legacyCacheFile = path.join(root, 'snapshot.json');
+  const snapshot = { channels: [{ streamUrl: 'synthetic-private-token' }] };
+  fs.writeFileSync(legacyCacheFile, JSON.stringify(snapshot));
+  const store = createDataStore({ dataDir: root, legacyCacheFile });
+  stores.push(store);
+  await store.init();
+  const { encrypt, decrypt } = mockOsStorage();
+  const profiles = () => [{ id: 'legacy' }];
+  await assert.rejects(store.migrateCaches(profiles), /Cache protection/);
+  assert.ok(fs.existsSync(legacyCacheFile));
+  await store.close();
+  await store.init();
+  await store.migrateCaches(profiles, encrypt);
+  assert.deepEqual(await store.getCache('legacy', decrypt), snapshot);
+  assert.equal(fs.existsSync(legacyCacheFile), false);
+  assertCacheProtected(root);
+});

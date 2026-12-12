@@ -21,8 +21,8 @@ test('expands a recording inside its own card instead of inserting a duplicate p
 
 test('keeps the recording preview flush with the card and retries short files from the first frame', () => {
   const css = readProjectFile('src/index.css');
-  const main = readProjectFile('main.cjs');
+  const library = readProjectFile('electron/recordingLibrary.cjs');
 
   assert.match(css, /\.recording-card-main \{[^}]*justify-content: flex-start;/s);
-  assert.match(main, /for \(const seekSeconds of \['2', '0'\]\)/);
+  assert.match(library, /for \(const seekSeconds of \['2', '0'\]\)/);
 });

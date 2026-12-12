@@ -5,15 +5,26 @@
   min-height: 0;
   height: 100%;
   margin: 0 auto;
-  padding: 8px 4px 12px !important;
+  padding: 0 !important;
   gap: 16px !important;
   overflow: hidden;
 }
 
-.app-main-surface--compact-player .settings-page.settings-page--grouped {
-  height: calc(100% - 180px);
-  padding-bottom: 12px !important;
+/* Let fields pass behind the glass, with enough scroll range to clear it. */
+.app-main-surface--compact-player .settings-category-panel {
+  --player-clearance: calc(var(--compact-player-height) + var(--compact-player-bottom));
+  padding-bottom: var(--player-clearance);
+  scroll-padding-bottom: var(--player-clearance);
 }
+
+@media (prefers-reduced-transparency: no-preference) {
+  .app-main-surface:has(.settings-page) .player-shell--compact:not([data-glass-ready]) {
+    background-color: rgba(15, 18, 26, 0.52);
+    backdrop-filter: blur(3px) saturate(135%);
+  }
+}
+
+.settings-page--grouped .settings-header { align-items: center; }
 
 .settings-workspace {
   display: grid;
@@ -28,6 +39,8 @@
 .settings-category-nav {
   display: flex;
   flex-direction: column;
+  max-height: 100%;
+  overflow-y: auto;
   gap: 5px;
 }
 
@@ -61,7 +74,8 @@
   gap: 16px;
   min-height: 0;
   max-height: 100%;
-  padding: 0 4px 12px;
+  padding: 0 4px;
+  border-radius: 16px;
   overflow-y: auto;
   scrollbar-gutter: stable;
 }
@@ -71,7 +85,6 @@
 .settings-page--grouped .settings-group-heading h3 { font-size: 18px !important; }
 .settings-page--grouped .settings-group-heading p { margin: 4px 0 0; line-height: 1.5; }
 .settings-page--grouped .appearance-segmented { align-self: flex-start; flex-wrap: wrap; }
-.settings-page--grouped .settings-save-bar { bottom: 0; margin-top: auto; }
 .settings-page--grouped .settings-field > span { flex-wrap: wrap; }
 .settings-page--grouped .settings-backup-fields { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
 .settings-page--grouped .settings-backup-fields button { min-height: 42px; }

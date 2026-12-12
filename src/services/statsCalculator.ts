@@ -32,6 +32,8 @@ export interface DayBar {
 }
 
 export interface ComputedStats {
+  /** Clipped data for the local dashboard. Only shareCard is exported. */
+  sessions: NormalizedWatchSession[];
   totalWatchTime: string;
   monthWatchTime: string;
   totalDataFormatted: string;
@@ -173,12 +175,19 @@ export function computeStats(sessions: WatchSession[], options: ComputeStatsOpti
     .map(session => clipSessionToRange(session, rangeStartMs, rangeEndMs))
     .filter((session): session is NormalizedWatchSession => session !== null);
 
-  const sharingStart = startOfLocalDay(new Date(now.getFullYear(), now.getMonth(), now.getDate() - 364)).getTime();
-  const sharingEnd = endOfLocalDay(now).getTime();
+  const sharingEnd = Number.isFinite(rangeEndMs) ? rangeEndMs - 1 : endOfLocalDay(now).getTime();
+  const rollingStart = startOfLocalDay(new Date(sharingEnd));
+  rollingStart.setDate(rollingStart.getDate() - 364);
+  // An explicit end date alone includes the full retained history up to that
+  // date. With no date controls selected the card still covers 365 local days.
+  const firstMs = Number.isFinite(rangeEndMs) && !Number.isFinite(rangeStartMs)
+    ? validSessions.reduce((first, row) => Math.min(first, row.statStartMs), sharingEnd)
+    : rollingStart.getTime();
+  const sharingStart = Number.isFinite(rangeStartMs) ? rangeStartMs : startOfLocalDay(new Date(firstMs)).getTime();
   const shareSessions = allValidSessions
-    .map(session => clipSessionToRange(session, sharingStart, sharingEnd))
+    .map(session => clipSessionToRange(session, sharingStart, sharingEnd + 1))
     .filter((session): session is NormalizedWatchSession => session !== null);
-  const shareCard = buildStatsCardData(shareSessions, sharingStart, sharingEnd, now);
+  const shareCard = buildStatsCardData(shareSessions, sharingStart, sharingEnd, heatmapReference);
 
   if (validSessions.length === 0) {
     const emptyHeatmap = buildHeatmap([], heatmapReference);
@@ -186,6 +195,7 @@ export function computeStats(sessions: WatchSession[], options: ComputeStatsOpti
     const emptyDayBars = buildDayBars([]);
 
     return {
+      sessions: validSessions,
       totalWatchTime: '0h 0m',
       monthWatchTime: '0h 0m',
       totalDataFormatted: '0 MB',
@@ -272,6 +282,7 @@ export function computeStats(sessions: WatchSession[], options: ComputeStatsOpti
     : 0;
 
   return {
+    sessions: validSessions,
     totalWatchTime: formatDuration(totalDurationMs),
     monthWatchTime: formatDuration(currentMonthDurationMs),
     totalDataFormatted: formatBytes(totalBytes),
@@ -402,7 +413,9 @@ function buildHourBars(sessions: NormalizedWatchSession[]): HourBar[] {
 
   return Array.from({ length: 24 }, (_, hour) => {
     const ms = byHour[hour];
-    const label = hour === 0 ? '12AM' : hour < 12 ? `${hour}AM` : hour === 12 ? '12PM' : `${hour - 12}PM`;
+    const label = getLocale() === 'pt-PT'
+      ? `${String(hour).padStart(2, '0')}:00`
+      : `${hour % 12 || 12} ${hour < 12 ? 'AM' : 'PM'}`;
     return {
       hour,
       label,
@@ -443,7 +456,7 @@ function buildHeatmap(sessions: NormalizedWatchSession[], now: Date): { cells: H
   startDate.setDate(startDate.getDate() - 370);
 
   const startMonth = MONTH_YEAR_FORMATTER.format(startDate);
-  const endMonth = MONTH_YEAR_FORMATTER.format(endDate);
+  const endMonth = MONTH_YEAR_FORMATTER.format(now);
   const durationMap: Record<string, number> = {};
 
   for (const session of sessions) {
@@ -458,7 +471,8 @@ function buildHeatmap(sessions: NormalizedWatchSession[], now: Date): { cells: H
   const cells: HeatCell[] = [];
   const currentDate = new Date(startDate);
 
-  while (currentDate <= endDate) {
+  // Keep the last column partial so days past the selected date cannot receive focus.
+  while (currentDate <= now) {
     const dateKey = toLocalDateKey(currentDate);
     const mins = durationMap[dateKey] || 0;
     const intensity = mins > 0 ? 0.2 + 0.8 * (mins / max) : 0;
@@ -546,6 +560,7 @@ function clipSessionToRange(
     statStartMs: clippedStart,
     statEndMs: clippedEnd,
     statDurationMs: clippedDuration,
+    bufferingDurationMs: Math.round((session.bufferingDurationMs || 0) * clippedDuration / session.statDurationMs),
     statBytes: proportionalBytes(session, clippedDuration)
   };
 }
@@ -625,12 +640,15 @@ export function formatDuration(ms: number): string {
 
 export function formatBytes(bytes: number): string {
   if (bytes <= 0) return '0 MB';
+  const format = (value: number, digits: number) => value.toLocaleString(getLocale(), {
+    minimumFractionDigits: digits, maximumFractionDigits: digits
+  });
   const gb = bytes / (1024 * 1024 * 1024);
-  if (gb >= 1.0) return `${gb.toFixed(2)} GB`;
+  if (gb >= 1.0) return `${format(gb, 2)} GB`;
   const mb = bytes / (1024 * 1024);
-  if (mb >= 1.0) return `${mb.toFixed(1)} MB`;
+  if (mb >= 1.0) return `${format(mb, 1)} MB`;
   const kb = bytes / 1024;
-  return `${kb.toFixed(0)} KB`;
+  return `${format(kb, 0)} KB`;
 }
 
 function formatSessionDateTime(value: string): string {

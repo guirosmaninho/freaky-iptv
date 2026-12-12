@@ -27,7 +27,7 @@ const ALLOWED_AUDIO_CODECS = new Set(['aac', 'ac3', 'eac3', 'opus', 'mp3', 'othe
 const ALLOWED_FPS_BUCKETS = new Set(['<=25', '30', '50', '60+', 'unknown']);
 const ALLOWED_ADAPTIVE_LEVELS = new Set([0, 1, 2]);
 const ALLOWED_STREAM_MODES = new Set([
-  'native', 'hls', 'mpegts', 'mpegts-relay', 'direct', 'proxy-copy', 'proxy-hardware', 'copy', 'hardware', 'automatic', 'unknown'
+  'native', 'hls', 'mpegts', 'mpegts-relay', 'direct', 'ffmpeg', 'libvlc', 'proxy-copy', 'proxy-hardware', 'copy', 'hardware', 'automatic', 'unknown'
 ]);
 const ALLOWED_BYTES_SOURCES = new Set(['network', 'proxy', 'direct-estimate', 'unavailable-proxy', 'unknown']);
 const ALLOWED_FAILURE_CODES = new Set([

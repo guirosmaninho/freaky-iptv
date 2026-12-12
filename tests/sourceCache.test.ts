@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { emptyGuide, restoreSourceCache, retainMissingSchedules, sourceRefreshNeeds } from '../src/services/sourceCache';
+import { emptyGuide, guideRefreshFailure, restoreSourceCache, retainMissingSchedules, sourceRefreshNeeds } from '../src/services/sourceCache';
 import { sha256Short } from '../src/services/utils';
 import type { CacheSnapshot, Channel, EPGProgram } from '../src/types';
 
@@ -60,4 +60,47 @@ test('restores legacy local-time listings to UTC and reorders mixed schedules fo
   assert.deepEqual(restored.guide.programsByChannel.news.map(entry => entry.startUtc), [iso(-0.5), iso(0)]);
   assert.equal(restored.guideEndsAtMs, now + 3600000);
   assert.equal(local.startUtc, iso(-1));
+});
+
+test('partial feeds preserve only missing catch-up entries inside each channel archive window', () => {
+  const previous = emptyGuide();
+  const incoming = emptyGuide();
+  const channels = [1, 3].map(days => ({
+    id: 'stream-' + days, name: 'Channel ' + days, streamId: String(days),
+    tvgId: String(days), tvArchive: 1, tvArchiveDuration: days
+  } as Channel));
+  for (const id of ['1', '3', '4']) {
+    previous.programsByChannel[id] = [
+      programme(id, -26, -25), programme(id, -24, -23), programme(id, -22, -21),
+      programme(id, -22, -21), programme(id, -1, 1)
+    ];
+  }
+  incoming.programsByChannel['1'] = [{ ...programme('1', -22, -21), title: 'Corrected' }, programme('1', 0, 1)];
+  const result = retainMissingSchedules(incoming, previous, now, channels);
+  assert.deepEqual(result.programsByChannel['1'].map(item => item.startUtc), [iso(-24), iso(-22), iso(0)]);
+  assert.equal(result.programsByChannel['1'][1].title, 'Corrected');
+  assert.deepEqual(result.programsByChannel['3'].map(item => item.startUtc), [iso(-26), iso(-24), iso(-22), iso(-1)]);
+  assert.deepEqual(result.programsByChannel['4'].map(item => item.startUtc), [iso(-1)]);
+  assert.equal(incoming.programsByChannel['1'].length, 2);
+  assert.equal(previous.programsByChannel['3'].length, 5);
+});
+
+test('does not attach old archive history to a different channel reusing its guide ID', () => {
+  const previous = emptyGuide();
+  previous.displayNames.news = 'News';
+  previous.programsByChannel.news = [programme('news', -6, -5)];
+  const incoming = emptyGuide();
+  incoming.displayNames.news = 'Different';
+  incoming.programsByChannel.news = [programme('news', -1, 1)];
+  const channels = [{ id: 'stream', name: 'News', streamId: '5', tvgId: 'news', tvArchive: 1, tvArchiveDuration: 1 } as Channel];
+  assert.equal(retainMissingSchedules(incoming, previous, now, channels), incoming);
+});
+
+test('guide errors explain common failures without displaying upstream secrets', () => {
+  for (const [failure, expected] of [['ECONNRESET', 'closed'], ['ETIMEDOUT', 'timed out'],
+    ['XML parsing error', 'invalid XMLTV'], ['HTTP 403', 'denied'], ['other', 'failed']]) {
+    const text = guideRefreshFailure(new Error(failure + ' https://example.invalid/path?password=secret'));
+    assert.ok(text.includes(expected));
+    assert.doesNotMatch(text, /example|secret|password/);
+  }
 });

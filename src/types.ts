@@ -1,4 +1,13 @@
+import type { PlaybackOptions } from './services/playbackOptions';
+
 export interface Channel {
+  streamId?: string;
+  epgChannelId?: string;
+  categoryId?: string;
+  tvArchive?: 0 | 1;
+  tvArchiveDuration?: number;
+  archive?: EPGProgram;
+  resumeSeconds?: number;
   id: string;
   tvgId: string;
   name: string;
@@ -148,14 +157,29 @@ export type TelemetryFeatureEvent =
   | 'release-notes-viewed'
   | 'diagnostics-exported';
 
+export interface XtreamAccount {
+  status: string;
+  expDate: number | null;
+  maxConnections: number;
+  activeCons: number;
+  timezone: string;
+}
+
 export interface PlaylistSource {
+  type?: 'm3u' | 'xtream';
+  serverUrl?: string;
+  username?: string;
+  password?: string;
+  container?: 'ts' | 'm3u8';
+  account?: XtreamAccount;
+  epgOverride?: string;
   id: string;
   name: string;
   playlistUrl: string;
   epgUrl: string;
 }
 
-export interface AppSettings {
+export interface AppSettings extends Partial<PlaybackOptions> {
   playlistUrl: string;
   epgUrl: string;
   playlists?: PlaylistSource[];
@@ -263,7 +287,7 @@ export interface AvailableReview {
 }
 
 export interface PlaybackAttempt {
-  engine: 'native' | 'hls' | 'mpegts' | 'proxy-copy' | 'proxy-hardware';
+  engine: 'native' | 'hls' | 'mpegts' | 'proxy-copy' | 'proxy-hardware' | 'libvlc';
   startedAtUtc: string;
   durationMs?: number;
   result: 'pending' | 'playing' | 'failed';
@@ -334,6 +358,7 @@ export interface CacheSnapshot {
 }
 
 export interface WatchSession {
+  isArchive?: boolean;
   sessionId?: string;
   channelId: string;
   canonicalChannelId?: string;
@@ -524,8 +549,8 @@ declare global {
     listRecordings: () => Promise<RecordingEntry[]>;
     getRecordingPlaybackUrl: (id: string) => Promise<{ ok: boolean; url?: string; error?: string }>;
     getRecordingThumbnail: (id: string) => Promise<{ ok: boolean; dataUrl?: string; error?: string }>;
-    startRecordingPlayback: (id: string) => Promise<{ ok: boolean; url?: string; error?: string }>;
-    renameRecording: (request: { id: string; name: string }) => Promise<{ ok: boolean; error?: string }>;
+    startRecordingPlayback: (id: string, position?: number) => Promise<{ ok: boolean; url?: string; error?: string }>;
+    renameRecording: (request: { id: string; name: string }) => Promise<{ ok: boolean; id?: string; error?: string }>;
     deleteRecording: (id: string) => Promise<{ ok: boolean; error?: string }>;
     getDiagnostics: () => Promise<Record<string, unknown>>;
     exportDiagnostics: () => Promise<{ ok: boolean; canceled?: boolean }>;
@@ -538,12 +563,16 @@ declare global {
     recordTelemetryFeatureEvent: (feature: TelemetryFeatureEvent) => Promise<boolean>;
     reportTelemetryCrash: (crash: TelemetryCrashInput) => Promise<boolean>;
       onRecordingStateChange: (callback: (state: RecordingState) => void) => () => void;
+      testXtream: (source: PlaylistSource) => Promise<XtreamAccount>;
+      loadXtream: (sourceId: string) => Promise<{ channels: Channel[]; account: XtreamAccount }>;
+      xtreamArchiveUrl: (sourceId: string, streamId: string, startUtc: string, durationMinutes: number) => Promise<string>;
       downloadText: (url: string) => Promise<string>;
       fetchMediaArtwork: (url: string) => Promise<{ ok: boolean; dataUrl?: string; mimeType?: string }>;
-      startVlcProxy: (url: string, options?: { mode?: 'copy' | 'hardware'; relayId?: string | null }) => Promise<{ ok: boolean; url?: string; errorCode?: PlaybackFailureCode; error?: string }>;
-      stopVlcProxy: () => Promise<boolean>;
+      getPlaybackEngines: () => Promise<Array<'direct' | 'ffmpeg' | 'libvlc'>>;
+      startVlcProxy: (url: string, options?: { mode?: 'copy' | 'hardware' | 'libvlc'; relayId?: string | null }) => Promise<{ ok: boolean; url?: string; proxyId?: string; errorCode?: PlaybackFailureCode; error?: string }>;
+      stopVlcProxy: (proxyId?: string) => Promise<boolean>;
       getProxyTraffic: () => Promise<number>;
-      startPlaybackRelay: (url: string) => Promise<PlaybackRelayResult>;
+      startPlaybackRelay: (url: string, autoReconnect?: boolean) => Promise<PlaybackRelayResult>;
       stopPlaybackRelay: (relayId?: string | null) => Promise<boolean>;
       getPlaybackRelayTraffic: (relayId?: string | null) => Promise<number>;
       setPlaybackActive: (active: boolean) => Promise<boolean>;

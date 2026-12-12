@@ -148,6 +148,7 @@ test.beforeAll(async () => {
   });
   page = electronApp.windows()[0] || await electronApp.firstWindow();
   await page.waitForLoadState('domcontentloaded');
+  await page.clock.install();
   await seedApplication();
 });
 
@@ -162,6 +163,9 @@ test.afterAll(async () => {
 });
 
 test('renders the main screens at supported window sizes', async () => {
+  expect(
+    await electronApp.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].isVisible())
+  ).toBe(process.env.FREAKYIPTV_E2E_VISIBLE === '1');
   const greetingHero = page.locator('.home-greeting-hero');
   await expect(greetingHero).toBeVisible();
   await expect(greetingHero.getByRole('heading')).toBeVisible();
@@ -239,7 +243,7 @@ test('offers a manual update check in About on a development build', async () =>
 test('zaps with arrow keys, wraps channels, and preserves full app mode', async () => {
   await page.setViewportSize({ width: 1920, height: 1080 });
   await page.getByRole('button', { name: 'Live TV', exact: true }).click();
-  await page.getByRole('button', { name: 'Play News One' }).click();
+  await page.locator('.live-page').getByRole('button', { name: 'Play News One', exact: true }).click();
   await expect(page.locator('#player-container')).toBeVisible();
   await expect(page.getByRole('button', { name: 'Start recording' })).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'Take screenshot' })).toHaveCount(0);
@@ -359,11 +363,18 @@ test('zaps with arrow keys, wraps channels, and preserves full app mode', async 
 });
 
 test('enters native fullscreen and returns without losing playback', async () => {
+  test.skip(process.env.FREAKYIPTV_E2E_VISIBLE !== '1', 'Native fullscreen tests require FREAKYIPTV_E2E_VISIBLE=1.');
   await page.setViewportSize({ width: 1280, height: 720 });
   await revealHud(page);
   await page.locator('button[title="Fullscreen"]').click();
+  await expect(page.locator('.player-shell')).toHaveClass(/player-shell--fullscreen/);
   await expect.poll(() => electronApp.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].isFullScreen())).toBe(true);
-  await page.mouse.move(10, 10);
+  // The macOS window flag changes before the renderer receives enter-full-screen.
+  // Wait for that event to restart the HUD timer, then move away from the menu bar.
+  await expect(page.locator('.player-shell')).toHaveClass(/player-shell--fullscreen/);
+  await page.mouse.move(320, 240);
+  // Advance past the 2600 ms idle deadline before desktop input can restart it.
+  await page.clock.fastForward(2700);
   await expect(page.locator('.player-shell')).toHaveClass(/player-shell--controls-hidden/, { timeout: 5000 });
   await expect(page.locator('.player-video--immersive')).toHaveCSS('cursor', 'none');
   await page.mouse.move(640, 360);
@@ -375,15 +386,17 @@ test('enters native fullscreen and returns without losing playback', async () =>
 });
 
 test('stopping playback exits native fullscreen before removing the player', async () => {
+  test.skip(process.env.FREAKYIPTV_E2E_VISIBLE !== '1', 'Native fullscreen tests require FREAKYIPTV_E2E_VISIBLE=1.');
   await page.setViewportSize({ width: 1280, height: 720 });
   await page.getByRole('button', { name: 'Live TV', exact: true }).click();
-  await page.getByRole('button', { name: 'Play News One' }).click();
+  await page.locator('.live-page').getByRole('button', { name: 'Play News One', exact: true }).click();
   await expect(page.locator('.player-shell')).toBeVisible();
   await page.getByRole('button', { name: /Expand News One player/ }).click();
   await expect(page.locator('.player-shell')).toHaveClass(/player-shell--expanded/);
 
   await revealHud(page);
   await page.locator('button[title="Fullscreen"]').click();
+  await expect(page.locator('.player-shell')).toHaveClass(/player-shell--fullscreen/);
   await expect.poll(() => electronApp.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].isFullScreen())).toBe(true);
 
   await revealHud(page);
@@ -393,15 +406,110 @@ test('stopping playback exits native fullscreen before removing the player', asy
   await expect(page.locator('.player-shell')).toHaveCount(0);
 });
 
+test('collapses native fullscreen straight to the playback bar from either entry point', async () => {
+  test.skip(process.env.FREAKYIPTV_E2E_VISIBLE !== '1', 'Native fullscreen tests require FREAKYIPTV_E2E_VISIBLE=1.');
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await page.getByRole('button', { name: 'Live TV', exact: true }).click();
+  await page.locator('.live-page').getByRole('button', { name: 'Play News One', exact: true }).click();
+  const shell = page.locator('.player-shell');
+  const video = await page.locator('.player-video').elementHandle();
+  const nativeFullscreen = () => electronApp.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].isFullScreen());
+  await expect.poll(() => video.evaluate(element => element.currentTime)).toBeGreaterThan(0.1);
+  for (const expanded of [false, true]) {
+    if (expanded) await page.getByRole('button', { name: 'Expand News One player' }).click();
+    await page.locator('button[title="Fullscreen"]').click();
+    await expect(shell).toHaveClass(/player-shell--fullscreen/);
+    await expect.poll(nativeFullscreen).toBe(true);
+    await revealHud(page);
+    const position = await video.evaluate(element => element.currentTime);
+    await page.locator('button[title="Collapse player"]').click();
+    await expect.poll(nativeFullscreen).toBe(false);
+    await expect(shell).toHaveClass(/player-shell--compact/);
+    await expect(page.locator('.compact-details')).toBeVisible();
+    await expect.poll(() => video.evaluate(element =>
+      element.isConnected && !element.paused ? element.currentTime : 0)).toBeGreaterThan(position);
+  }
+  await page.locator('button[title="Stop playback"]').click();
+  await expect(shell).toHaveCount(0);
+});
+
+test('keeps the red stop button centered and the expanded utilities in the compact player', async () => {
+  await page.setViewportSize({ width: 1354, height: 720 });
+  await page.getByRole('button', { name: 'Live TV', exact: true }).click();
+  await page.locator('.live-page').getByRole('button', { name: 'Play News One', exact: true }).click();
+  const bar = page.locator('.compact-bar-inner');
+  const more = bar.getByRole('button', { name: 'More options' });
+  await expect(more).toBeVisible();
+  await expect(bar.getByRole('button', { name: 'Watch two channels' })).toBeHidden();
+  await expect(bar.getByRole('button', { name: 'Pause', exact: true })).toHaveCount(0);
+  await expect(bar.getByRole('button', { name: 'Rewind 10 seconds', exact: true })).toHaveCount(0);
+  const titles = (root, selector) => root.locator(selector)
+    .evaluateAll(buttons => buttons.map(button => button.title));
+  const compactTransport = await titles(bar, '.hud-transport > button');
+  const compactUtilities = await titles(bar, '.hud-utilities > button, .player-volume > button');
+  expect(compactTransport).toEqual(['Previous channel', 'Stop playback', 'Next channel']);
+  const stopCentered = root => root.evaluate(node => {
+    const shell = node.closest('.player-shell--compact') || node.closest('.hud-controls-shell');
+    const bounds = shell.getBoundingClientRect();
+    const stop = node.querySelector('.player-stop-button').getBoundingClientRect();
+    const buttonsFit = [...node.querySelectorAll('.hud-transport button[title], .hud-utilities button[title]')]
+      .filter(button => !button.closest('[popover]'))
+      .every(button => {
+        const box = button.getBoundingClientRect();
+        return box.width > 0 && box.left >= bounds.left && box.right <= bounds.right &&
+          box.top >= bounds.top && box.bottom <= bounds.bottom;
+      });
+    const stopCenter = stop.left + stop.width / 2;
+    const barCenter = bounds.left + bounds.width / 2;
+    return { buttonsFit, centerDelta: Math.abs(stopCenter - barCenter) };
+  });
+  for (const width of [1440, 1354, 1280, 1151, 1024, 680]) {
+    await page.setViewportSize({ width, height: 720 });
+    await expect(more).toBeInViewport();
+    await expect.poll(() => stopCentered(bar)).toEqual({ buttonsFit: true, centerDelta: expect.any(Number) });
+    const metrics = await stopCentered(bar);
+    expect(metrics.buttonsFit).toBe(true);
+    expect(metrics.centerDelta).toBeLessThanOrEqual(1.5);
+  }
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await more.click();
+  const menu = bar.getByRole('group', { name: 'More options' });
+  await expect(menu).toBeInViewport();
+  const actions = await menu.getByRole('button').allTextContents();
+  await menu.getByRole('button', { name: 'Playback statistics' }).click();
+  await expect(page.locator('.player-stats-panel')).toBeInViewport();
+  await page.getByRole('button', { name: 'Close playback statistics' }).click();
+  await bar.getByRole('button', { name: 'Expand Player' }).click();
+  const hud = page.locator('.hud-controls-shell');
+  await expect(hud).toBeVisible();
+  for (const width of [1440, 1280, 1024, 680]) {
+    await page.setViewportSize({ width, height: 720 });
+    await revealHud(page);
+    const metrics = await stopCentered(hud);
+    expect(metrics.buttonsFit).toBe(true);
+    expect(metrics.centerDelta).toBeLessThanOrEqual(1.5);
+  }
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await revealHud(page);
+  expect(await titles(hud, '.hud-utilities > button, .player-volume > button'))
+    .toEqual([...compactUtilities.slice(0, -1), 'Collapse player']);
+  await expect(hud.getByRole('button', { name: 'Pause', exact: true })).toBeEnabled();
+  await hud.getByRole('button', { name: 'More options' }).click();
+  await expect(hud.getByRole('group', { name: 'More options' }).getByRole('button')).toHaveText(actions);
+  await page.keyboard.press('Escape');
+  await hud.locator('button[title="Stop playback"]').click();
+});
+
 test('captures the video frame to disk and clipboard', async () => {
   await page.setViewportSize({ width: 1920, height: 1080 });
   await page.getByRole('button', { name: 'Live TV', exact: true }).click();
-  await page.getByRole('button', { name: 'Play News One' }).click();
+  await page.locator('.live-page').getByRole('button', { name: 'Play News One', exact: true }).click();
   await expect(page.locator('.player-shell')).toBeVisible();
   await page.getByRole('button', { name: /Expand News One player/ }).click();
   await expect(page.locator('.player-shell')).toHaveClass(/player-shell--expanded/);
 
   await revealHud(page);
+  await page.getByRole('button', { name: 'More options' }).click();
   await page.getByRole('button', { name: 'Take screenshot' }).click();
   await expect(page.locator('.player-media-notice')).toContainText('Screenshot');
   await expect.poll(() => fs.readdirSync(mediaDirectory).filter((name) => name.endsWith('.png')).length).toBe(1);
@@ -465,12 +573,15 @@ test('builds a reserve after separate playback interruptions', async () => {
 
 test('records and gracefully finalizes a source MKV', async () => {
   await revealHud(page);
+  const more = page.getByRole('button', { name: 'More options' });
+  await more.click();
   await page.getByRole('button', { name: 'Start recording' }).click();
-  await expect(page.getByRole('button', { name: 'Stop recording' })).toBeVisible();
+  await expect(more.locator('.player-record-dot')).toBeVisible();
   await page.waitForTimeout(1500);
   await revealHud(page);
+  await more.click();
   await page.getByRole('button', { name: 'Stop recording' }).click();
-  await expect(page.getByRole('button', { name: 'Start recording' })).toBeVisible({ timeout: 8000 });
+  await expect(more.locator('.player-record-dot')).toBeHidden({ timeout: 8000 });
   await expect.poll(() => fs.readdirSync(mediaDirectory).filter((name) => name.endsWith('.mkv')).length).toBe(1);
   await expect(page.locator('.player-media-notice')).toHaveText('MKV recording saved.');
   const file = fs.readdirSync(mediaDirectory).find((name) => name.endsWith('.mkv'));
@@ -488,7 +599,7 @@ test('creates a fixed-size statistics card and copies it to the clipboard', asyn
 });
 
 test('presents overlapping seasonal reviews in priority order', async () => {
-  await page.clock.install({ time: new Date('2023-01-01T09:00:00.000Z') });
+  await page.clock.setSystemTime(new Date('2023-01-01T09:00:00.000Z'));
   const reviewHistory = [
     {
       sessionId: 'annual-session',
@@ -547,7 +658,7 @@ test('presents overlapping seasonal reviews in priority order', async () => {
 
   await expect(page.getByRole('button', { name: 'Year Review', exact: true })).toHaveClass(/sidebar-year-review--highlighted/);
   await page.getByRole('button', { name: 'Live TV', exact: true }).click();
-  await page.getByRole('button', { name: 'Play News One' }).click();
+  await page.locator('.live-page').getByRole('button', { name: 'Play News One', exact: true }).click();
   await expect(page.locator('.player-shell--compact')).toBeVisible();
   await page.getByRole('button', { name: 'Home', exact: true }).click();
   await page.getByRole('button', { name: /Open Year Review/ }).click();
@@ -592,6 +703,7 @@ test('plays two channels independently and lets the viewer choose the audio', as
   const primary = page.getByLabel('News One live video', { exact: true });
   await expect.poll(() => primary.evaluate(video => video.currentTime)).toBeGreaterThan(0.1);
 
+  await page.getByRole('button', { name: 'More options', exact: true }).click();
   await page.getByRole('button', { name: 'Watch two channels', exact: true }).click();
   const secondChannel = page.getByRole('combobox', { name: 'Second channel', exact: true });
   await page.getByRole('searchbox', { name: 'Search for a second channel' }).fill('sport');
@@ -624,7 +736,8 @@ test('plays two channels independently and lets the viewer choose the audio', as
   await page.setViewportSize({ width: 680, height: 600 });
   await page.reload();
   await page.getByRole('button', { name: 'TV em direto', exact: true }).click();
-  await page.getByRole('button', { name: 'Reproduzir News One', exact: true }).click();
+  await page.locator('.live-page').getByRole('button', { name: 'Reproduzir News One', exact: true }).click();
+  await page.getByRole('button', { name: 'Mais opções', exact: true }).click();
   await page.getByRole('button', { name: 'Ver dois canais lado a lado', exact: true }).click();
   await page.getByRole('combobox', { name: 'Segundo canal', exact: true }).selectOption({ label: 'Sport Two' });
   await expect(page.getByRole('button', { name: 'Fechar vista lado a lado' })).toBeInViewport();

@@ -51,6 +51,15 @@ const getProgramTimes = (program: EPGProgram): ProgramTimeRange => {
   return times;
 };
 
+export function getProgrammeMinutes(program: EPGProgram, nowMs: number) {
+  const { startMs, stopMs } = getProgramTimes(program);
+  if (!(startMs <= nowMs && nowMs < stopMs)) return null;
+  return {
+    duration: Math.ceil((stopMs - startMs) / 60_000),
+    remaining: Math.ceil((stopMs - nowMs) / 60_000)
+  };
+}
+
 const getProgramScheduleIndex = (programs: EPGProgram[]): ProgramScheduleIndex => {
   const cached = programScheduleCache.get(programs);
   if (cached?.length === programs.length) return cached;

@@ -400,6 +400,8 @@ function proportionalTelemetry(slice: ReviewSlice, value: number): number {
 }
 
 function formatStreamMode(value: string): string {
+  if (value === 'ffmpeg') return 'FFmpeg';
+  if (value === 'libvlc') return 'LibVLC';
   return value
     .replace(/^proxy-/, '')
     .split('-')

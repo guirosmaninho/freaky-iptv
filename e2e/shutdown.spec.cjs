@@ -21,7 +21,6 @@ for (const mode of ['normal', 'recording', 'missing-ack', 'dirty-cancel']) {
         const root = ${JSON.stringify(root)};
         const mark = name => { fs.writeFileSync(root + '/' + name, 'ok'); fs.appendFileSync(root + '/phases', Date.now() + ' ' + name + '\\n'); };
         app.on('before-quit', () => mark('before-quit'));
-        app.on('will-quit', () => mark('will-quit'));
         app.on('browser-window-created', (_event, window) => {
           window.on('closed', () => mark('window-closed'));
           window.webContents.on('will-prevent-unload', () => mark('unload-prevented'));
@@ -84,7 +83,16 @@ for (const mode of ['normal', 'recording', 'missing-ack', 'dirty-cancel']) {
       let stderr = '';
       child.stderr.on('data', chunk => { stderr += chunk; });
       const result = await new Promise((resolve, reject) => {
-        const timer = setTimeout(() => reject(new Error(`App failed to quit: ${stderr} Phases: ${fs.existsSync(path.join(root, 'phases')) ? fs.readFileSync(path.join(root, 'phases'), 'utf8') : 'none'}`)), 15000);
+        const fail = () => reject(new Error(`App failed to quit: ${stderr} Phases: ${fs.existsSync(path.join(root, 'phases')) ? fs.readFileSync(path.join(root, 'phases'), 'utf8') : 'none'}`));
+        // Keep the handshake deadline. macOS can spend additional time tearing
+        // down Chromium after will-quit, including after the 8s missing-ack path.
+        let timer = setTimeout(() => {
+          if (process.platform === 'darwin' && fs.existsSync(path.join(root, 'will-quit'))) {
+            timer = setTimeout(fail, 15_000);
+          } else {
+            fail();
+          }
+        }, 15_000);
         child.once('error', error => { clearTimeout(timer); reject(error); });
         child.once('exit', (code, signal) => { clearTimeout(timer); resolve({ code, signal }); });
       });

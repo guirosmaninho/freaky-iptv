@@ -12,21 +12,9 @@ export const classifyPlaybackFailure = (message: string): PlaybackFailureCode =>
   return 'unknown';
 };
 
-export const redactPlaybackDiagnostic = (input: string) => {
-  return input.replace(/https?:\/\/[^\s]+/gi, raw => {
-    try {
-      const url = new URL(raw);
-      url.username = '';
-      url.password = '';
-      for (const key of url.searchParams.keys()) {
-        if (/token|key|auth|pass|user|credential|signature/i.test(key)) url.searchParams.set(key, 'REDACTED');
-      }
-      return url.toString();
-    } catch {
-      return '[REDACTED URL]';
-    }
-  });
-};
+export const redactPlaybackDiagnostic = (input: string) => input
+  .replace(/https?:\/\/[^\s"']+/gi, '[REDACTED URL]')
+  .replace(/\b(username|password|token|key|auth|signature)=[^&\s"']+/gi, '$1=REDACTED');
 
 export const playbackFailureMessage = (code: PlaybackFailureCode) => {
   const messages: Record<PlaybackFailureCode, string> = {

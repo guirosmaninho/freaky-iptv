@@ -32,4 +32,4 @@ networks:
     driver: bridge
   ingress:
     external: true
-    name: ${FREAKY_INGRESS_NETWORK:-guirosmaninho-website_guirosmaninho}
+    name: ${FREAKY_INGRESS_NETWORK:-ingress}

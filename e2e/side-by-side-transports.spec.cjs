@@ -71,6 +71,7 @@ test('keeps HLS playing when the second channel switches from MPEG-TS to HLS', a
     await expect.poll(() => primary.evaluate(video => video.currentTime)).toBeGreaterThan(0.25);
     const elapsed = await primary.evaluate(video => video.currentTime);
 
+    await page.getByRole('button', { name: 'More options', exact: true }).click();
     await page.getByRole('button', { name: 'Watch two channels', exact: true }).click();
     const picker = page.getByRole('combobox', { name: 'Second channel', exact: true });
     const transportFetched = page.waitForResponse(response => response.url() === `${origin}/direct.ts` && response.ok());

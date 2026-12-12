@@ -68,20 +68,19 @@ describe('Windows distribution contract', () => {
 
   it('builds branded x64 portable and assisted-installer artifacts', () => {
     assert.equal(packageJson.name, 'freaky-iptv');
-    assert.equal(packageJson.version, '1.3.1');
+    assert.equal(packageJson.version, '1.3.2');
     assert.equal(typeof packageJson.author === 'string' ? packageJson.author : packageJson.author?.name, 'Freaky IPTV');
     assert.equal(packageJson.build.appId, 'com.guiro.freakyiptv');
     assert.equal(packageJson.build.productName, 'Freaky IPTV');
     assert.equal(packageJson.build.executableName, 'Freaky IPTV');
     assert.equal(packageJson.build.win.icon, 'build-resources/cat_icon.ico');
     assert.equal(packageJson.scripts.build, 'npm run build:win');
-    assert.match(packageJson.scripts['build:win'], /npm run prepare:windows-icon/);
+    assert.match(packageJson.scripts['stage:win'], /npm run prepare:windows-icon/);
     assert.match(packageJson.scripts['prepare:windows-icon'], /create-windows-icon\.cjs/);
     assert.deepEqual(packageJson.build.win.target, [
       { target: 'nsis', arch: ['x64'] },
       { target: 'portable', arch: ['x64'] }
     ]);
-    assert.equal(packageJson.build.win.forceCodeSigning, false);
     assert.equal(packageJson.build.nsis?.oneClick, false);
     assert.equal(packageJson.build.nsis?.artifactName, 'Freaky-IPTV-Setup-${version}-${arch}.${ext}');
     assert.equal(packageJson.build.portable?.artifactName, 'Freaky-IPTV-${version}-Portable-${arch}.${ext}');
@@ -97,8 +96,8 @@ describe('Windows distribution contract', () => {
     assert.match(packageJson.scripts['release:win'], /npm run lint/);
     assert.match(packageJson.scripts['release:win'], /npm run build/);
     assert.match(packageJson.scripts['release:win'], /playwright test/);
-    assert.match(packageJson.scripts['release:win'], /electron-builder --win/);
-    assert.match(packageJson.scripts['release:win'], /npm run verify:package:win/);
+    assert.match(packageJson.scripts['pack:win'], /electron-builder --win/);
+    assert.match(packageJson.scripts['pack:win'], /npm run verify:package:win/);
     const documentation = readProjectFile('DISTRIBUTION.md');
     assert.match(documentation, /CSC_LINK/);
     assert.match(documentation, /CSC_KEY_PASSWORD/);
@@ -138,7 +137,9 @@ describe('Windows distribution contract', () => {
       const cssFiles = readdirSync(assetDirectory).filter(fileName => fileName.endsWith('.css'));
       assert.ok(cssFiles.length > 0, 'Expected at least one production stylesheet');
 
-      const sourceCss = ['src/index.css', 'src/navigation.css', 'src/settings.css', 'src/app-ui.css'].map(readProjectFile).join('\n');
+      const sourceCss = readdirSync(join(process.cwd(), 'src'), { recursive: true, encoding: 'utf8' })
+        .filter(file => file.endsWith('.css'))
+        .map(file => readProjectFile(join('src', file))).join('\n');
       const productionCss = cssFiles.map(file => readFileSync(join(assetDirectory, file), 'utf8')).join('');
       assert.ok(
         Buffer.byteLength(productionCss) < Buffer.byteLength(sourceCss) * 0.85,

@@ -239,7 +239,7 @@ describe('Cloudflare Access verification and telemetry server', () => {
           kind: 'renderer-error',
           name: 'TypeError',
           message: 'Failed https://user:secret@provider.test/live.m3u',
-          stack: 'at /Users/guirosmaninho/app.js:10:2',
+          stack: 'at /Users/exampleuser/app.js:10:2',
           appVersion: '1.2.3',
           platform: 'darwin',
           arch: 'arm64'
@@ -315,7 +315,7 @@ describe('Cloudflare Access verification and telemetry server', () => {
       assert.equal(featureNames.has('sidebar_collapsed'), true);
       assert.equal(overview.recentCrashes.length, 1);
       assert.doesNotMatch(overview.recentCrashes[0].message, /secret|provider\.test/);
-      assert.doesNotMatch(overview.recentCrashes[0].stackSample, /guirosmaninho/);
+      assert.doesNotMatch(overview.recentCrashes[0].stackSample, /exampleuser/);
 
       // Dismiss crash requires custom admin header
       const noHeaderDel = await fetch(`${srv.baseUrl}/api/v1/admin/crashes/abcdef0123456789`, {

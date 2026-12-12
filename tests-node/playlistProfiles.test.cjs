@@ -60,13 +60,15 @@ it('keeps independent snapshots and clears all playlist caches when requested', 
   const store = createDataStore({ dataDir: dir });
   try {
     await store.init();
-    await store.setCache({ channels: ['legacy'] });
-    await store.setCache({ channels: ['sports'] }, 'sports');
-    assert.deepEqual(await store.getCache(), { channels: ['legacy'] });
-    assert.deepEqual(await store.getCache('sports'), { channels: ['sports'] });
+    const wrap = key => `v2:safeStorage:${obfuscate(key)}`;
+    const unwrap = value => decode(value.slice('v2:safeStorage:'.length));
+    await store.setCache({ channels: ['legacy'] }, undefined, wrap);
+    await store.setCache({ channels: ['sports'] }, 'sports', wrap);
+    assert.deepEqual(await store.getCache(undefined, unwrap), { channels: ['legacy'] });
+    assert.deepEqual(await store.getCache('sports', unwrap), { channels: ['sports'] });
     await store.clearCache();
-    assert.equal(await store.getCache(), null);
-    assert.equal(await store.getCache('sports'), null);
+    assert.equal(await store.getCache(undefined, unwrap), null);
+    assert.equal(await store.getCache('sports', unwrap), null);
   } finally {
     await store.close();
     await rm(dir, { recursive: true, force: true });

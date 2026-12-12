@@ -4,6 +4,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const { _electron: electron } = require('playwright');
+const { extractArchive, verifyBundle } = require('./extract-macos-portable.cjs');
 
 const arch = process.argv[2];
 if (!['x64', 'arm64'].includes(arch)) throw new Error('Usage: node scripts/verify-macos-package.cjs <x64|arm64>');
@@ -22,20 +23,6 @@ function requireFile(filePath, minimumBytes = 1) {
   assert.ok(stats.size >= minimumBytes, `File is unexpectedly small: ${filePath}`);
 }
 
-function findPackagedApps(directory) {
-  const result = [];
-  const pending = [directory];
-  while (pending.length) {
-    const current = pending.pop();
-    for (const entry of fs.readdirSync(current, { withFileTypes: true })) {
-      const fullPath = path.join(current, entry.name);
-      if (entry.isDirectory() && entry.name.endsWith('.app')) result.push(fullPath);
-      if (entry.isDirectory()) pending.push(fullPath);
-    }
-  }
-  return result;
-}
-
 function assertArchitecture(filePath) {
   const result = spawnSync('file', ['-bL', filePath], { encoding: 'utf8' });
   assert.equal(result.status, 0, result.stderr || `Could not inspect ${filePath}`);
@@ -43,8 +30,13 @@ function assertArchitecture(filePath) {
 }
 
 function verifySignature(appBundle) {
-  const result = spawnSync('codesign', ['--verify', '--deep', '--strict', appBundle], { encoding: 'utf8' });
-  assert.equal(result.status, 0, result.stderr || result.error?.message || `Invalid code signature: ${appBundle}`);
+  verifyBundle(appBundle, packageJson.version, arch);
+  if (process.env.REQUIRE_CODE_SIGNING === 'true' || process.env.CSC_LINK) {
+    const gatekeeper = spawnSync('spctl', ['--assess', '--type', 'execute', '--verbose=4', appBundle], { encoding: 'utf8' });
+    assert.equal(gatekeeper.status, 0, gatekeeper.stderr || 'Gatekeeper rejected the signed app.');
+    const ticket = spawnSync('xcrun', ['stapler', 'validate', appBundle], { encoding: 'utf8' });
+    assert.equal(ticket.status, 0, ticket.stderr || 'Missing or invalid notarization ticket.');
+  }
 }
 
 async function detachDmg(mountRoot) {
@@ -73,21 +65,19 @@ async function verifyDmg() {
   try {
     const dmgApp = path.join(mountRoot, 'Freaky IPTV.app');
     verifySignature(dmgApp);
-    assertArchitecture(path.join(dmgApp, 'Contents', 'MacOS', 'Freaky IPTV'));
   } finally {
     await detachDmg(mountRoot);
     if (fs.existsSync(mountRoot)) fs.rmdirSync(mountRoot);
   }
 }
 
-function verifyZip() {
-  const extracted = fs.mkdtempSync(path.join(os.tmpdir(), 'freaky-zip-'));
+async function verifyZip() {
+  const extracted = fs.mkdtempSync(path.join(os.tmpdir(), 'Freaky IPTV portable '));
   try {
-    const unzip = spawnSync('ditto', ['-x', '-k', zipPath, extracted], { encoding: 'utf8' });
-    assert.equal(unzip.status, 0, unzip.stderr || unzip.error?.message || 'Could not extract the macOS ZIP.');
-    const zipApp = path.join(extracted, 'Freaky IPTV.app');
+    const zipApp = extractArchive(zipPath, extracted);
     verifySignature(zipApp);
-    assertArchitecture(path.join(zipApp, 'Contents', 'MacOS', 'Freaky IPTV'));
+    verifyRuntime(zipApp);
+    if (process.arch === arch) await verifyStartup(zipApp);
   } finally {
     fs.rmSync(extracted, { recursive: true, force: true });
   }
@@ -101,7 +91,7 @@ async function verifyStartup(appBundle) {
       executablePath: path.join(appBundle, 'Contents', 'MacOS', 'Freaky IPTV'),
       args: ['--disable-gpu'],
       env: {
-        ...process.env,
+        ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(?:CSC_|APPLE_|GH_|GITHUB_)/.test(key))),
         FREAKYIPTV_E2E: '1',
         FREAKYIPTV_DATA_DIR: path.join(temporaryData, 'data'),
         FREAKYIPTV_RECORDINGS_DIR: path.join(temporaryData, 'recordings'),
@@ -112,6 +102,7 @@ async function verifyStartup(appBundle) {
     const page = await application.firstWindow({ timeout: 20_000 });
     await page.waitForSelector('.app-shell', { state: 'visible', timeout: 20_000 });
     assert.equal(await page.title(), 'Freaky IPTV');
+    assert.equal(await application.evaluate(({ app }) => app.getVersion()), packageJson.version);
   } finally {
     if (application) {
       // macOS intentionally keeps the Electron process alive after the last
@@ -128,28 +119,13 @@ async function verifyStartup(appBundle) {
   }
 }
 
-async function main() {
-  requireFile(dmgPath, 10 * 1024 * 1024);
-  requireFile(zipPath, 10 * 1024 * 1024);
-  await verifyDmg();
-  verifyZip();
-  const appBundle = findPackagedApps(releaseDirectory).find((candidate) => {
-    const result = spawnSync('file', [path.join(candidate, 'Contents', 'MacOS', 'Freaky IPTV')], { encoding: 'utf8' });
-    return result.status === 0 && expectedFileArchitecture.test(result.stdout);
-  });
-  assert.ok(appBundle, 'Could not find the unpacked macOS app bundle.');
-  verifySignature(appBundle);
-
-  const executable = path.join(appBundle, 'Contents', 'MacOS', 'Freaky IPTV');
+function verifyRuntime(appBundle) {
   const resources = path.join(appBundle, 'Contents', 'Resources');
   const unpacked = path.join(resources, 'app.asar.unpacked');
   const nativeRuntime = path.join(unpacked, 'native-runtime-package');
   const helper = path.join(nativeRuntime, 'libvlc-proxy', 'LibVlcProxyHelper');
   const ffmpeg = path.join(unpacked, 'node_modules', 'ffmpeg-static', 'ffmpeg');
 
-  // Electron's macOS launcher is a small Mach-O stub; the bulk of the binary
-  // lives in Electron Framework.framework beside it.
-  requireFile(executable, 10 * 1024);
   requireFile(path.join(resources, 'app.asar'), 1 * 1024 * 1024);
   requireFile(path.join(unpacked, 'electron', 'dataWorker.cjs'));
   requireFile(path.join(nativeRuntime, 'runtime.json'));
@@ -159,7 +135,8 @@ async function main() {
   requireFile(helper, 64 * 1024);
   requireFile(ffmpeg, 10 * 1024 * 1024);
   assert.equal(JSON.parse(fs.readFileSync(path.join(nativeRuntime, 'runtime.json'), 'utf8')).runtime, `darwin-${arch}`);
-  assertArchitecture(executable);
+  fs.accessSync(helper, fs.constants.X_OK);
+  fs.accessSync(ffmpeg, fs.constants.X_OK);
   assertArchitecture(helper);
   for (const name of ['libvlc.dylib', 'libvlccore.dylib']) {
     const library = path.join(nativeRuntime, 'libvlc-proxy', 'vlc', 'lib', name);
@@ -170,9 +147,20 @@ async function main() {
   if (process.arch === arch) {
     const probe = spawnSync(helper, ['--verify-runtime'], { encoding: 'utf8', timeout: 20_000 });
     assert.equal(probe.status, 0, probe.stderr || probe.error?.message || 'LibVLC runtime failed to load.');
-    await verifyStartup(appBundle);
   }
-  const startup = process.arch === arch ? 'startup verified' : `startup deferred to a macOS ${arch} host`;
+}
+
+async function main() {
+  requireFile(dmgPath, 10 * 1024 * 1024);
+  requireFile(zipPath, 10 * 1024 * 1024);
+  // Only inspect this build's output. release/ may also contain older versions.
+  const appBundle = path.join(releaseDirectory, arch === 'arm64' ? 'mac-arm64' : 'mac', 'Freaky IPTV.app');
+  verifySignature(appBundle);
+  verifyRuntime(appBundle);
+  if (process.arch === arch) await verifyStartup(appBundle);
+  await verifyDmg();
+  await verifyZip();
+  const startup = process.arch === arch ? 'unpacked and portable ZIP startup verified' : `startup deferred to a macOS ${arch} host`;
   console.log(`macOS ${arch} package verified: signed app in DMG and ZIP, native runtime and FFmpeg. ${startup}.`);
 }
 

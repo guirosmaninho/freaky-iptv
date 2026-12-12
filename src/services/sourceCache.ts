@@ -1,4 +1,5 @@
 import type { CacheSnapshot, Channel, EpgGuide } from '../types';
+import { buildChannelProgramLookup } from './channelEpgLookup';
 import { parseXmlTvDate } from './programmeTime';
 import { sha256Short } from './utils';
 
@@ -72,18 +73,55 @@ export function sourceRefreshNeeds(cache: CachedSources | null, playlistUrl: str
   };
 }
 
-/** A partial XMLTV feed can omit a channel that still has valid cached listings. */
-export function retainMissingSchedules(downloaded: EpgGuide, previous: EpgGuide, now: number): EpgGuide {
+// Map through the same conflict-aware lookup used by the guide, including
+// aliases and quality variants. Never apply one provider-wide archive window.
+function archiveCutoffs(channels: Channel[], previous: EpgGuide, now: number, mappings?: Record<string, string>) {
+  const cutoffs = new Map<string, number>();
+  if (!channels.some(channel => channel.tvArchive)) return cutoffs;
+  const { programs } = buildChannelProgramLookup(channels, previous, mappings);
+  for (const channel of channels) {
+    const days = channel.tvArchiveDuration || 0;
+    if (channel.tvArchive !== 1 || !channel.streamId || !Number.isFinite(days) || days <= 0) continue;
+    const id = programs.get(channel.id)?.[0]?.channelId;
+    if (id) cutoffs.set(id, Math.min(cutoffs.get(id) ?? now, now - days * 86_400_000));
+  }
+  return cutoffs;
+}
+
+export function guideRefreshFailure(error: unknown) {
+  const message = error instanceof Error ? error.message : '';
+  if (/ECONNRESET/.test(message)) return 'The guide source closed the connection.';
+  if (/XML parsing error|invalid XMLTV/i.test(message)) return 'The TV guide source returned invalid XMLTV.';
+  if (/ETIMEDOUT|timed out/i.test(message)) return 'The guide source timed out.';
+  if (/401|403/.test(message)) return 'The guide source denied access.';
+  return 'Guide refresh failed.';
+}
+
+/** Preserve omitted channels and any still-playable catch-up history. */
+export function retainMissingSchedules(downloaded: EpgGuide, previous: EpgGuide, now: number,
+  channels: Channel[] = [], mappings?: Record<string, string>): EpgGuide {
+  const cutoffs = archiveCutoffs(channels, previous, now, mappings);
   const schedules: EpgGuide['programsByChannel'] = Object.assign(Object.create(null), downloaded.programsByChannel);
   const names: Record<string, string> = Object.assign(Object.create(null), downloaded.displayNames);
   const aliases: Record<string, string> = Object.assign(Object.create(null), downloaded.normalizedNames);
   const retained = new Set<string>();
   for (const [id, programmes] of Object.entries(previous.programsByChannel)) {
-    if (Object.hasOwn(schedules, id)) continue;
-    if (Object.hasOwn(names, id) && names[id] !== previous.displayNames[id]) continue;
-    const remaining = programmes.filter(programme => Date.parse(programme.stopUtc) > now);
+    const fresh = schedules[id] || [];
+    const cutoff = cutoffs.get(id);
+    if (fresh.length && cutoff === undefined) continue;
+    if (Object.hasOwn(names, id) && Object.hasOwn(previous.displayNames, id) && names[id] !== previous.displayNames[id]) continue;
+    const seen = new Set(fresh.map(programme => programme.startUtc));
+    const remaining = programmes.filter(programme => {
+      if (programme.channelId !== id || seen.has(programme.startUtc)) return false;
+      const start = Date.parse(programme.startUtc);
+      const stop = Date.parse(programme.stopUtc);
+      if (!(start < stop)) return false;
+      if (stop > now ? fresh.length > 0 : cutoff === undefined || start < cutoff) return false;
+      seen.add(programme.startUtc);
+      return true;
+    });
     if (!remaining.length) continue;
-    schedules[id] = remaining;
+    schedules[id] = [...remaining, ...fresh].sort((a, b) => a.startUtc.localeCompare(b.startUtc));
     if (!Object.hasOwn(names, id) && Object.hasOwn(previous.displayNames, id)) {
       names[id] = previous.displayNames[id];
     }

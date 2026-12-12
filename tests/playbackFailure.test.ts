@@ -13,6 +13,8 @@ describe('playback failure diagnostics', () => {
   it('removes credentials and sensitive query values', () => {
     const redacted = redactPlaybackDiagnostic('https://user:pass@example.test/live?token=secret&name=ok');
     assert.doesNotMatch(redacted, /user|pass|secret/);
-    assert.match(redacted, /token=REDACTED/);
+    assert.equal(redacted, '[REDACTED URL]');
+    assert.equal(redactPlaybackDiagnostic('Failed https://cdn.invalid/live/alice/secret/12.ts token=abc'),
+      'Failed [REDACTED URL] token=REDACTED');
   });
 });

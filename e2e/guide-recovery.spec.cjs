@@ -81,6 +81,7 @@ test('repairs an expired guide while watching and publishes programme changes to
     const stored = await page.evaluate(() => window.electron.loadCache());
     expect(stored.programs.map(p => p.title)).toEqual([title, 'Midday news']);
     expect(stored.channels).toEqual(cache.channels);
+    expect(Date.parse(stored.guideUpdatedAtUtc)).toBeGreaterThan(now);
 
     // Stay in the same session through an outage and a successful retry.
     const later = now + 5 * 3600000;
@@ -96,9 +97,10 @@ test('repairs an expired guide while watching and publishes programme changes to
     }, { epgUrl, eveningXml });
     await page.clock.fastForward(5 * 3600000);
     await expect(page.getByRole('status').filter({ hasText: 'The guide source closed the connection.' })).toBeVisible();
-    await expect.poll(() => page.evaluate(async () => (await window.electron.loadCache()).guideUpdatedAtUtc)).toBeNull();
+    await expect.poll(() => page.evaluate(async () => (await window.electron.loadCache()).guideUpdatedAtUtc)).toBe(stored.guideUpdatedAtUtc);
     await page.clock.fastForward(5 * 60000);
     await expect(current).toHaveText('Evening news');
+    await expect.poll(() => page.evaluate(async () => Date.parse((await window.electron.loadCache()).guideUpdatedAtUtc))).toBeGreaterThanOrEqual(later);
     await expect.poll(() => activities.at(-1)?.state).toBe('Evening news');
   } finally {
     await closeTestApp(app);

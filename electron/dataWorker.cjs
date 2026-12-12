@@ -5,6 +5,7 @@
  */
 const { parentPort, workerData } = require('node:worker_threads');
 const fs = require('node:fs');
+const crypto = require('node:crypto');
 const path = require('node:path');
 const { DatabaseSync } = require('node:sqlite');
 
@@ -42,6 +43,7 @@ function ensureDatabase() {
   database.exec(`
     PRAGMA journal_mode = WAL;
     PRAGMA synchronous = NORMAL;
+    PRAGMA secure_delete = ON;
     CREATE TABLE IF NOT EXISTS kv_store (
       key TEXT PRIMARY KEY NOT NULL,
       value TEXT NOT NULL,
@@ -87,6 +89,33 @@ function setValue(key, value) {
   `).run(key, JSON.stringify(value), new Date().toISOString());
 }
 
+// Keep large provider snapshots off the main thread. Only the main process
+// can unwrap the one-use cache key with the OS credential store.
+function sealCache({ key, snapshot, protection }) {
+  const nonce = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', protection.key, nonce);
+  cipher.setAAD(Buffer.from(key));
+  const body = Buffer.concat([cipher.update(JSON.stringify(snapshot)), cipher.final()]);
+  return {
+    wrappedKey: protection.wrappedKey, nonce: nonce.toString('base64'),
+    tag: cipher.getAuthTag().toString('base64'), body: body.toString('base64')
+  };
+}
+
+function openCache({ key, secret }) {
+  const value = getValue(key);
+  if (!value?.wrappedKey || !secret) return null;
+  try {
+    const cipher = crypto.createDecipheriv('aes-256-gcm', secret, Buffer.from(value.nonce, 'base64'));
+    cipher.setAAD(Buffer.from(key));
+    cipher.setAuthTag(Buffer.from(value.tag, 'base64'));
+    return JSON.parse(Buffer.concat([cipher.update(value.body, 'base64'), cipher.final()]).toString());
+  } catch {
+    // Invalidated, corrupted or concurrently replaced cache. Refresh from source.
+    return null;
+  }
+}
+
 function runInTransaction(db, work) {
   db.exec('BEGIN IMMEDIATE');
   try {
@@ -101,9 +130,9 @@ function runInTransaction(db, work) {
 
 function migrateJsonIfNeeded(legacyHistoryFile, legacyCacheFile) {
   if (getValue('json-migration-v1-complete', false)) return;
-  if (legacyCacheFile && fs.existsSync(legacyCacheFile)) {
-    try { setValue('cache', JSON.parse(fs.readFileSync(legacyCacheFile, 'utf8'))); } catch {}
-  }
+  // Defer reading snapshot.json until a protected key is available. Preserve
+  // the old migration marker so cleared caches cannot reappear on upgrade.
+  if (legacyCacheFile && fs.existsSync(legacyCacheFile)) setValue('import-json-cache', true);
   if (legacyHistoryFile && fs.existsSync(legacyHistoryFile)) {
     try {
       const history = JSON.parse(fs.readFileSync(legacyHistoryFile, 'utf8'));
@@ -111,6 +140,52 @@ function migrateJsonIfNeeded(legacyHistoryFile, legacyCacheFile) {
     } catch {}
   }
   setValue('json-migration-v1-complete', true);
+}
+
+function legacyCacheKeys({ legacyCacheFile }) {
+  const state = getValue('cache-protection-v2');
+  if (state === true) return null;
+  if (state === 'checkpoint') return [];
+  const keys = ensureDatabase().prepare(`
+    SELECT key FROM kv_store WHERE (key = 'cache' OR key GLOB 'cache:*')
+      AND CASE WHEN json_valid(value) THEN json_type(value, '$.wrappedKey') IS NULL ELSE 1 END
+  `).all().map(row => row.key);
+  if (legacyCacheFile && getValue('import-json-cache') && !keys.includes('cache') && !getValue('cache')) {
+    keys.push('cache');
+  }
+  return keys;
+}
+
+function migrateCaches({ entries, legacyCacheFile }) {
+  const db = ensureDatabase();
+  runInTransaction(db, () => {
+    for (const { key, protection } of entries) {
+      let snapshot = getValue(key);
+      if (snapshot?.wrappedKey) continue;
+      if (!snapshot && key === 'cache' && getValue('import-json-cache') && fs.existsSync(legacyCacheFile)) {
+        const raw = fs.readFileSync(legacyCacheFile, 'utf8');
+        try { snapshot = JSON.parse(raw); } catch { /* Discard an invalid cache. */ }
+      }
+      // Only known M3U profiles had plaintext caches. Never authenticate
+      // unexpected plaintext for Xtream or reintroduce a deleted profile.
+      if (protection && Array.isArray(snapshot?.channels) && !snapshot.channels.some(channel => channel?.streamId)) {
+        // Changing how a cache is stored does not refresh its source.
+        db.prepare(`
+          INSERT INTO kv_store(key, value, updated_at_utc) VALUES (?, ?, ?)
+          ON CONFLICT(key) DO UPDATE SET value = excluded.value
+        `).run(key, JSON.stringify(sealCache({ key, snapshot, protection })), snapshot.savedAtUtc || new Date().toISOString());
+      } else {
+        db.prepare('DELETE FROM kv_store WHERE key = ?').run(key);
+      }
+    }
+    setValue('import-json-cache', false);
+    setValue('cache-protection-v2', 'checkpoint');
+  });
+  // secure_delete clears replaced pages. Also drop old WAL frames before
+  // declaring success, retrying after interrupted upgrades or busy readers.
+  if (db.prepare('PRAGMA wal_checkpoint(TRUNCATE)').get().busy) throw new Error('Cache checkpoint busy.');
+  if (legacyCacheFile && fs.existsSync(legacyCacheFile)) fs.unlinkSync(legacyCacheFile);
+  setValue('cache-protection-v2', true);
 }
 
 function loadHistory() {
@@ -168,8 +243,18 @@ function handle(action, payload) {
       ensureDatabase();
       migrateJsonIfNeeded(payload.legacyHistoryFile, payload.legacyCacheFile);
       return { recoveryNotice };
-    case 'get-cache': return getValue(payload, null);
-    case 'set-cache': setValue(payload.key, payload.snapshot); return true;
+    case 'cache-key': return ensureDatabase().prepare(
+      "SELECT json_extract(value, '$.wrappedKey') AS wrapped FROM kv_store WHERE key = ?"
+    ).get(payload)?.wrapped;
+    case 'legacy-cache-keys': return legacyCacheKeys(payload);
+    case 'migrate-caches': return migrateCaches(payload);
+    case 'get-cache': return openCache(payload);
+    case 'set-cache': setValue(payload.key, sealCache(payload)); return true;
+    case 'cache-info': return ensureDatabase().prepare(`
+      SELECT COALESCE(SUM(octet_length(value)), 0) AS bytes,
+        COALESCE(MAX(updated_at_utc), '') AS updatedAtUtc
+      FROM kv_store WHERE key = 'cache' OR key GLOB 'cache:*'
+    `).get();
     case 'remove-playlist-caches': {
       const db = ensureDatabase();
       const remove = db.prepare('DELETE FROM kv_store WHERE key = ?');

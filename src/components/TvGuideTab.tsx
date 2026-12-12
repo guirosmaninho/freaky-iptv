@@ -1,5 +1,6 @@
 import { formatProgrammeTime as formatTime } from '../services/programmeTime';
 import { getUpcomingOverlapFlags } from '../services/epgSchedule';
+import { archiveListings, supportsArchive } from '../services/archiveGuide';
 import React, { memo, useCallback, useDeferredValue, useMemo, useState } from 'react';
 import type { Channel, EPGProgram, Reminder } from '../types';
 import { useI18n } from '../hooks/useI18n';
@@ -9,13 +10,19 @@ import { normalizeSearchText } from '../services/searchText';
 import { getChannelBaseNamePreserveCase } from '../services/utils';
 import { getChannelInitials, isUsableChannelLogo } from '../services/channelArtwork';
 import '../navigation.css';
+import './archiveGuide.css';
 
 interface TvGuideTabProps {
   notice: string;
+  refreshing: boolean;
+  onRetry?: () => void;
   channels: Channel[];
   qualityMappings?: Record<string, string>;
   onNavigate: (section: string) => void;
   onPlayChannel: (channel: Channel) => void;
+  onPlayArchive: (channel: Channel, programme: EPGProgram) => void;
+  schedules: ReadonlyMap<string, EPGProgram[]>;
+  nowMs: number;
   getChannelEpgInfo: (channel: Channel) => { program: EPGProgram | null; progress: number; upcoming: EPGProgram[]; ambiguous?: boolean };
   reminders: Reminder[];
   onToggleReminder: (channel: Channel, programme: EPGProgram, leadMinutes: Reminder['leadMinutes']) => void;
@@ -133,7 +140,6 @@ const TvGuideRowComponent: React.FC<TvGuideRowProps> = ({
             <span className="tv-guide-program-time">
               {formatTime(program.startUtc, locale)} - {formatTime(program.stopUtc, locale)}
             </span>
-            {reminderButton(program)}
           </>
         ) : (
           <span className={`tv-guide-empty${ambiguous ? ' tv-guide-empty--ambiguous' : ''}`}>{t(ambiguous ? 'Schedule unavailable: ambiguous channel identifier' : 'No schedule available')}</span>
@@ -176,17 +182,26 @@ const TvGuideRow = memo(TvGuideRowComponent, (prevProps, nextProps) => {
 
 const TvGuideTabComponent: React.FC<TvGuideTabProps> = ({
   notice,
+  refreshing,
+  onRetry,
   channels,
   qualityMappings,
   onPlayChannel,
+  onPlayArchive,
+  schedules,
+  nowMs,
   onNavigate,
   getChannelEpgInfo,
   reminders,
   onToggleReminder
 }) => {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const { state, updateState, saveScrollTop, initialScrollTop } = useNavigationState('guide');
   const { searchText, selectedCategory, reminderLeadMinutes } = state;
+  const [showArchive, setShowArchive] = useState(false);
+  const hasArchive = useMemo(() => channels.some(supportsArchive), [channels]);
+  const browsingArchive = showArchive && hasArchive;
+  const archiveDate = useMemo(() => new Intl.DateTimeFormat(locale, { day: 'numeric', month: 'short' }), [locale]);
   const [logoFailedMap, setLogoFailedMap] = useState<Record<string, boolean>>({});
   const categories = useMemo(() => [...new Set(['All channels', ...channels.map(channel => channel.groupTitle).filter(Boolean)])], [channels]);
   const effectiveSelectedCategory = categories.includes(selectedCategory) ? selectedCategory : 'All channels';
@@ -206,6 +221,7 @@ const TvGuideTabComponent: React.FC<TvGuideTabProps> = ({
   );
 
   const filteredChannels = useMemo(() => {
+    if (browsingArchive) return [];
     if (!normalizedSearchText && effectiveSelectedCategory === 'All channels') {
       return channels;
     }
@@ -221,16 +237,53 @@ const TvGuideTabComponent: React.FC<TvGuideTabProps> = ({
       const upcomingMatch = epg.upcoming?.some(prog => normalizeSearchText(prog.title).includes(normalizedSearchText)) || false;
       return activeMatch || upcomingMatch;
     });
-  }, [channels, getChannelEpgInfo, normalizedSearchText, effectiveSelectedCategory]);
+  }, [channels, getChannelEpgInfo, normalizedSearchText, effectiveSelectedCategory, browsingArchive]);
+
+  const listings = useMemo(() => browsingArchive ? archiveListings(channels, schedules, nowMs) : [],
+    [browsingArchive, channels, schedules, nowMs]);
+  const filteredListings = useMemo(() => listings.filter(({ channel, programme }) =>
+    (effectiveSelectedCategory === 'All channels' || channel.groupTitle === effectiveSelectedCategory) &&
+    (!normalizedSearchText || normalizeSearchText(channel.name).includes(normalizedSearchText) ||
+      normalizeSearchText(programme.title).includes(normalizedSearchText))
+  ), [listings, effectiveSelectedCategory, normalizedSearchText]);
 
   const { scrollContainerRef, handleScroll, resetScroll, handleFocusCapture, handleBlurCapture, virtualized, window: virtualWindow } = useVirtualCollection({
-    itemCount: filteredChannels.length,
-    itemHeight: 148,
+    itemCount: browsingArchive ? filteredListings.length : filteredChannels.length,
+    itemHeight: browsingArchive ? 82 : 148,
     gap: 8,
-    leadingHeight: 42,
+    leadingHeight: browsingArchive ? 0 : 42,
     initialScrollTop,
-    onScrollTop: saveScrollTop
+    onScrollTop: top => { if (!browsingArchive) saveScrollTop(top); }
   });
+
+  const renderArchive = (index: number, top?: number) => {
+    const { channel, programme, start } = filteredListings[index];
+    return (
+      <div key={`${channel.id}:${start}:${programme.stopUtc}:${programme.title}`} role="listitem"
+        aria-posinset={index + 1} aria-setsize={filteredListings.length} data-virtual-index={index}
+        className={virtualized ? 'navigation-virtual-guide-row' : undefined}
+        style={top === undefined ? undefined : { top }}>
+        <button type="button" className="archive-guide-row"
+          aria-label={t('Play archive: {programme}', { programme: programme.title })}
+          aria-describedby={`archive-channel-${index} archive-time-${index}`}
+          onClick={() => onPlayArchive(channel, programme)}>
+          <span id={`archive-channel-${index}`} className="tv-guide-channel-name" title={channel.name}>{channel.name}</span>
+          <span className="archive-guide-details">
+            <span className="tv-guide-program-title" title={programme.title}>{programme.title}</span>
+            <span id={`archive-time-${index}`} className="tv-guide-program-time">
+              {archiveDate.format(start)} · {formatTime(programme.startUtc, locale)} – {formatTime(programme.stopUtc, locale)}
+            </span>
+          </span>
+          <span className="archive-guide-badge">
+            <svg width="10" height="10" viewBox="0 0 10 10" fill="currentColor" aria-hidden="true">
+              <path d="M1 0 9 5 1 10Z" />
+            </svg>
+            {t('Archive')}
+          </span>
+        </button>
+      </div>
+    );
+  };
 
   const renderRow = (channel: Channel, index: number, top?: number) => {
     const { program, progress, upcoming, ambiguous } = getChannelEpgInfo(channel);
@@ -291,24 +344,44 @@ const TvGuideTabComponent: React.FC<TvGuideTabProps> = ({
             </svg>
           </div>
         </div>
-        <label className="field-label">
+        {!browsingArchive && <label className="field-label">
           {t('Reminder')}
           <select value={reminderLeadMinutes} onChange={(event) => updateState({ reminderLeadMinutes: Number(event.target.value) as Reminder['leadMinutes'] })} className="text-input">
             {[0, 5, 10, 15, 30].map(minutes => <option key={minutes} value={minutes}>{minutes === 0 ? t('At start') : t('{minutes} min before', { minutes })}</option>)}
           </select>
-        </label>
+        </label>}
       </div>
 
-      {notice && <div role="status">{t(notice)}</div>}
+      {notice && <div className="guide-refresh-notice" role="status">
+        <span>{notice}</span>
+        {onRetry && <button type="button" className="btn-secondary" onClick={onRetry} disabled={refreshing}>
+          {t(refreshing ? 'Refreshing…' : 'Retry guide')}
+        </button>}
+      </div>}
       <div className="navigation-guide-filters">
         <label htmlFor="guide-category" className="field-label">{t('Category')}</label>
         <select id="guide-category" className="text-input" value={effectiveSelectedCategory} onChange={(event) => { resetScroll(); updateState({ selectedCategory: event.target.value, scrollTop: 0 }); }}>
           {categories.map(category => <option key={category} value={category}>{category === 'All channels' ? t('All channels') : category}</option>)}
         </select>
+        {hasArchive && (
+          <button type="button" className="btn-secondary archive-toggle" aria-pressed={browsingArchive}
+            onClick={() => { resetScroll(); setShowArchive(!browsingArchive); }}>
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M3 4v6h6M3 10a9 9 0 1 1 2 8M12 7v5l3 2" />
+            </svg>
+            {t(browsingArchive ? 'Back to live guide' : 'Catch-up')}
+          </button>
+        )}
       </div>
 
       <div className="tv-guide-scroll" onScroll={handleScroll} ref={scrollContainerRef} onFocusCapture={handleFocusCapture} onBlurCapture={handleBlurCapture}>
-        {filteredChannels.length > 0 ? (
+        {browsingArchive && filteredListings.length ? (
+          <div className={virtualized ? 'navigation-virtual-collection' : 'tv-guide-list'} role="list" aria-label={t('Catch-up')}
+            style={virtualized ? { height: virtualWindow.totalHeight } : undefined}>
+            {virtualized ? virtualWindow.rows.map(row => renderArchive(row.startIndex, row.top))
+              : filteredListings.map((_, index) => renderArchive(index))}
+          </div>
+        ) : filteredChannels.length > 0 ? (
           <>
             <div className="tv-guide-grid tv-guide-header-row" aria-hidden="true">
               <span>{t('Channel')}</span>
@@ -326,12 +399,13 @@ const TvGuideTabComponent: React.FC<TvGuideTabProps> = ({
           </>
         ) : (
           <div className="tv-guide-empty-state">
-            <strong>{t(channels.length ? 'No matching channels found.' : 'No channels available.')}</strong>
+            <strong>{t(browsingArchive ? 'No archived programmes found.' : channels.length ? 'No matching channels found.' : 'No channels available.')}</strong>
             <button type="button" className="btn-secondary" onClick={() => {
               if (!channels.length) { onNavigate('Settings'); return; }
+              if (!listings.length) setShowArchive(false);
               resetScroll();
               updateState({ searchText: '', selectedCategory: 'All channels', scrollTop: 0 });
-            }}>{t(channels.length ? 'Clear filters' : 'Add playlist')}</button>
+            }}>{t(browsingArchive && !listings.length ? 'Back to live guide' : channels.length ? 'Clear filters' : 'Add playlist')}</button>
           </div>
         )}
       </div>

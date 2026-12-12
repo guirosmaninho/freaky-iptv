@@ -1,6 +1,11 @@
+import { updateWatchTiming } from './services/watchTiming';
+import { archiveWindow } from './services/archivePlayback';
+import { isArchiveAvailable } from './services/archiveGuide';
+import { globalEngineMode, saveGlobalEngine } from './services/engineFallback';
 import { useI18n } from './hooks/useI18n';
 import { setAppLanguage } from './services/i18n';
 import React, { lazy, startTransition, Suspense, useCallback, useState, useEffect, useEffectEvent, useMemo, useRef } from 'react';
+import { ReminderNotifications } from './components/ReminderNotifications';
 import { Sidebar } from './components/Sidebar';
 import { HomeTab } from './components/HomeTab';
 import { TelemetryConsentModal } from './components/TelemetryConsentModal';
@@ -10,17 +15,21 @@ import type { AvailableReview, Channel, EPGProgram, EpgGuide, AppSettings, Watch
 import { classifyPlaybackFailure } from './services/playbackFailure';
 import { createPlaybackClock } from './services/playbackClock';
 import { downloadAndParseM3U } from './services/m3uParser';
-import { CACHE_PARSER_VERSION, CACHE_SCHEMA_VERSION, emptyGuide, guideEndsAt, restoreSourceCache, retainMissingSchedules, sourceRefreshNeeds, type CachedSources } from './services/sourceCache';
+import { CACHE_PARSER_VERSION, CACHE_SCHEMA_VERSION, emptyGuide, guideEndsAt, guideRefreshFailure, restoreSourceCache, retainMissingSchedules, sourceRefreshNeeds, type CachedSources } from './services/sourceCache';
 import { channelBelongsToPlaylist, getActivePlaylist, rememberPlaylistChannel, resolvePlaylistSelection, scopePlaylistChannelId } from './services/playlistSources';
 import { downloadAndParseEPG } from './services/epgDownload';
 import { computeStats } from './services/statsCalculator';
 import type { ComputedStats } from './services/statsCalculator';
 import { EMPTY_CHANNEL_EPG_INFO, getEpgInfoFromPrograms, createChannelEpgReader } from './services/epgSchedule';
 import { buildChannelProgramLookup } from './services/channelEpgLookup';
-import { sha256Short, getChannelBaseName, getChannelBaseNamePreserveCase, getChannelQualityLabel, getQualityScore } from './services/utils';
+import { sha256Short, getChannelBaseName, getChannelBaseNamePreserveCase, getChannelQualityLabel } from './services/utils';
 import { DEFAULT_APP_BEHAVIOUR, DEFAULT_QUALITY_MAPPINGS, normalizeQualityMappings, validateSourceUrl } from './services/settingsValidation';
 import { getRelativeChannelIndex, nextVolume, resolveChannelShortcut } from './services/channelNavigation';
-import { collapseExactUrlDuplicates } from './services/duplicateDetection';
+import { buildCategoryList, getChannelVariantIds, isChannelFavorite, buildPlayableChannelIndex, attachPlaybackVariants, groupChannelsByQuality } from './services/channelCollection';
+import { preferredQualityChannel } from './services/playbackRecovery';
+import { playbackOptions } from './services/playbackOptions';
+import { clearResumePositions, pruneResumePositions } from './services/resume';
+import { clearShortFailures, pruneShortFailures, recordShortFailure } from './services/playbackQuality';
 import { getChannelInitials, isUsableChannelLogo } from './services/channelArtwork';
 import { appendOpenedReviewId, computeAvailableReviews, getDisplayReview, normalizeOpenedReviewIds } from './services/reviewCalculator';
 import {
@@ -53,29 +62,6 @@ async function finishActiveRecording() {
   await window.electron.stopSourceRecording();
 }
 
-const buildCategoryList = (channelList: Channel[]) => {
-  const seen = new Set<string>();
-  for (const ch of channelList) {
-    if (ch.groupTitle) seen.add(ch.groupTitle);
-  }
-
-  const sorted = Array.from(seen).sort((a, b) => a.localeCompare(b));
-  return ['All channels', ...sorted];
-};
-
-const getChannelVariantIds = (channel: Channel) => {
-  const ids = new Set<string>();
-  ids.add(channel.id);
-  for (const variant of channel.variants || []) {
-    ids.add(variant.id);
-  }
-  return Array.from(ids);
-};
-
-const isChannelFavorite = (channel: Channel, favoriteIds: Set<string>) => {
-  return getChannelVariantIds(channel).some(id => favoriteIds.has(id));
-};
-
 const countEpgPrograms = (programsByChannel: Record<string, EPGProgram[]>) => {
   let count = 0;
   for (const list of Object.values(programsByChannel)) {
@@ -83,91 +69,6 @@ const countEpgPrograms = (programsByChannel: Record<string, EPGProgram[]>) => {
   }
   return count;
 };
-
-const buildPlayableChannelIndex = (channelList: Channel[]) => {
-  const channelById = new Map<string, Channel>();
-  const indexById = new Map<string, number>();
-
-  channelList.forEach((channel, index) => {
-    channelById.set(channel.id, channel);
-    indexById.set(channel.id, index);
-
-    for (const variant of channel.variants || []) {
-      channelById.set(variant.id, channel);
-      indexById.set(variant.id, index);
-    }
-  });
-
-  return { channelById, indexById };
-};
-
-const attachPlaybackVariants = (channel: Channel, groupedChannels: Channel[]): Channel => {
-  if (channel.variants && channel.variants.length > 1) {
-    return channel;
-  }
-
-  const group = groupedChannels.find(grouped =>
-    grouped.id === channel.id || grouped.variants?.some(variant => variant.id === channel.id)
-  );
-
-  if (!group?.variants || group.variants.length <= 1) {
-    return channel;
-  }
-
-  const selectedVariant = group.variants.find(variant => variant.id === channel.id) || group;
-  return {
-    ...selectedVariant,
-    variants: group.variants
-  };
-};
-
-const groupChannelsByQuality = (rawChannels: Channel[], mappings?: Record<string, string>): Channel[] => {
-  const groups: Record<string, Channel[]> = {};
-  
-  for (const ch of collapseExactUrlDuplicates(rawChannels)) {
-    const baseName = getChannelBaseName(ch.name, mappings) || ch.name;
-    const groupKey = `${ch.groupTitle || ''}\u0000${baseName}`;
-    const channelWithoutVariants = { ...ch, variants: undefined };
-    if (!groups[groupKey]) {
-      groups[groupKey] = [];
-    }
-    groups[groupKey].push(channelWithoutVariants);
-  }
-
-  const result: Channel[] = [];
-
-  for (const groupKey in groups) {
-    const list = groups[groupKey];
-    // Sort quality descending: 4K (100) > FHD (80) > HD (60) > SD (40) > Backup (20)
-    list.sort((a, b) => {
-      const scoreA = getQualityScore(getChannelQualityLabel(a.name, mappings));
-      const scoreB = getQualityScore(getChannelQualityLabel(b.name, mappings));
-      return scoreB - scoreA;
-    });
-
-    const variants = list.map(ch => ({ ...ch }));
-    const contentRevision = sha256Short(
-      variants.map(variant => [
-        variant.id,
-        variant.name,
-        variant.streamUrl,
-        variant.logoUrl,
-        variant.tvgId,
-        variant.groupTitle
-      ].join('\u0000')).join('\u0001')
-    );
-    for (const variant of variants) {
-      variant.variants = variants;
-      variant.contentRevision = contentRevision;
-    }
-
-    // The primary channel is the highest quality.
-    result.push(variants[0]);
-  }
-
-  return result;
-};
-
 
 const getErrorMessage = (err: unknown, fallback: string) => {
   return err instanceof Error && err.message ? err.message : fallback;
@@ -214,7 +115,8 @@ export const App: React.FC = () => {
   // App settings & sources
   const [playlistSelection, setPlaylistSelection] = useState(resolvePlaylistSelection);
   const playlistSelectionRef = useRef(playlistSelection);
-  const { id: activePlaylistId, playlistUrl, epgUrl } = getActivePlaylist(playlistSelection);
+  const activeSource = getActivePlaylist(playlistSelection);
+  const { id: activePlaylistId, playlistUrl, epgUrl } = activeSource;
   const [volume, setVolume] = useState(80);
   const [favoriteChannelIds, setFavoriteChannelIds] = useState<Set<string>>(new Set());
   const [recentChannelIds, setRecentChannelIds] = useState<string[]>([]);
@@ -222,6 +124,9 @@ export const App: React.FC = () => {
   const [qualityMappings, setQualityMappings] = useState<Record<string, string>>(DEFAULT_QUALITY_MAPPINGS);
   const [autoRefreshHours, setAutoRefreshHours] = useState(DEFAULT_APP_BEHAVIOUR.autoRefreshHours);
   const [autoplayLastChannel, setAutoplayLastChannel] = useState(DEFAULT_APP_BEHAVIOUR.autoplayLastChannel);
+  const [resumeRecordingId, setResumeRecordingId] = useState<string>();
+  const [playback, setPlayback] = useState(() => playbackOptions());
+  const [globalEngine, setGlobalEngine] = useState(globalEngineMode);
   const [liveTimeshiftEnabled, setLiveTimeshiftEnabled] = useState(DEFAULT_APP_BEHAVIOUR.liveTimeshiftEnabled);
   const [historyRetentionDays, setHistoryRetentionDays] = useState(DEFAULT_APP_BEHAVIOUR.historyRetentionDays);
   const [appearance, setAppearance] = useState<UiTheme>('system');
@@ -269,7 +174,11 @@ export const App: React.FC = () => {
 
   // Status and logs
   const [cacheStatusText, setCacheStatusText] = useState('No cache loaded');
-  const [guideStatus, setGuideStatus] = useState({ text: 'No guide loaded', warning: false });
+  const [guideStatus, setGuideStatus] = useState<{ text: string; warning: boolean; lastSuccess?: string | null }>({ text: 'No guide loaded', warning: false });
+  const [refreshingGuide, setRefreshingGuide] = useState(false);
+  const guideNotice = guideStatus.lastSuccess
+    ? t(guideStatus.text) + ' ' + t('Showing the guide saved on {date}.', { date: new Date(guideStatus.lastSuccess).toLocaleString(locale) })
+    : t(guideStatus.text);
   const [statusText, setStatusText] = useState(() => {
     const importNotice = sessionStorage.getItem('freaky-import-notice');
     if (importNotice) sessionStorage.removeItem('freaky-import-notice');
@@ -411,12 +320,14 @@ export const App: React.FC = () => {
     }
 
     const baseChannelName = getChannelBaseNamePreserveCase(activeChannel.name, qualityMappings) || activeChannel.name;
-    const programTitle = activeChannelEpgInfo.program?.title || '';
+    const programTitle = activeChannel.archive
+      ? t('Archive') + ' · ' + activeChannel.archive.title
+      : activeChannelEpgInfo.program?.title || '';
 
     window.electron.setDiscordActivity(
       baseChannelName,
       currentPlayStartTime,
-      activeChannel.logoUrl || '',
+      activeChannel.streamId ? '' : activeChannel.logoUrl || '',
       programTitle
     ).catch(err => {
       console.warn('Failed to set Discord activity:', err);
@@ -424,6 +335,7 @@ export const App: React.FC = () => {
   }, [
     activeChannel,
     activeChannelEpgInfo.program?.title,
+    t,
     currentPlayStartTime,
     qualityMappings,
     discordRpcEnabled,
@@ -558,6 +470,9 @@ export const App: React.FC = () => {
         setAutoplayLastChannel(loadedAutoplayLastChannel);
         setLiveTimeshiftEnabled(loadedLiveTimeshiftEnabled);
         setHistoryRetentionDays(loadedHistoryRetentionDays);
+        setPlayback(playbackOptions(settings));
+        pruneResumePositions(loadedHistoryRetentionDays);
+        pruneShortFailures(loadedHistoryRetentionDays);
         setAppearance(settings.appearance || 'system');
         setLanguage(settings.language || 'system');
         setRecordingDirectory(settings.recordingDirectory || '');
@@ -593,7 +508,7 @@ export const App: React.FC = () => {
           const count = countEpgPrograms(loadedGuide.programsByChannel);
           const expired = count > 0 && cached.guideEndsAtMs <= Date.now();
           const text = expired ? 'The cached guide has expired.' : count ? `${count.toLocaleString()} cached programmes.` : 'No cached guide programmes.';
-          setGuideStatus({ text, warning: expired });
+          setGuideStatus({ text, warning: expired, lastSuccess: expired ? cached.guideUpdatedAtUtc : null });
         } else {
           setCacheStatusText('No valid cache matching current settings found.');
         }
@@ -689,7 +604,7 @@ export const App: React.FC = () => {
 
   const handleNavigate = useCallback((section: string) => {
     if (activeSection === 'Settings' && section !== 'Settings' && settingsDirty) {
-      if (!window.confirm(t('Discard unsaved settings changes?'))) return;
+      if (!window.confirm(t('Discard unsaved settings changes?'))) return false;
       const resolved = appearance === 'system'
         ? (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light')
         : appearance;
@@ -706,6 +621,7 @@ export const App: React.FC = () => {
     startTransition(() => {
       setActiveSection(current => current === section ? current : section);
     });
+    return true;
   }, [activeSection, appearance, settingsDirty, t]);
 
   const handleToggleSidebar = useCallback(() => {
@@ -727,6 +643,7 @@ export const App: React.FC = () => {
     const source = getActivePlaylist(sources);
     const settings: AppSettings = {
       ...sources,
+      ...(behaviour?.playback ?? playback),
       playlistUrl: source.playlistUrl,
       epgUrl: source.epgUrl,
       volume: vol,
@@ -757,7 +674,7 @@ export const App: React.FC = () => {
     };
     ensureIpcSuccess(await window.electron.saveSettings(settings, !behaviour?.playlists), 'Failed to save settings.');
     await refreshStorageInfo();
-  }, [appearance, autoRefreshHours, autoplayLastChannel, crashReportsEnabled, historyRetentionDays, liveTimeshiftEnabled, discordRpcEnabled, discordShowArtwork, discordShowChannel, discordShowProgram, discordClientId, language, recordingDirectory, refreshStorageInfo, telemetryConsent, telemetryEnabled]);
+  }, [appearance, autoRefreshHours, autoplayLastChannel, crashReportsEnabled, historyRetentionDays, liveTimeshiftEnabled, playback, discordRpcEnabled, discordShowArtwork, discordShowChannel, discordShowProgram, discordClientId, language, recordingDirectory, refreshStorageInfo, telemetryConsent, telemetryEnabled]);
 
   const handleTelemetryConsentDecision = useCallback(async (accepted: boolean) => {
     setSavingTelemetryConsent(true);
@@ -840,6 +757,7 @@ export const App: React.FC = () => {
     const isCurrent = () => sourceSyncSequenceRef.current === operationId &&
       playlistSelectionRef.current.activePlaylistId === targetPlaylistId;
     const progress = (message: string) => { if (isCurrent()) setStatusText(message); };
+    const source = getActivePlaylist(playlistSelectionRef.current);
     const previous = cachedSourcesRef.current?.playlistUrl === targetPlaylistUrl ? cachedSourcesRef.current : null;
     const previousGuide = previous?.epgUrl === targetEpgUrl ? previous : null;
     let channelList = previous?.channels;
@@ -851,18 +769,28 @@ export const App: React.FC = () => {
     let guideFailure = '';
     syncInProgressRef.current = true;
     lastSyncAttemptRef.current = Date.now();
+    setRefreshingGuide(Boolean(needs.guide && targetEpgUrl));
     try {
       if (needs.playlist) {
         try {
-          const playlist = await downloadAndParseM3U(targetPlaylistUrl, progress);
+          const playlist = source.type === 'xtream'
+            ? await window.electron.loadXtream(targetPlaylistId)
+            : await downloadAndParseM3U(targetPlaylistUrl, progress);
           if (!isCurrent()) return;
+          if ('account' in playlist) {
+            const selection = playlistSelectionRef.current;
+            const updated = { ...selection, playlists: selection.playlists.map(item =>
+              item.id === targetPlaylistId ? { ...item, account: playlist.account } : item) };
+            playlistSelectionRef.current = updated;
+            setPlaylistSelection(updated);
+          }
           if (!playlist.channels.length) throw new Error('Empty playlist');
           channelList = playlist.channels.map(channel => {
             const id = scopePlaylistChannelId(targetPlaylistId, channel.id);
             return { ...channel, id, isFavorite: favoriteChannelIds.has(id) };
           });
           savedAtUtc = new Date().toISOString();
-          setCacheStatusText(`Playlist refreshed at ${new Date().toLocaleTimeString()}. ${playlist.issues.length} warnings.`);
+          setCacheStatusText(`Playlist refreshed at ${new Date().toLocaleTimeString()}. ${'issues' in playlist ? playlist.issues.length : 0} warnings.`);
         } catch {
           if (!isCurrent()) return;
           playlistFailed = true;
@@ -876,22 +804,22 @@ export const App: React.FC = () => {
           const downloaded = await downloadAndParseEPG(targetEpgUrl, progress);
           if (!isCurrent()) return;
           const now = Date.now();
-          if (guideEndsAt(downloaded) <= now) {
+          const latest = guideEndsAt(downloaded);
+          if (latest <= now && !channelList.some(channel => channel.tvArchive &&
+            latest > now - (channel.tvArchiveDuration || 0) * 86_400_000)) {
             guideFailure = 'The guide source has no current or upcoming programmes.';
           } else {
-            guide = retainMissingSchedules(downloaded, guide, now);
+            guide = retainMissingSchedules(downloaded, guide, now, channelList, mappings);
             guideEndsAtMs = guideEndsAt(guide);
             guideUpdatedAtUtc = new Date(now).toISOString();
             setGuideStatus({ text: `${countEpgPrograms(guide.programsByChannel).toLocaleString()} programmes loaded.`, warning: false });
           }
         } catch (error) {
           if (!isCurrent()) return;
-          guideFailure = error instanceof Error && error.message.includes('ECONNRESET')
-            ? 'The guide source closed the connection.' : 'Guide refresh failed.';
+          guideFailure = guideRefreshFailure(error);
         }
         if (guideFailure) {
-          guideUpdatedAtUtc = null;
-          setGuideStatus({ text: guideFailure, warning: true });
+          setGuideStatus({ text: guideFailure, warning: true, lastSuccess: guideUpdatedAtUtc });
         }
       } else if (!targetEpgUrl) {
         setGuideStatus({ text: 'No guide URL configured.', warning: false });
@@ -931,7 +859,10 @@ export const App: React.FC = () => {
       progress(getErrorMessage(error, 'Refresh failed. Check your network connection.'));
       throw error;
     } finally {
-      if (isCurrent()) syncInProgressRef.current = false;
+      if (isCurrent()) {
+        syncInProgressRef.current = false;
+        setRefreshingGuide(false);
+      }
     }
   };
 
@@ -941,6 +872,7 @@ export const App: React.FC = () => {
     // Bound retries of an offline or still-incomplete provider, including after waking from sleep.
     if (lastSyncAttemptRef.current && (autoRefreshHours === 0 || now - lastSyncAttemptRef.current < 5 * 60000)) return;
     const needs = sourceRefreshNeeds(cachedSourcesRef.current, playlistUrl, epgUrl, autoRefreshHours, now);
+    if (autoRefreshHours > 0 && guideStatus.warning && epgUrl) needs.guide = true;
     if (!needs.playlist && !needs.guide) return;
     // The operation reports failures to the UI before the next retry.
     void refreshSources(activePlaylistId, playlistUrl, epgUrl, qualityMappings, needs).catch(() => {});
@@ -957,13 +889,10 @@ export const App: React.FC = () => {
     };
   }, [sourcesReady, activePlaylistId, playlistUrl, epgUrl, autoRefreshHours]);
 
-  const handleSaveSettings = async (payload: SettingsSavePayload) => {
-    const previousSelection = playlistSelectionRef.current;
-    const prevConfiguredCount = previousSelection.playlists.filter(p => p.playlistUrl.trim()).length;
-    const nextConfiguredCount = payload.playlists.filter(p => p.playlistUrl.trim()).length;
-    const switchedToExistingPlaylist = payload.activePlaylistId !== previousSelection.activePlaylistId
-      && previousSelection.playlists.some(p => p.id === payload.activePlaylistId && p.playlistUrl.trim());
-    const mappingsObj = normalizeQualityMappings(payload.qualityMappings);
+  const applySourceSelection = async (
+    payload: Pick<SettingsSavePayload, 'playlists' | 'activePlaylistId' | 'playlistUrl' | 'epgUrl'>,
+    mappingsObj: Record<string, string>
+  ) => {
     const playlistChanged = payload.activePlaylistId !== activePlaylistId || payload.playlistUrl !== playlistUrl;
     const sourcesChanged = playlistChanged || payload.epgUrl !== epgUrl;
     if (playlistChanged) {
@@ -985,11 +914,13 @@ export const App: React.FC = () => {
     playlistSelectionRef.current = nextSelection;
     let nextRawChannels = rawChannels;
     if (sourcesChanged) {
-      sourceSyncSequenceRef.current++;
+      const operationId = ++sourceSyncSequenceRef.current;
+      setRefreshingGuide(false);
       syncInProgressRef.current = true;
       lastSyncAttemptRef.current = 0;
       try {
         const snapshot = await window.electron.loadCache(payload.activePlaylistId).catch(() => null);
+        if (operationId !== sourceSyncSequenceRef.current) return;
         const cached = restoreSourceCache(snapshot, payload.playlistUrl, payload.epgUrl);
         cachedSourcesRef.current = cached;
         nextRawChannels = cached?.channels || [];
@@ -1003,10 +934,10 @@ export const App: React.FC = () => {
         const expired = cached !== null && count > 0 && cached.guideEndsAtMs <= Date.now();
         setGuideStatus({
           text: expired ? 'The cached guide has expired.' : count ? `${count.toLocaleString()} cached programmes.` : 'No guide loaded',
-          warning: expired
+          warning: expired, lastSuccess: expired ? cached.guideUpdatedAtUtc : null
         });
       } finally {
-        syncInProgressRef.current = false;
+        if (operationId === sourceSyncSequenceRef.current) syncInProgressRef.current = false;
       }
     }
     setPlaylistSelection(nextSelection);
@@ -1019,8 +950,23 @@ export const App: React.FC = () => {
       setChannels(grouped);
       setCategories(buildCategoryList(grouped));
     }
+  };
+
+  const handleSaveSettings = async (payload: SettingsSavePayload) => {
+    const previousSelection = playlistSelectionRef.current;
+    const prevConfiguredCount = previousSelection.playlists.filter(p => p.playlistUrl.trim()).length;
+    const nextConfiguredCount = payload.playlists.filter(p => p.playlistUrl.trim()).length;
+    const switchedToExistingPlaylist = payload.activePlaylistId !== previousSelection.activePlaylistId
+      && previousSelection.playlists.some(p => p.id === payload.activePlaylistId && p.playlistUrl.trim());
+    const mappingsObj = normalizeQualityMappings(payload.qualityMappings);
+    await applySourceSelection(payload, mappingsObj);
     setAutoRefreshHours(payload.autoRefreshHours);
     setAutoplayLastChannel(payload.autoplayLastChannel);
+    saveGlobalEngine(payload.globalEngine);
+    setGlobalEngine(payload.globalEngine);
+    setPlayback(payload.playback);
+    pruneResumePositions(payload.historyRetentionDays);
+    pruneShortFailures(payload.historyRetentionDays);
     setLiveTimeshiftEnabled(payload.liveTimeshiftEnabled);
     setHistoryRetentionDays(payload.historyRetentionDays);
     setDiscordRpcEnabled(payload.discordRpcEnabled);
@@ -1094,7 +1040,9 @@ export const App: React.FC = () => {
       const guideMessage = error instanceof Error && error.message.startsWith('XML parsing error:')
         ? t('The TV guide source returned invalid XMLTV.')
         : t('The TV guide could not be downloaded.');
-      throw new Error(`${playlistMessage} ${guideMessage}`, { cause: error });
+      const failure = new Error(`${playlistMessage} ${guideMessage}`);
+      failure.name = 'GuideConnectionError';
+      throw failure;
     }
   };
 
@@ -1105,26 +1053,41 @@ export const App: React.FC = () => {
   };
 
   const handleClearHistory = async () => {
+    await sessionFinalizeQueueRef.current;
     ensureIpcSuccess(await window.electron.clearHistory(), 'Failed to clear history.');
+    clearShortFailures();
+    clearResumePositions();
     watchHistoryRef.current = [];
     setWatchHistory([]);
     setStats(computeStats([]));
     await refreshStorageInfo();
   };
 
-  const handleToggleReminder = useCallback(async (channel: Channel, programme: EPGProgram, leadMinutes: Reminder['leadMinutes'] = 10) => {
+  const reminderSave = useRef(Promise.resolve());
+  const handleToggleReminder = useCallback((channel: Channel, programme: EPGProgram, leadMinutes: Reminder['leadMinutes'] = 10) => {
     const id = `${channel.id}\u0000${programme.startUtc}`;
-    const existing = reminders.find(reminder => reminder.id === id);
-    const next = existing
-      ? reminders.filter(reminder => reminder.id !== id)
-      : [...reminders, { id, channelId: channel.id, programmeStartUtc: programme.startUtc, programmeTitle: programme.title, leadMinutes }];
-    ensureIpcSuccess(await window.electron.saveReminders(next), 'Failed to save reminder.');
-    setReminders(next);
-    if (!existing) {
-      void window.electron.recordTelemetryFeatureEvent('reminder').catch(() => {});
-    }
-    setStatusText(existing ? 'Reminder removed.' : `Reminder set for ${leadMinutes} minutes before ${programme.title}.`);
-  }, [reminders]);
+    reminderSave.current = reminderSave.current.then(async () => {
+      // Reload before each queued edit so fast clicks and delivery markers are retained.
+      const current = await window.electron.loadReminders();
+      const existing = current.some(item => item.id === id);
+      const start = Date.parse(programme.startUtc);
+      if (!existing && !(start > Date.now())) {
+        setStatusText('This programme has already started.');
+        setEpgTickMs(Date.now());
+        return;
+      }
+      const next = existing
+        ? current.filter(item => item.id !== id)
+        : [...current, { id, channelId: channel.id, programmeStartUtc: programme.startUtc, programmeTitle: programme.title.slice(0, 512), leadMinutes }];
+      ensureIpcSuccess(await window.electron.saveReminders(next), 'Failed to save reminder.');
+      setReminders(next);
+      if (!existing) void window.electron.recordTelemetryFeatureEvent('reminder').catch(() => {});
+      setStatusText(existing ? 'Reminder removed.' : !leadMinutes
+        ? `Reminder set for the start of ${programme.title}.`
+        : start - leadMinutes * 60_000 <= Date.now() ? 'Programme reminder.'
+          : `Reminder set for ${leadMinutes} minutes before ${programme.title}.`);
+    }).catch(() => setStatusText('Failed to save reminder.'));
+  }, []);
 
   const handleClearFavorites = async () => {
     const kept = Array.from(favoriteChannelIds).filter(id => !channelBelongsToPlaylist(id, activePlaylistId));
@@ -1148,18 +1111,36 @@ export const App: React.FC = () => {
     return true;
   };
 
+  const playRequest = useRef(0);
   // Handle Play Channel
-  const playChannel = useCallback(async (channel: Channel, saveState = true, preserveExpanded = false) => {
+  const playChannel = useCallback(async (channel: Channel, saveState = true, preserveExpanded = false, explicitVariant = false) => {
     try {
       for (const timer of startupTimerIdsRef.current) window.clearTimeout(timer);
       startupTimerIdsRef.current = [];
       const source = getActivePlaylist(playlistSelectionRef.current);
       if (!channelBelongsToPlaylist(channel.id, source.id)) return;
-      const playbackChannel = attachPlaybackVariants(channel, channels);
+      const request = ++playRequest.current;
+      let playbackChannel: Channel;
+      if (channel.archive) {
+        const programme = channel.archive;
+        if (source.type !== 'xtream' || !channel.streamId || !isArchiveAvailable(channel, programme, Date.now())) {
+          setStatusText('Archive unavailable.');
+          return;
+        }
+        const { duration, startUtc, durationMinutes } = archiveWindow(programme);
+        const streamUrl = await window.electron.xtreamArchiveUrl(source.id, channel.streamId, startUtc, durationMinutes);
+        if (playRequest.current !== request) return;
+        playbackChannel = { ...channel, streamUrl, variants: undefined, duration };
+      } else {
+        playbackChannel = attachPlaybackVariants(channel, channels);
+        if (!explicitVariant) {
+          playbackChannel = preferredQualityChannel(source.id, playbackChannel, qualityMappings, playback.autoQuality);
+        }
+      }
 
       await finishActiveRecording();
       const currentSource = getActivePlaylist(playlistSelectionRef.current);
-      if (source.id !== currentSource.id || source.playlistUrl !== currentSource.playlistUrl) return;
+      if (request !== playRequest.current || source.id !== currentSource.id || source.playlistUrl !== currentSource.playlistUrl) return;
 
       // Close active watch session first
       const previousSessionSave = endCurrentSessionRef.current();
@@ -1195,6 +1176,7 @@ export const App: React.FC = () => {
         bufferingDurationMs: 0,
         stallCount: 0,
         stallDurationMs: 0,
+        ...(playbackChannel.archive && { isArchive: true }),
         streamMode: 'automatic',
         qualityLabel: getChannelQualityLabel(playbackChannel.name, qualityMappings)
       };
@@ -1210,19 +1192,49 @@ export const App: React.FC = () => {
       } else {
         await previousSessionSave;
       }
-    } catch (err) {
-      console.error('Play channel failed:', err);
+    } catch {
+      console.error('Play channel failed.');
       setStatusText('Playback failed. Stream could not be opened.');
     }
-  }, [channels, favoriteChannelIds, qualityMappings, recentChannelIds, saveSettingsInternal, volume]);
+  }, [channels, favoriteChannelIds, playback.autoQuality, qualityMappings, recentChannelIds, saveSettingsInternal, volume]);
 
-  useEffect(() => window.electron.onReminderNotification(reminder => {
-    setStatusText(reminder.body || 'Programme reminder.');
-    if (reminder.openChannel) {
-      const channel = playableChannelIndex.channelById.get(reminder.channelId);
-      if (channel) void playChannel(channel);
+  const playArchive = useCallback((channel: Channel, archive: EPGProgram) => {
+    void playChannel({ ...channel, archive });
+  }, [playChannel]);
+
+  const openReminderChannel = async (reminder: Reminder) => {
+    const selection = playlistSelectionRef.current;
+    const source = selection.playlists.find(item => channelBelongsToPlaylist(reminder.channelId, item.id));
+    if (!source?.playlistUrl) {
+      setStatusText('Reminder channel unavailable.');
+      return;
     }
-  }), [playChannel, playableChannelIndex]);
+    if (!handleNavigate('Live')) return;
+    try {
+      let channel = playableChannelIndex.channelById.get(reminder.channelId);
+      if (source.id !== selection.activePlaylistId) {
+        await applySourceSelection({
+          playlists: selection.playlists, activePlaylistId: source.id,
+          playlistUrl: source.playlistUrl, epgUrl: source.epgUrl
+        }, qualityMappings);
+        if (playlistSelectionRef.current.activePlaylistId !== source.id) return;
+        const findChannel = () => buildPlayableChannelIndex(groupChannelsByQuality(
+          cachedSourcesRef.current?.channels || [], qualityMappings
+        )).channelById.get(reminder.channelId);
+        channel = findChannel();
+        if (!channel) {
+          const request = playRequest.current;
+          await refreshSources(source.id, source.playlistUrl, source.epgUrl, qualityMappings, { playlist: true, guide: false });
+          if (request !== playRequest.current || playlistSelectionRef.current.activePlaylistId !== source.id) return;
+          channel = findChannel();
+        }
+      }
+      if (channel) await playChannel(channel);
+      else setStatusText('Reminder channel unavailable.');
+    } catch {
+      setStatusText('Reminder channel unavailable.');
+    }
+  };
 
   useEffect(() => {
     playChannelRef.current = playChannel;
@@ -1230,6 +1242,7 @@ export const App: React.FC = () => {
 
   // Handle Stop Playback
   const handleStopPlayback = useCallback(async () => {
+    playRequest.current++;
     try {
       await window.electron.setWindowFullscreen(false);
     } catch (error) {
@@ -1268,54 +1281,24 @@ export const App: React.FC = () => {
       return;
     }
 
-    if ((event.type === 'playing' || event.type === 'paused') && lastBufferingStartedAtMsRef.current !== null) {
-      const stallMs = Math.max(0, eventMs - lastBufferingStartedAtMsRef.current);
-      session.stallDurationMs = (session.stallDurationMs || 0) + stallMs;
-      session.bufferingDurationMs = (session.bufferingDurationMs || 0) + stallMs;
-      lastBufferingStartedAtMsRef.current = null;
-    }
-
-    if (event.type === 'paused') {
-      activePlaybackClock.current.pause(eventMs);
-      void window.electron.setTelemetryPlaybackState({ playing: false, bytesSource: session.bytesSource }).catch(() => {});
-      return;
-    }
-
-    if (event.type === 'playing') {
-      activePlaybackClock.current.start(eventMs);
-      if (!session.playbackStartedAtUtc) {
-        session.playbackStartedAtUtc = event.atUtc;
-        session.startTimeUtc = event.atUtc;
-        session.startupLatencyMs = Math.max(0, Math.round(event.startupLatencyMs));
-      }
-      session.streamMode = event.streamMode || session.streamMode;
-      if (event.streamMode === 'copy' || event.streamMode === 'hardware') {
-        session.bytesSource = 'proxy';
-      }
-      session.failureReason = undefined;
-      void window.electron.setTelemetryPlaybackState({ playing: true, bytesSource: session.bytesSource }).catch(() => {});
-      return;
-    }
-
-    if (event.type === 'buffering-start' || event.type === 'stalled') {
-      if (lastBufferingStartedAtMsRef.current === null) {
-        lastBufferingStartedAtMsRef.current = eventMs;
-        session.stallCount = (session.stallCount || 0) + 1;
-      }
-      return;
-    }
-
+    updateWatchTiming(session, activePlaybackClock.current, lastBufferingStartedAtMsRef, event);
     if (event.type === 'failure') {
-      session.failureReason = event.reason;
-      return;
+      // Record the failed attempt now, even if the viewer stays on the error
+      // screen or explicitly retries and succeeds within this session.
+      recordShortFailure({ ...session, endTimeUtc: event.atUtc,
+        playingDurationMs: activePlaybackClock.current.elapsedAt(eventMs) }, historyRetentionDays);
     }
-
+    if (event.type === 'playing' || event.type === 'paused' || event.type === 'failure') {
+      void window.electron.setTelemetryPlaybackState({
+        playing: event.type === 'playing', bytesSource: session.bytesSource
+      }).catch(() => {});
+    }
     if (event.type === 'ended') {
       void endCurrentSessionRef.current();
       setCurrentPlayStartTime('');
       window.electron.clearDiscordActivity().catch(() => {});
     }
-  }, []);
+  }, [historyRetentionDays]);
 
   // End active session and save to history file. Finalizations are serialized
   // so rapid channel zapping cannot interleave history saves (lost or
@@ -1531,14 +1514,17 @@ export const App: React.FC = () => {
   const handleRefreshStats = useCallback(async () => {
     setStatsError('');
     try {
+      await sessionFinalizeQueueRef.current;
       const history: WatchSession[] = await window.electron.loadHistory();
       const retainedHistory = pruneWatchHistory(history, historyRetentionDays);
       const mergedHistory = [...retainedHistory];
       const now = Date.now();
       const playingDurationMs = activePlaybackClock.current.elapsedAt(now);
-      if (activeSessionRef.current && playingDurationMs > 0) {
+      if (activeSessionRef.current && playingDurationMs >= 5000) {
         const currentActive = {
           ...activeSessionRef.current,
+          bufferingDurationMs: (activeSessionRef.current.bufferingDurationMs || 0)
+            + Math.max(0, now - (lastBufferingStartedAtMsRef.current ?? now)),
           playingDurationMs,
           endTimeUtc: new Date(now).toISOString()
         };
@@ -1629,7 +1615,16 @@ export const App: React.FC = () => {
       case 'Guide':
         return (
           <TvGuideTab
-            notice={guideStatus.warning ? guideStatus.text : ''}
+            onPlayArchive={playArchive}
+            schedules={channelProgramLookup.programs}
+            nowMs={epgTickMs}
+            notice={guideStatus.warning ? guideNotice : ''}
+            refreshing={refreshingGuide}
+            onRetry={epgUrl ? () => {
+              if (syncInProgressRef.current) return;
+              void refreshSources(activePlaylistId, playlistUrl, epgUrl, qualityMappings,
+                { playlist: !cachedSourcesRef.current, guide: true }).catch(() => {});
+            } : undefined}
             onNavigate={handleNavigate}
             channels={channels}
             qualityMappings={qualityMappings}
@@ -1644,6 +1639,9 @@ export const App: React.FC = () => {
           <Suspense fallback={<div role="status" aria-live="polite" className="app-loading-state">{t('Loading stats dashboard...')}</div>}>
             <StatsTab
               stats={stats}
+              historyRetentionDays={historyRetentionDays}
+              playlists={playlistSelection.playlists}
+              qualityMappings={qualityMappings}
               onRefreshStats={handleRefreshStats}
               onCopyStatsCard={handleCopyStatsCard}
               onSaveStatsCard={handleSaveStatsCard}
@@ -1658,7 +1656,7 @@ export const App: React.FC = () => {
           <div role="status" aria-live="polite" className="app-loading-state">{t('Loading stats dashboard...')}</div>
         );
       case 'Recordings':
-        return <RecordingsTab onBrowseChannels={() => handleNavigate('Live')} />;
+        return <RecordingsTab resumeRecordingId={resumeRecordingId} onResumeHandled={() => setResumeRecordingId(undefined)} onBrowseChannels={() => handleNavigate('Live')} />;
       case 'YearReview':
         return annualReview?.annualData ? (
           <Suspense fallback={<div role="status" aria-live="polite" className="app-loading-state">{t('Loading year review...')}</div>}>
@@ -1674,6 +1672,8 @@ export const App: React.FC = () => {
             initialQualityMappings={qualityMappings}
             initialAutoRefreshHours={autoRefreshHours}
             initialAutoplayLastChannel={autoplayLastChannel}
+            initialPlayback={playback}
+            initialGlobalEngine={globalEngine}
             initialLiveTimeshiftEnabled={liveTimeshiftEnabled}
             initialHistoryRetentionDays={historyRetentionDays}
             initialDiscordRpcEnabled={discordRpcEnabled}
@@ -1687,7 +1687,7 @@ export const App: React.FC = () => {
             initialTelemetryEnabled={telemetryEnabled}
             initialCrashReportsEnabled={crashReportsEnabled}
             cacheStatus={t(cacheStatusText)}
-            guideStatus={t(guideStatus.text)}
+            guideStatus={guideNotice}
             statusText={t(statusText)}
             isLoading={isLoading}
             storageInfo={storageInfo}
@@ -1708,6 +1708,16 @@ export const App: React.FC = () => {
       default:
         return (
           <HomeTab
+            schedules={channelProgramLookup.programs}
+            nowMs={epgTickMs}
+            reminders={reminders}
+            watchHistory={watchHistory}
+            onToggleReminder={handleToggleReminder}
+            onResumeArchive={(channel, archive, resumeSeconds) => void playChannel({ ...channel, archive, resumeSeconds })}
+            onResumeRecording={id => {
+              setResumeRecordingId(id);
+              handleNavigate('Recordings');
+            }}
             channels={channels}
             hasPlaylist={Boolean(playlistUrl.trim())}
             greeting={homeGreeting}
@@ -1743,6 +1753,7 @@ export const App: React.FC = () => {
         overflow: 'hidden'
       }}
     >
+      <ReminderNotifications onOpen={openReminderChannel} />
       {/* App Sidebar */}
       <Sidebar
         activeSection={effectiveActiveSection}
@@ -1779,7 +1790,7 @@ export const App: React.FC = () => {
             <div>
               <span>{getChannelQualityLabel(zapPreview.name, qualityMappings)}</span>
               <strong>{getChannelBaseNamePreserveCase(zapPreview.name, qualityMappings) || zapPreview.name}</strong>
-              <small>{getChannelEpgInfo(zapPreview).program?.title || 'Live TV'}</small>
+              <small>{getChannelEpgInfo(zapPreview).program?.title || t('Live TV')}</small>
             </div>
           </div>
         )}
@@ -1827,11 +1838,16 @@ export const App: React.FC = () => {
                   fontWeight: 600
                 }}
               >
-                Loading player...
+                {t('Loading player...')}
               </div>
             }
           >
             <VideoPlayer
+              settingsOpen={effectiveActiveSection === 'Settings'}
+              sourceId={activePlaylistId}
+              globalEngine={globalEngine}
+              {...playback}
+              singleConnection={activeSource.type === 'xtream' && activeSource.account?.maxConnections === 1}
               channel={activeChannel}
               availableChannels={channels}
               volume={volume}
@@ -1842,9 +1858,10 @@ export const App: React.FC = () => {
               sessionId={activeSessionId}
               onRecordSessionBytes={handleRecordSessionBytes}
               collapseRequest={playerCollapseRequest}
-              currentProgram={activeChannelEpgInfo.program}
+              currentProgram={activeChannel.archive || activeChannelEpgInfo.program}
               currentProgress={activeChannelEpgInfo.progress}
-              onPlayChannel={playChannel}
+              epgTickMs={epgTickMs}
+              onPlayChannel={variant => void playChannel(variant, true, true, true)}
               qualityMappings={qualityMappings}
               liveTimeshiftEnabled={liveTimeshiftEnabled}
               onPlaybackEvent={handlePlaybackEvent}

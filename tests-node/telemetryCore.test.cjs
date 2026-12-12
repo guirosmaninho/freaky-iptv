@@ -24,14 +24,17 @@ describe('telemetryCore privacy and sanitization', () => {
   it('redacts URLs, credentials, user home paths, emails and IPs from crash text', () => {
     const raw = [
       'Error loading https://alice:s3cr3t@iptv.example.com:8080/live/playlist.m3u?token=abc123',
-      'at load (C:\\Users\\Guilherme\\AppData\\Local\\FreakyIPTV\\app.js:12:4)',
-      'at parse (/Users/guirosmaninho/Documents/secret/main.cjs:99:1)',
+      'at load (C:\\Users\\ExampleUser\\AppData\\Local\\FreakyIPTV\\app.js:12:4)',
+      'at parse (/Users/exampleuser/Documents/secret/main.cjs:99:1)',
       'contact dev@example.org from 192.168.1.42:5544 password=topsecret'
     ].join('\n');
 
     const cleaned = sanitizeCrashText(raw);
+    assert.doesNotMatch(sanitizeCrashText(
+      'GET /live/testAccount/testPass/42.ts username=testAccount&password=testPass {"password":"test Pass"} Authorization: Bearer testKey'
+    ), /testAccount|testPass|test Pass|testKey/);
 
-    assert.doesNotMatch(cleaned, /alice|s3cr3t|iptv\.example\.com|abc123|Guilherme|guirosmaninho|dev@example\.org|192\.168\.1\.42|topsecret/);
+    assert.doesNotMatch(cleaned, /alice|s3cr3t|iptv\.example\.com|abc123|ExampleUser|exampleuser|dev@example\.org|192\.168\.1\.42|topsecret/);
     assert.match(cleaned, /<redacted-url>/);
     assert.match(cleaned, /<user-home>/);
     assert.match(cleaned, /<redacted-email>/);

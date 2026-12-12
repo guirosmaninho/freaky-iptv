@@ -4,10 +4,11 @@ var verifyRuntime = args.Length == 1 && args[0] == "--verify-runtime";
 var streamUrl = Environment.GetEnvironmentVariable("IPTV_PROXY_SOURCE_URL");
 var portText = Environment.GetEnvironmentVariable("IPTV_PROXY_PORT");
 
+var outputKey = Environment.GetEnvironmentVariable("IPTV_PROXY_OUTPUT_KEY");
 var port = 0;
 if (!verifyRuntime && (string.IsNullOrWhiteSpace(streamUrl) ||
     !int.TryParse(portText, out port) ||
-    port <= 0))
+    port <= 0 || port > 65535 || outputKey?.Length != 48 || !outputKey.All(Uri.IsHexDigit)))
 {
     Console.Error.WriteLine("Missing IPTV_PROXY_SOURCE_URL or IPTV_PROXY_PORT.");
     return 2;
@@ -51,23 +52,11 @@ try
         "--no-video-title-show"
     };
 
-    if (Environment.GetEnvironmentVariable("IPTV_PROXY_DEBUG") == "1")
-    {
-        libVlcOptions.Add("--verbose=2");
-    }
-
     using var libVlc = new LibVLC(libVlcOptions.ToArray());
-    libVlc.Log += (sender, e) => {
-        if (e.Level == LibVLCSharp.Shared.LogLevel.Error || e.Level == LibVLCSharp.Shared.LogLevel.Warning) {
-            Console.WriteLine($"[VLC {e.Level}] {e.Module}: {e.Message}");
-        }
-    };
-
-
     using var mediaPlayer = new MediaPlayer(libVlc);
     using var media = new Media(libVlc, new Uri(streamUrl!));
 
-    var destination = $":{port}/stream";
+    var destination = $"127.0.0.1:{port}/{outputKey}/stream";
     // Transcode audio only. Pass through the original video track without x264 encoder. Mux as TS.
     media.AddOption($":sout=#transcode{{acodec=mp4a,ab=192,channels=2,samplerate=48000}}:std{{access=http{{mime=video/MP2T}},mux=ts,dst={destination}}}");
     media.AddOption(":sout-keep");
@@ -125,8 +114,8 @@ catch (TimeoutException)
 {
     return 0;
 }
-catch (Exception ex)
+catch (Exception)
 {
-    Console.Error.WriteLine(ex);
+    Console.Error.WriteLine("LibVLC could not process the stream.");
     return 1;
 }

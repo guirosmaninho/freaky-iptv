@@ -38,10 +38,10 @@ production. Without Cloudflare Access variables configured, `/admin` and
 - `freaky-iptv-telemetry` (`node:24-alpine`): zero-dependency Node.js 24 server
   using built-in `node:sqlite` backed by the named volume `telemetry_data`.
 
-`freaky-iptv-site` joins the existing external Docker network
-`guirosmaninho-website_guirosmaninho`; set `FREAKY_INGRESS_NETWORK` if your
-network has another name. The network must already exist and the Cloudflare
-tunnel connectors must be attached to it.
+`freaky-iptv-site` joins an existing external Docker network (defaulting to
+`ingress`); set `FREAKY_INGRESS_NETWORK` to your external ingress network
+name. The network must already exist and the Cloudflare tunnel connectors must
+be attached to it.
 
 For a Dockhand Git stack, select this repository and branch, use
 `website/compose.yaml`, verify that the build context resolves to `website/`,

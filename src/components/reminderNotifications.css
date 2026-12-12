@@ -1,0 +1,30 @@
+.reminder-notification {
+  position: fixed;
+  inset: 20px 20px auto auto;
+  z-index: 30000;
+  max-width: calc(100vw - 40px);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  background: var(--ui-surface-1);
+  border: 1px solid var(--ui-control-border);
+  border-radius: 12px;
+  color: var(--ui-text-primary);
+  font-size: 14px;
+  box-shadow: 0 6px 24px #0003;
+}
+
+.reminder-notification span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 32ch;
+}
+
+.reminder-notification time {
+  margin-right: 10px;
+  color: var(--ui-accent);
+}
+
+.reminder-notification button { flex-shrink: 0; }

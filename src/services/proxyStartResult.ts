@@ -1,6 +1,7 @@
 export type ProxyStartResult = {
   ok: boolean;
   url?: string;
+  proxyId?: string;
   errorCode?: string;
   error?: string;
 };
@@ -20,7 +21,9 @@ export function normalizeProxyStartResult(value: unknown): ProxyStartResult {
 
   if (value && typeof value === 'object') {
     const result = value as ProxyStartResult;
-    if (result.ok && typeof result.url === 'string') return { ok: true, url: result.url };
+    if (result.ok && typeof result.url === 'string') {
+      return typeof result.proxyId === 'string' ? { ok: true, url: result.url, proxyId: result.proxyId } : { ok: true, url: result.url };
+    }
     if (!result.ok) return {
       ok: false,
       errorCode: typeof result.errorCode === 'string' ? result.errorCode : undefined,

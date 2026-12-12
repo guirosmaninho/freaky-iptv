@@ -56,7 +56,7 @@ contextBridge.exposeInMainWorld('electron', {
   listRecordings: () => ipcRenderer.invoke('list-recordings'),
   getRecordingPlaybackUrl: (id) => ipcRenderer.invoke('get-recording-playback-url', id),
   getRecordingThumbnail: (id) => ipcRenderer.invoke('get-recording-thumbnail', id),
-  startRecordingPlayback: (id) => ipcRenderer.invoke('start-recording-playback', id),
+  startRecordingPlayback: (id, position) => ipcRenderer.invoke('start-recording-playback', id, position),
   renameRecording: (request) => ipcRenderer.invoke('rename-recording', request),
   deleteRecording: (id) => ipcRenderer.invoke('delete-recording', id),
   getDiagnostics: () => ipcRenderer.invoke('get-diagnostics'),
@@ -74,12 +74,17 @@ contextBridge.exposeInMainWorld('electron', {
     ipcRenderer.on('recording-state-changed', listener);
     return () => ipcRenderer.removeListener('recording-state-changed', listener);
   },
+  testXtream: source => ipcRenderer.invoke('test-xtream', source),
+  loadXtream: sourceId => ipcRenderer.invoke('load-xtream', sourceId),
+  xtreamArchiveUrl: (sourceId, streamId, startUtc, durationMinutes) =>
+    ipcRenderer.invoke('xtream-archive-url', sourceId, streamId, startUtc, durationMinutes),
   downloadText: (url) => ipcRenderer.invoke('download-url-text', url),
   fetchMediaArtwork: (url) => ipcRenderer.invoke('fetch-media-artwork', typeof url === 'string' && url.length <= 2048 ? url : ''),
+  getPlaybackEngines: () => ipcRenderer.invoke('get-playback-engines'),
   startVlcProxy: (url, options) => ipcRenderer.invoke('start-vlc-proxy', url, options),
-  stopVlcProxy: () => ipcRenderer.invoke('stop-vlc-proxy'),
+  stopVlcProxy: (proxyId) => ipcRenderer.invoke('stop-vlc-proxy', proxyId),
   getProxyTraffic: () => ipcRenderer.invoke('get-proxy-traffic'),
-  startPlaybackRelay: (url) => ipcRenderer.invoke('start-playback-relay', url),
+  startPlaybackRelay: (url, autoReconnect) => ipcRenderer.invoke('start-playback-relay', url, autoReconnect),
   stopPlaybackRelay: (relayId) => ipcRenderer.invoke('stop-playback-relay', relayId),
   getPlaybackRelayTraffic: (relayId) => ipcRenderer.invoke('get-playback-relay-traffic', relayId),
   setPlaybackActive: (active) => ipcRenderer.invoke('set-playback-active', active),

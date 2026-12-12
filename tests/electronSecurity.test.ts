@@ -6,10 +6,14 @@ import { describe, it } from 'node:test';
 
 const readProjectFile = (fileName: string) => readFileSync(join(process.cwd(), fileName), 'utf8');
 
-function loadDispatchReminder() {
+function loadDispatchReminder(env: Record<string, string> = {}) {
   const source = readProjectFile('main.cjs');
   const functionSource = source.match(/function dispatchReminder\(reminder\) \{[\s\S]*?\n\}/)?.[0];
   assert.ok(functionSource, 'dispatchReminder implementation not found');
+
+  let nativeNotificationShown = 0;
+  let flashed = 0;
+  let bounced = 0;
 
   class FakeNotification extends EventEmitter {
     static isSupported() {
@@ -17,6 +21,7 @@ function loadDispatchReminder() {
     }
 
     show() {
+      nativeNotificationShown += 1;
       this.emit('failed', new Error('simulated Windows notification failure'));
     }
   }
@@ -32,7 +37,7 @@ function loadDispatchReminder() {
     Notification: typeof FakeNotification,
     mainWindow: { isDestroyed: () => boolean; webContents: { send: (channel: string, payload: Record<string, unknown>) => void }; flashFrame: (flash: boolean) => void },
     app: { dock?: { bounce: (type: string) => void } },
-    process: { platform: string }
+    process: { platform: string; env?: Record<string, string> }
   ) => (reminder: Record<string, unknown>) => void;
 
   return {
@@ -41,12 +46,13 @@ function loadDispatchReminder() {
       {
         isDestroyed: () => false,
         webContents: { send: (channel, payload) => sent.push({ channel, payload }) },
-        flashFrame: () => {}
+        flashFrame: () => { flashed += 1; }
       },
-      {},
-      { platform: 'win32' }
+      { dock: { bounce: () => { bounced += 1; } } },
+      { platform: 'win32', env }
     ),
-    sent
+    sent,
+    counts: () => ({ nativeNotificationShown, flashed, bounced })
   };
 }
 
@@ -94,6 +100,26 @@ describe('Electron security contract', () => {
     assert.equal(sent[0]?.payload.body, 'Programa das 16h');
   });
 
+  it('keeps E2E windows hidden and suppresses foreground desktop alerts unless visible mode is requested', () => {
+    const mainSource = readProjectFile('main.cjs');
+    assert.match(mainSource, /const IS_HIDDEN_E2E = process\.env\.FREAKYIPTV_E2E === '1' && process\.env\.FREAKYIPTV_E2E_VISIBLE !== '1'/);
+    assert.match(mainSource, /app\.dock\?\.hide\(\)/);
+    assert.match(mainSource, /show:\s*!IS_HIDDEN_E2E/);
+    assert.match(mainSource, /skipTaskbar:\s*IS_HIDDEN_E2E/);
+
+    const { dispatchReminder, sent, counts } = loadDispatchReminder({ FREAKYIPTV_E2E: '1' });
+    dispatchReminder({
+      id: 'channel-1\\u00002026-07-21T15:00:00.000Z',
+      channelId: 'channel-1',
+      programmeStartUtc: '2026-07-21T15:00:00.000Z',
+      programmeTitle: 'Programa silencioso',
+      leadMinutes: 0
+    });
+
+    assert.equal(sent.length, 1);
+    assert.deepEqual(counts(), { nativeNotificationShown: 0, flashed: 0, bounced: 0 });
+  });
+
   it('uses the native notification path when the platform supports it', () => {
     const source = readProjectFile('main.cjs');
     assert.match(source, /if \(Notification\.isSupported\(\)\)/);
@@ -139,14 +165,12 @@ describe('Electron security contract', () => {
     assert.match(source, /TRUSTED_LOCAL_MEDIA_URLS/);
     assert.match(source, /registerTrustedLocalMediaUrl\(relay\.url\)/);
     assert.match(source, /unregisterTrustedLocalMediaUrl\(relay\.url\)/);
-    assert.match(source, /vlcOutputRelayServer\.freakyIptvTrustedUrl = trustedUrl/);
+    assert.match(source, /server\.freakyIptvTrustedUrl = trustedUrl/);
     assert.match(source, /registerTrustedLocalMediaUrl\(trustedUrl\)/);
     assert.match(source, /const allowPrivateNetwork = false/);
     assert.match(source, /requestRawUrl\(new URL\(location, parsedUrl\)\.toString\(\), redirectCount \+ 1/);
-    assert.match(source, /pipeUrl\(new URL\(location, upstreamUrl\)\.toString\(\), redirectCount \+ 1/);
-    assert.match(source, /openStreamingHttpRequest\(currentUrl, \{\s*allowPrivateNetwork: false,\s*maxRedirects: MAX_REDIRECTS,\s*resolveTarget: resolveNetworkTarget/);
+    assert.match(source, /openStreamingHttpRequest\(currentUrl, \{\s*allowPrivateNetwork: false,\s*maxRedirects: MAX_REDIRECTS,\s*resolveTarget: resolvePlaybackTarget/);
     assert.doesNotMatch(source, /options\.allowPrivateNetwork/);
-    assert.match(source, /function startUpstreamRelay\(sourceUrl\)/);
     assert.match(source, /registerTrustedHandle\('start-playback-relay'/);
   });
 
@@ -180,7 +204,8 @@ describe('Electron security contract', () => {
     const appSource = readProjectFile('src/App.tsx');
     const playerSource = readProjectFile('src/components/VideoPlayer.tsx');
 
-    assert.match(mainSource, /function redactUrlForLogs\(/);
+    assert.doesNotMatch(mainSource, /console\.\w+\([^\n]*details\.url/);
+    assert.doesNotMatch(mainSource, /emitRecordingState\([^\n]*(?:errorText|error\.message)/);
     assert.doesNotMatch(mainSource, /Starting low CPU relay for:\s*\$\{url\}/);
     assert.match(mainSource, /enabled:\s*true,\s*showChannel/);
     assert.doesNotMatch(playerSource, /proxy for URL/);
@@ -195,11 +220,13 @@ describe('Electron security contract', () => {
   it('uses OS-backed settings encryption and only blocks suspension during playback', () => {
     const mainSource = readProjectFile('main.cjs');
     const playerSource = readProjectFile('src/components/VideoPlayer.tsx');
-    const encryptBody = mainSource.slice(mainSource.indexOf('function encrypt('), mainSource.indexOf('function decrypt('));
+    const secretSource = readProjectFile('electron/secretStorage.cjs');
 
-    assert.match(mainSource, /safeStorage\.encryptString/);
-    assert.match(mainSource, /safeStorage\.decryptString/);
-    assert.doesNotMatch(encryptBody, /createCipheriv|spawnSync/);
+    assert.match(secretSource, /safeStorage\.encryptString/);
+    assert.match(secretSource, /safeStorage\.decryptString/);
+    assert.match(mainSource, /createSecretStorage\(\{/);
+    assert.match(mainSource, /encodePlaylistSettings\(settings, secretStorage\.encrypt\)/);
+    assert.doesNotMatch(readProjectFile('electron/dataWorker.cjs'), /safeStorage|createSecretStorage/);
     assert.match(mainSource, /registerTrustedHandle\('set-playback-active'/);
     assert.match(playerSource, /setPlaybackActive\(true\)/);
     assert.match(playerSource, /setPlaybackActive\(false\)/);
@@ -284,7 +311,7 @@ describe('Electron security contract', () => {
     assert.match(mainSource, /registerTrustedHandle\('save-statistics-card'/);
     assert.doesNotMatch(mainSource, /registerTrustedHandle\('begin-playback-recording'/);
     assert.match(mainSource, /registerTrustedHandle\('copy-text'/);
-    assert.match(mainSource, /resolve\(\{\s*ok:\s*true,\s*url:/);
+    assert.match(mainSource, /return \{ ok: true, url: trustedUrl, proxyId: proxy\.id \}/);
     assert.match(preloadSource, /exportBackup/);
     assert.match(preloadSource, /capturePlaybackFrame/);
     assert.match(preloadSource, /getRecordingThumbnail/);

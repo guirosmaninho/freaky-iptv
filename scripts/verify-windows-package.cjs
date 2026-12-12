@@ -46,8 +46,9 @@ function findFile(directory, expectedName) {
   return '';
 }
 
-function runWithoutInstalledDotnet(executable, args) {
+function runWithoutInstalledDotnet(executable, args, input) {
   return spawnSync(executable, args, {
+    input,
     encoding: 'utf8',
     env: {
       ...process.env,
@@ -70,6 +71,27 @@ function readWindowsVersionInfo(executable) {
   });
   assert.equal(result.status, 0, result.stderr || 'Could not read Windows executable metadata.');
   return JSON.parse(result.stdout);
+}
+
+function verifyAuthenticode(files) {
+  const command = [
+    '$ErrorActionPreference = "Stop"',
+    '$files = ConvertFrom-Json -InputObject $env:FREAKYIPTV_VERIFY_FILES',
+    'foreach ($file in $files) { (Get-AuthenticodeSignature -LiteralPath $file).Status.ToString() }'
+  ].join('; ');
+  const result = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', command], {
+    env: { ...process.env, FREAKYIPTV_VERIFY_FILES: JSON.stringify(files) },
+    encoding: 'utf8',
+    windowsHide: true,
+    timeout: 120_000
+  });
+  assert.equal(result.status, 0, 'Windows could not verify Authenticode signatures.');
+  const statuses = result.stdout.trim().split(/\r?\n/);
+  assert.equal(statuses.length, files.length, 'Windows returned incomplete signature results.');
+  for (const [index, file] of files.entries()) {
+    assert.equal(statuses[index], 'Valid', `Invalid Authenticode signature on ${path.basename(file)}.`);
+  }
+  console.log(`Verified Authenticode signatures on ${files.length} Windows executables.`);
 }
 
 async function verifyPackagedAppStarts() {
@@ -120,6 +142,10 @@ async function main() {
   assert.equal(fs.existsSync(path.join(proxyDirectory, 'libvlc', 'win-x86')), false);
   assert.equal(fs.existsSync(path.join(unpackedDirectory, 'electron.exe')), false);
 
+  if (process.env.REQUIRE_CODE_SIGNING === 'true' || process.env.WIN_CSC_LINK || process.env.CSC_LINK) {
+    verifyAuthenticode([unpackedExecutable, dpapiExecutable, proxyExecutable, ffmpegExecutable, installerPath, portablePath]);
+  }
+
   const versionInfo = readWindowsVersionInfo(unpackedExecutable);
   assert.equal(versionInfo.ProductName, 'Freaky IPTV');
   assert.equal(versionInfo.FileDescription, 'Freaky IPTV');
@@ -128,11 +154,16 @@ async function main() {
   assert.equal(path.basename(unpackedExecutable), 'Freaky IPTV.exe');
   assert.match(versionInfo.ProductVersion, new RegExp(`^${version.replace(/\./g, '\\.')}`));
 
-  const protectedResult = runWithoutInstalledDotnet(dpapiExecutable, ['protect', 'freaky-package-check']);
-  assert.equal(protectedResult.status, 0, protectedResult.stderr || 'DPAPI helper failed to protect data.');
-  assert.ok(protectedResult.stdout.trim(), 'DPAPI helper returned no protected data.');
-  const unprotectedResult = runWithoutInstalledDotnet(dpapiExecutable, ['unprotect', protectedResult.stdout.trim()]);
-  assert.equal(unprotectedResult.status, 0, unprotectedResult.stderr || 'DPAPI helper failed to unprotect data.');
+  // Generate a genuine legacy blob independently of the read-only migration helper.
+  const protectedResult = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', [
+    '$ErrorActionPreference = "Stop"',
+    'Add-Type -AssemblyName System.Security',
+    '$plain = [Text.Encoding]::UTF8.GetBytes("freaky-package-check")',
+    '[Convert]::ToBase64String([Security.Cryptography.ProtectedData]::Protect($plain, $null, "CurrentUser"))'
+  ].join('; ')], { encoding: 'utf8', windowsHide: true, timeout: 15_000 });
+  assert.equal(protectedResult.status, 0, 'Windows could not create the DPAPI fixture.');
+  const unprotectedResult = runWithoutInstalledDotnet(dpapiExecutable, ['unprotect'], protectedResult.stdout.trim());
+  assert.equal(unprotectedResult.status, 0, 'DPAPI helper failed to read a legacy credential.');
   assert.equal(unprotectedResult.stdout, 'freaky-package-check');
 
   const proxyResult = runWithoutInstalledDotnet(proxyExecutable, []);

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { getEpgInfoFromPrograms, getUpcomingOverlapFlags } from '../src/services/epgSchedule';
+import { getEpgInfoFromPrograms, getProgrammeMinutes, getUpcomingOverlapFlags } from '../src/services/epgSchedule';
 import type { EPGProgram } from '../src/types';
 
 const programme = (title: string, start: string, stop: string): EPGProgram => ({
@@ -17,6 +17,16 @@ const programme = (title: string, start: string, stop: string): EPGProgram => ({
 });
 
 describe('EPG schedule selection', () => {
+  it('counts down the live programme through midnight and hides it at the end', () => {
+    const film = programme('Film', '2026-06-18T23:00:00Z', '2026-06-19T00:30:00Z');
+    const end = Date.parse(film.stopUtc);
+    assert.equal(getProgrammeMinutes(film, Date.parse(film.startUtc) - 1), null);
+    assert.deepEqual(getProgrammeMinutes(film, end - 20 * 60_000), { duration: 90, remaining: 20 });
+    assert.deepEqual(getProgrammeMinutes(film, end - 1), { duration: 90, remaining: 1 });
+    assert.equal(getProgrammeMinutes(film, end), null);
+    assert.equal(getProgrammeMinutes({ ...film, stopUtc: 'invalid' }, end), null);
+  });
+
   it('marks overlaps against earlier visible programmes without changing their times', () => {
     const current = programme('Long', '2026-06-18T19:00:00.000Z', '2026-06-18T23:00:00.000Z');
     const upcoming = [

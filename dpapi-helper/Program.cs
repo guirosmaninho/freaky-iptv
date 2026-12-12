@@ -1,56 +1,29 @@
-using System;
 using System.Security.Cryptography;
 using System.Text;
 
-namespace dpapi_helper;
-
-class Program
+if (args.Length != 1 || args[0] != "unprotect")
 {
-    static void Main(string[] args)
+    Console.Error.Write("Usage: dpapi-helper unprotect");
+    return 1;
+}
+
+try
+{
+    var ciphertext = Convert.FromBase64String(Console.In.ReadToEnd());
+    var plaintext = ProtectedData.Unprotect(ciphertext, null, DataProtectionScope.CurrentUser);
+    try
     {
-        if (args.Length < 2)
-        {
-            Console.Error.Write("Usage: dpapi-helper <protect|unprotect> <data>");
-            Environment.Exit(1);
-        }
-
-        string mode = args[0];
-        string data = args[1];
-
-        try
-        {
-            if (string.Equals(mode, "protect", StringComparison.OrdinalIgnoreCase))
-            {
-                if (string.IsNullOrEmpty(data))
-                {
-                    Console.Write(string.Empty);
-                    return;
-                }
-                var bytes = Encoding.UTF8.GetBytes(data);
-                var protectedBytes = ProtectedData.Protect(bytes, null, DataProtectionScope.CurrentUser);
-                Console.Write(Convert.ToBase64String(protectedBytes));
-            }
-            else if (string.Equals(mode, "unprotect", StringComparison.OrdinalIgnoreCase))
-            {
-                if (string.IsNullOrEmpty(data))
-                {
-                    Console.Write(string.Empty);
-                    return;
-                }
-                var protectedBytes = Convert.FromBase64String(data);
-                var bytes = ProtectedData.Unprotect(protectedBytes, null, DataProtectionScope.CurrentUser);
-                Console.Write(Encoding.UTF8.GetString(bytes));
-            }
-            else
-            {
-                Console.Error.Write("Invalid mode. Use 'protect' or 'unprotect'.");
-                Environment.Exit(1);
-            }
-        }
-        catch (Exception ex)
-        {
-            Console.Error.Write(ex.Message);
-            Environment.Exit(1);
-        }
+        Console.OutputEncoding = new UTF8Encoding(false);
+        Console.Write(Encoding.UTF8.GetString(plaintext));
+        return 0;
     }
+    finally
+    {
+        CryptographicOperations.ZeroMemory(plaintext);
+    }
+}
+catch
+{
+    Console.Error.Write("Could not read the legacy credential for this Windows account.");
+    return 1;
 }

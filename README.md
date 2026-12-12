@@ -35,7 +35,7 @@
 ## Get started
 
 1. Pick a package from the [latest release](https://github.com/guirosmaninho/freaky-iptv/releases/latest).
-2. Open **Settings** and add your M3U playlist URL. Add an XMLTV URL if you want programme listings.
+2. Open **Settings → Sources**. Choose **M3U / XMLTV** for a playlist and optional guide, or **Xtream Codes** for a server address, username and password. Choose **Test connection**, then **Synchronize now**.
 3. Open **Live TV** to browse your channels or **TV Guide** to see what’s on.
 
 | Platform | Downloads |
@@ -57,6 +57,14 @@ For installation help, including the first launch on macOS, see the [distributio
 Browse favourites and recent channels, set programme reminders, and review your viewing activity. The player supports HLS and MPEG-TS, with FFmpeg and LibVLC compatibility modes, Picture-in-Picture, frame capture and recording. Discord Rich Presence is optional.
 
 - Save named playlists with their own programme guides in **Settings → Sources**.
+- Xtream uses the provider’s XMLTV guide unless you enter an override. The connection test shows account status, expiry and connection limits. Use HTTPS when available.
+- Open **TV Guide → Catch-up** to browse completed programmes within each channel’s archive window. Playback depends on the provider retaining both the programme and its listing. You can pause and seek in the archive. Recording and watching two channels are available in live mode.
+- Automatic playback tries Direct, FFmpeg and LibVLC when available. Choose an engine in the expanded player to pin it for the channel. Choose **Automatic** to clear that pin and follow the default in **Settings → Playback**.
+- In **Settings → Playback**, automatic quality can switch to a lower variant or a backup after failed playback or repeated stalls. The player remembers the working variant for 24 hours. Select a quality manually to keep it until you choose **Automatic**. Smart engine selection remembers successful engines independently for each stream.
+- Automatic reconnection retries interrupted live video after one and three seconds. The retry budget replenishes after 90 seconds of stable playback. Volume normalization is optional and compresses loud peaks on supported HLS and MPEG-TS streams. Native remote media files retain their original audio.
+- **Home → Customize home** lets you move or hide each section. Resume recordings and archived programmes, check upcoming favourites and reminders, or revisit your most watched channels. Resume positions stay on this device.
+- Keep the app running for reminders. If you request an alert inside its lead time, it appears immediately. Allow system notifications for alerts outside the app. A failed TV guide update keeps the last usable guide and offers a retry.
+- **Statistics** filters by playlist, channel and local date. The playback panel compares time spent waiting for video and counts failed starts separately from watch history. Clearing history also clears saved positions and failed starts.
 - Expand the player to pause the live stream, rewind within the available buffer, or return to live.
 - Select **Watch two channels** in the player to choose a second channel and select which one you hear. The second player uses direct streams and requires a provider connection for each channel.
 - See the release notes on the first launch after upgrading.

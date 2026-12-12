@@ -7,6 +7,8 @@ function openStreamingHttpRequest(urlText, {
   maxRedirects = 5,
   redirectCount = 0,
   resolveTarget,
+  range,
+  signal,
   timeoutMs = 30_000,
   userAgent = 'VLC/3.0.18 LibVLC/3.0.18',
   accept = '*/*'
@@ -25,7 +27,7 @@ function openStreamingHttpRequest(urlText, {
     return Promise.reject(new Error('Unsupported URL protocol.'));
   }
 
-  return Promise.resolve(resolveTarget(parsedUrl.hostname, allowPrivateNetwork)).then(target => new Promise((resolve, reject) => {
+  return Promise.resolve(resolveTarget(parsedUrl.hostname, allowPrivateNetwork, parsedUrl)).then(target => new Promise((resolve, reject) => {
     const transport = parsedUrl.protocol === 'https:' ? https : http;
     const basicAuth = parsedUrl.username
       ? `Basic ${Buffer.from(`${decodeURIComponent(parsedUrl.username)}:${decodeURIComponent(parsedUrl.password)}`).toString('base64')}`
@@ -36,11 +38,13 @@ function openStreamingHttpRequest(urlText, {
       port: parsedUrl.port || undefined,
       path: `${parsedUrl.pathname || '/'}${parsedUrl.search || ''}`,
       method: 'GET',
+      signal,
       createConnection: createCompatibleConnection(parsedUrl, target, timeoutMs),
       headers: {
         'User-Agent': userAgent,
         Accept: accept,
         Connection: 'keep-alive',
+        ...(range ? { Range: range } : {}),
         ...(basicAuth ? { Authorization: basicAuth } : {})
       },
       lookup: (_hostname, options, callback) => {
@@ -71,6 +75,8 @@ function openStreamingHttpRequest(urlText, {
           maxRedirects,
           redirectCount: redirectCount + 1,
           resolveTarget,
+          range,
+          signal,
           timeoutMs,
           userAgent,
           accept

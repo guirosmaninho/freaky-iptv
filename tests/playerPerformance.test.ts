@@ -64,7 +64,7 @@ test('keeps the active channel update urgent while history review data is deferr
   const endSessionEnd = appSource.indexOf('useEffect(() => {\n    endCurrentSessionRef.current', endSessionStart);
   const endSessionSource = appSource.slice(endSessionStart, endSessionEnd);
   const playChannelStart = appSource.indexOf('const playChannel = useCallback');
-  const playChannelEnd = appSource.indexOf('\n  useEffect(() => window.electron.onReminderNotification', playChannelStart);
+  const playChannelEnd = appSource.indexOf('\n  const playArchive =', playChannelStart);
   const playChannelSource = appSource.slice(playChannelStart, playChannelEnd);
 
   assert.match(endSessionSource, /startTransition\(\(\) => setWatchHistory\(updatedHistory\)\)/);

@@ -5,7 +5,7 @@ cd /d "%~dp0"
 where node >nul 2>&1
 if errorlevel 1 (
   echo ERROR: Node.js is not installed or is not available in PATH.
-  echo Install Node.js 22 and run this command again.
+  echo Install Node.js 24 ^(^>=24.15 ^<25^) and run this command again.
   exit /b 1
 )
 

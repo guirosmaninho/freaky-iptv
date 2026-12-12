@@ -10,8 +10,9 @@
 | Renderer types and bundle | `npm run build:renderer` |
 | Lint | `npm run lint` |
 | Services and Electron host | `npm test` |
-| Electron flows | `npm run test:e2e` |
-| Guide/navigation only, after host build | `npx playwright test e2e/navigation.spec.cjs` |
+| Electron flows (hidden by default) | `npm run test:e2e` |
+| Targeted E2E spec, after host build | `npx playwright test e2e/navigation.spec.cjs` |
+| Native fullscreen or visible E2E | `FREAKYIPTV_E2E_VISIBLE=1 npx playwright test e2e/app.spec.cjs -g "native fullscreen"` |
 
 ## Boundaries
 
@@ -31,5 +32,5 @@
 - Retain accessible names, error feedback, focus and keyboard navigation when simplifying visible text.
 - Add English copy and Portuguese translations together in `src/services/i18nCatalogue.ts`.
 - Check large collections, both locales, themes and narrow windows after layout changes.
-- Use disposable data directories for Electron checks (`FREAKYIPTV_E2E=1`, `FREAKYIPTV_DATA_DIR`).
+- Use disposable data directories for Electron checks (`FREAKYIPTV_E2E=1`, `FREAKYIPTV_DATA_DIR`). Keep E2E windows hidden by default; set `FREAKYIPTV_E2E_VISIBLE=1` only when verifying native fullscreen or inspecting window appearance.
 - Generated installers and `dist/` do not prove matching-platform playback or installer execution.

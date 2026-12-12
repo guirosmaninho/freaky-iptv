@@ -22,6 +22,11 @@ describe('proxy start IPC compatibility', () => {
     });
   });
 
+  it('keeps the proxy identifier for attempt-scoped cleanup', () => {
+    const response = { ok: true, url: 'http://127.0.0.1:5678/stream', proxyId: 'attempt-2' };
+    assert.deepEqual(normalizeProxyStartResult(response), response);
+  });
+
   it('rejects missing or non-HTTP proxy URLs', () => {
     assert.equal(normalizeProxyStartResult(null).ok, false);
     assert.equal(normalizeProxyStartResult('file:///tmp/video').ok, false);

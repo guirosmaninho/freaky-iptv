@@ -1,16 +1,19 @@
+import { playbackOptionLabels, type PlaybackOptions } from '../services/playbackOptions';
+import { useAvailableEngines } from '../hooks/useAvailableEngines';
+import type { EngineMode } from '../services/engineFallback';
 import { useI18n } from '../hooks/useI18n';
 import React, { useEffect, useMemo, useState } from 'react';
 import type { AppLanguage, PlaylistSource, StorageInfo, TelemetrySamplePreview, UiTheme } from '../types';
 import { DiagnosticsTab } from './DiagnosticsTab';
 import { NumberField, SettingsSection, StatusRow } from './settings/SettingsFields';
 import { PlaylistSettings } from './settings/PlaylistSettings';
-import { getActivePlaylist, type PlaylistSelection } from '../services/playlistSources';
+import { sourceErrors } from './settings/sourceValidation';
+import { getActivePlaylist, normalizeXtreamSource, type PlaylistSelection } from '../services/playlistSources';
 import '../settings.css';
 import {
   DEFAULT_QUALITY_MAPPINGS,
   findDuplicateQualityKeywords,
-  normalizeQualityMappings,
-  validateSourceUrl
+  normalizeQualityMappings
 } from '../services/settingsValidation';
 
 export interface SettingsSavePayload extends PlaylistSelection {
@@ -19,6 +22,8 @@ export interface SettingsSavePayload extends PlaylistSelection {
   qualityMappings: Record<string, string>;
   autoRefreshHours: number;
   autoplayLastChannel: boolean;
+  globalEngine: EngineMode;
+  playback: PlaybackOptions;
   liveTimeshiftEnabled: boolean;
   historyRetentionDays: number;
   discordRpcEnabled: boolean;
@@ -38,6 +43,8 @@ interface SettingsTabProps {
   initialQualityMappings: Record<string, string>;
   initialAutoRefreshHours: number;
   initialAutoplayLastChannel: boolean;
+  initialGlobalEngine: EngineMode;
+  initialPlayback: PlaybackOptions;
   initialLiveTimeshiftEnabled: boolean;
   initialHistoryRetentionDays: number;
   initialDiscordRpcEnabled: boolean;
@@ -70,8 +77,14 @@ interface SettingsTabProps {
 
 const QUALITY_MAPPING_ORDER = ['4K', 'FHD', 'HEVC', 'HD', 'SD', 'Low', 'Backup'];
 
+// The compact glass caches its backdrop while the player is still.
+function refreshPlayerBackdrop() {
+  document.querySelector('.player-shell--compact')?.dispatchEvent(new Event('glass-measure'));
+}
+
 export const SettingsTab: React.FC<SettingsTabProps> = (props) => {
   const { t } = useI18n();
+  const availableEngines = useAvailableEngines();
   const {
     initialPlaylistSelection, initialQualityMappings, initialAutoRefreshHours,
     initialAutoplayLastChannel, initialLiveTimeshiftEnabled, initialHistoryRetentionDays,
@@ -87,6 +100,8 @@ export const SettingsTab: React.FC<SettingsTabProps> = (props) => {
   const [qualityMappings, setQualityMappings] = useState(initialQualityMappings);
   const [autoRefreshHours, setAutoRefreshHours] = useState(initialAutoRefreshHours);
   const [autoplayLastChannel, setAutoplayLastChannel] = useState(initialAutoplayLastChannel);
+  const [playback, setPlayback] = useState(props.initialPlayback);
+  const [globalEngine, setGlobalEngine] = useState(props.initialGlobalEngine);
   const [liveTimeshiftEnabled, setLiveTimeshiftEnabled] = useState(initialLiveTimeshiftEnabled);
   const [historyRetentionDays, setHistoryRetentionDays] = useState(initialHistoryRetentionDays);
   const [discordRpcEnabled, setDiscordRpcEnabled] = useState(initialDiscordRpcEnabled);
@@ -114,15 +129,16 @@ export const SettingsTab: React.FC<SettingsTabProps> = (props) => {
   const { playlists } = playlistSelection;
   const playlist = getActivePlaylist(playlistSelection);
   const { playlistUrl, epgUrl } = playlist;
-  const playlistError = validateSourceUrl(playlistUrl, playlists.length > 1);
-  const epgError = validateSourceUrl(epgUrl, false);
+  const canConnect = !Object.values(sourceErrors(playlist, true)).some(Boolean);
   const invalidPlaylist = playlists.find(source => !source.name.trim() ||
-    validateSourceUrl(source.playlistUrl, playlists.length > 1) || validateSourceUrl(source.epgUrl, false));
+    Object.values(sourceErrors(source, playlists.length > 1)).some(Boolean));
   const hasValidationErrors = Boolean(invalidPlaylist || duplicateQualityKeywords.length > 0);
   const isBusy = isLoading || isSaving || isTesting;
-  const footerMessage = invalidPlaylist && invalidPlaylist !== playlist
+  const statusMessage = invalidPlaylist && invalidPlaylist !== playlist
     ? t('Check the settings for {playlist}.', { playlist: invalidPlaylist.name.trim() || t('Unnamed playlist') })
     : t(message || (isDirty ? 'You have unsaved changes.' : ''));
+
+  useEffect(refreshPlayerBackdrop, [category, playlist.id, playlist.type, playlistFormReset]);
 
   useEffect(() => {
     onDirtyChange?.(isDirty);
@@ -150,47 +166,61 @@ export const SettingsTab: React.FC<SettingsTabProps> = (props) => {
   };
 
   const addPlaylist = () => {
-    const saved = playlists.length === 1 && !playlistUrl.trim() ? [] : playlists;
+    setMessage('');
+    const saved = playlists.length === 1 && playlist.type !== 'xtream' && !playlistUrl.trim() ? [] : playlists;
     const source = { id: crypto.randomUUID(), name: `Playlist ${saved.length + 1}`, playlistUrl: '', epgUrl: '' };
     change<PlaylistSelection>(setPlaylistSelection, { playlists: [...saved, source], activePlaylistId: source.id });
   };
 
   const removePlaylist = () => {
+    setMessage('');
     const remaining = playlists.filter(source => source.id !== playlist.id);
     const next = remaining.length ? remaining : [{ id: crypto.randomUUID(), name: 'Playlist 1', playlistUrl: '', epgUrl: '' }];
     change(setPlaylistSelection, { playlists: next, activePlaylistId: next[0].id });
   };
 
   const changePlaylist = (changes: Partial<PlaylistSource>) => {
+    setMessage('');
+    // Never carry credentials or generated URLs into a different source type.
+    const updated = changes.type
+      ? { id: playlist.id, name: playlist.name, type: changes.type, playlistUrl: '', epgUrl: '' }
+      : { ...playlist, ...changes };
     change(setPlaylistSelection, {
       ...playlistSelection,
-      playlists: playlists.map(source => source.id === playlist.id ? { ...source, ...changes } : source)
+      playlists: playlists.map(source => source.id === playlist.id ? updated : source)
     });
   };
 
-  const buildPayload = (): SettingsSavePayload => ({
-    activePlaylistId: playlist.id,
-    playlists: playlists.map(source => ({
-      ...source, name: source.name.trim(), playlistUrl: source.playlistUrl.trim(), epgUrl: source.epgUrl.trim()
-    })),
-    playlistUrl: playlistUrl.trim(),
-    epgUrl: epgUrl.trim(),
-    qualityMappings: normalizedMappings,
-    autoRefreshHours: Math.max(0, Math.min(168, Math.round(Number(autoRefreshHours) || 0))),
-    autoplayLastChannel,
-    liveTimeshiftEnabled,
-    historyRetentionDays: Math.max(0, Math.min(3650, Math.round(Number(historyRetentionDays) || 0))),
-    discordRpcEnabled,
-    discordShowChannel,
-    discordShowProgram,
-    discordShowArtwork,
-    discordClientId: initialDiscordClientId.trim(),
-    appearance,
-    language,
-    recordingDirectory,
-    telemetryEnabled,
-    crashReportsEnabled
-  });
+  const buildPayload = (): SettingsSavePayload => {
+    const normalized = playlists.map(source => {
+      const trimmed = { ...source, name: source.name.trim(), playlistUrl: source.playlistUrl.trim(), epgUrl: source.epgUrl.trim() };
+      return trimmed.type === 'xtream' ? normalizeXtreamSource(trimmed) : trimmed;
+    });
+    const active = getActivePlaylist({ playlists: normalized, activePlaylistId: playlist.id });
+    return {
+      activePlaylistId: playlist.id,
+      playlists: normalized,
+      playlistUrl: active.playlistUrl,
+      epgUrl: active.epgUrl,
+      qualityMappings: normalizedMappings,
+      autoRefreshHours: Math.max(0, Math.min(168, Math.round(Number(autoRefreshHours) || 0))),
+      autoplayLastChannel,
+      globalEngine,
+      playback,
+      liveTimeshiftEnabled,
+      historyRetentionDays: Math.max(0, Math.min(3650, Math.round(Number(historyRetentionDays) || 0))),
+      discordRpcEnabled,
+      discordShowChannel,
+      discordShowProgram,
+      discordShowArtwork,
+      discordClientId: initialDiscordClientId.trim(),
+      appearance,
+      language,
+      recordingDirectory,
+      telemetryEnabled,
+      crashReportsEnabled
+    };
+  };
 
   const save = async (syncAfterSave: boolean) => {
     if (hasValidationErrors) return setMessage('Fix the highlighted fields before continuing.');
@@ -201,8 +231,8 @@ export const SettingsTab: React.FC<SettingsTabProps> = (props) => {
       await (syncAfterSave ? onSaveAndRefresh(payload) : onSave(payload));
       setMessage(syncAfterSave ? 'Settings saved and sources synchronized.' : 'Settings saved.');
       setIsDirty(false);
-    } catch (error) {
-      setMessage(error instanceof Error ? error.message : 'Failed to save settings.');
+    } catch {
+      setMessage('Failed to save settings.');
     } finally {
       setIsSaving(false);
     }
@@ -214,6 +244,8 @@ export const SettingsTab: React.FC<SettingsTabProps> = (props) => {
     setQualityMappings(initialQualityMappings);
     setAutoRefreshHours(initialAutoRefreshHours);
     setAutoplayLastChannel(initialAutoplayLastChannel);
+    setGlobalEngine(props.initialGlobalEngine);
+    setPlayback(props.initialPlayback);
     setLiveTimeshiftEnabled(initialLiveTimeshiftEnabled);
     setHistoryRetentionDays(initialHistoryRetentionDays);
     setDiscordRpcEnabled(initialDiscordRpcEnabled);
@@ -234,12 +266,22 @@ export const SettingsTab: React.FC<SettingsTabProps> = (props) => {
   };
 
   const testSources = async () => {
-    if (playlistError || epgError) return setMessage('Fix the source URLs before testing.');
+    if (!canConnect) return setMessage('Fix the highlighted fields before continuing.');
     setIsTesting(true);
     setMessage('');
-    try { setMessage(await onTestSources(playlistUrl.trim(), epgUrl.trim())); }
-    catch (error) { setMessage(error instanceof Error ? error.message : 'Source test failed.'); }
-    finally { setIsTesting(false); }
+    try {
+      if (playlist.type === 'xtream') {
+        const account = await window.electron.testXtream(normalizeXtreamSource(playlist));
+        changePlaylist({ account });
+        setMessage(account.status === 'Active' ? 'Connection successful.' : 'The Xtream account is inactive.');
+      } else {
+        setMessage(await onTestSources(playlistUrl.trim(), epgUrl.trim()));
+      }
+    } catch (error) {
+      setMessage(error instanceof Error && error.name === 'GuideConnectionError' ? error.message : 'Source test failed.');
+    } finally {
+      setIsTesting(false);
+    }
   };
 
   const chooseRecordingDirectory = async () => {
@@ -297,32 +339,56 @@ export const SettingsTab: React.FC<SettingsTabProps> = (props) => {
   };
 
   return (
-    <div className="animate-fade settings-page settings-page--grouped">
+    <div className="animate-fade settings-page settings-page--grouped" onAnimationEnd={refreshPlayerBackdrop}>
       <header className="page-header settings-header">
-        <div><h2>{t("Settings")}</h2></div>
+        <h2>{t("Settings")}</h2>
+        <div className="settings-save-bar">
+          <span aria-live="polite" className={hasValidationErrors ? 'is-error' : ''}>{statusMessage}</span>
+          <div>
+            <button type="button" className="btn-secondary" onClick={discard} disabled={isBusy || !isDirty}>{t("Discard")}</button>
+            <button type="button" className="btn-primary" onClick={() => void save(false)} disabled={isBusy || !isDirty || hasValidationErrors}>{t(isSaving ? 'Saving…' : 'Save changes')}</button>
+          </div>
+        </div>
       </header>
 
       <div className="settings-workspace">
         <nav className="settings-category-nav" aria-label={t("Settings categories")}>
           {(['sources', 'playback', 'appearance', 'privacy', 'advanced'] as const).map(item => <button type="button" key={item} className={category === item ? 'is-selected' : ''} aria-current={category === item ? 'page' : undefined} onClick={() => setCategory(item)}><strong>{t(item[0].toUpperCase() + item.slice(1))}</strong></button>)}
         </nav>
-        <div className="settings-category-panel" key={category}>
+        <div className="settings-category-panel" key={category} onScrollEnd={refreshPlayerBackdrop}>
       {category === 'sources' && <SettingsSection id="sources" title={t("Sources")}>
         <PlaylistSettings
           key={playlistFormReset} playlists={playlists} playlist={playlist} disabled={isBusy}
-          onSelect={id => change(setPlaylistSelection, { ...playlistSelection, activePlaylistId: id })}
+          onSelect={id => { setMessage(''); change(setPlaylistSelection, { ...playlistSelection, activePlaylistId: id }); }}
           onAdd={addPlaylist} onRemove={removePlaylist} onChange={changePlaylist}
         />
         <div className="settings-inline-fields">
           <NumberField zeroLabel={t("Off")} enabledValue={24} label={t("Refresh sources every (hours)")} value={autoRefreshHours} min={0} max={168} disabled={isBusy} onChange={(value) => change(setAutoRefreshHours, value)} />
         </div>
         <div className="settings-source-actions">
-          <button type="button" className="btn-secondary" onClick={testSources} disabled={isBusy || !playlistUrl.trim() || Boolean(playlistError || epgError)}>{t(isTesting ? 'Testing…' : 'Test connection')}</button>
-          <button type="button" className="btn-secondary" onClick={() => void save(true)} disabled={isBusy || !playlistUrl.trim() || hasValidationErrors}>{t(isSaving ? 'Synchronizing…' : 'Synchronize now')}</button>
+          <button type="button" className="btn-secondary" onClick={testSources} disabled={isBusy || !canConnect}>{t(isTesting ? 'Testing…' : 'Test connection')}</button>
+          <button type="button" className="btn-secondary" onClick={() => void save(true)} disabled={isBusy || !canConnect || hasValidationErrors}>{t(isSaving ? 'Synchronizing…' : 'Synchronize now')}</button>
         </div>
       </SettingsSection>}
 
       {category === 'playback' && <SettingsSection id="playback" title={t("Playback")}>
+        <label className="settings-field">
+          <span>{t('Default playback engine')}</span>
+          <select className="text-input" value={globalEngine} disabled={isBusy}
+            onChange={event => change(setGlobalEngine, event.target.value as EngineMode)}>
+            <option value="auto">{t('Automatic')}</option>
+            <option value="direct">{t('Direct')}</option>
+            <option value="ffmpeg" disabled={!availableEngines.includes('ffmpeg')}>FFmpeg</option>
+            <option value="libvlc" disabled={!availableEngines.includes('libvlc')}>LibVLC</option>
+          </select>
+        </label>
+        {(Object.keys(playbackOptionLabels) as Array<keyof PlaybackOptions>).map(key => (
+          <label key={key} className="settings-switch-row">
+            <input type="checkbox" checked={playback[key]} disabled={isBusy}
+              onChange={event => change(setPlayback, { ...playback, [key]: event.target.checked })} />
+            <span><strong>{t(playbackOptionLabels[key])}</strong></span>
+          </label>
+        ))}
         <label className="settings-switch-row"><input type="checkbox" checked={autoplayLastChannel} onChange={(event) => change(setAutoplayLastChannel, event.target.checked)} disabled={isBusy} /><span><strong>{t("Play the last channel automatically")}</strong></span></label>
         <label className="settings-switch-row"><input type="checkbox" checked={liveTimeshiftEnabled} onChange={(event) => change(setLiveTimeshiftEnabled, event.target.checked)} disabled={isBusy} /><span><strong>{t("Keep live rewind buffer")}</strong></span></label>
       </SettingsSection>}
@@ -399,10 +465,6 @@ export const SettingsTab: React.FC<SettingsTabProps> = (props) => {
       </section>}
 
         </div>
-      </div>
-      <div className="settings-save-bar" aria-live="polite">
-        <span className={hasValidationErrors ? 'is-error' : ''}>{footerMessage}</span>
-        <div><button type="button" className="btn-secondary" onClick={discard} disabled={isBusy || !isDirty}>{t("Discard")}</button><button type="button" className="btn-primary" onClick={() => void save(false)} disabled={isBusy || !isDirty || hasValidationErrors}>{t(isSaving ? 'Saving…' : 'Save changes')}</button></div>
       </div>
     </div>
   );

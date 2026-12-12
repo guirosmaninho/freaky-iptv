@@ -1,11 +1,25 @@
+import { useVolumeNormalization } from '../hooks/useVolumeNormalization';
+import { saveArchivePosition } from '../services/resume';
 import { useI18n } from '../hooks/useI18n';
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from 'react';
+import { ArchiveControls } from './ArchiveControls';
+import { archiveWindow } from '../services/archivePlayback';
+import { PlayerPopover } from './PlayerPopover';
+import { formatProgrammeTime } from '../services/programmeTime';
+import {
+  bufferedSecondsAhead, isDirectMediaFileUrl, isHlsStreamUrl, jumpBufferGaps, loadHlsModule,
+  loadMpegTsModule, releaseMedia, unsupportedAudio, type HlsPlayer, type MpegTsPlayer
+} from '../services/playbackMedia';
+import { PlaybackQualityMenu } from './PlaybackQualityMenu';
+import { createLiveRecovery, nextQualityChannel, playbackVariantKey, qualityChoice, qualityGroupKey, rememberQuality } from '../services/playbackRecovery';
+import { channelEngineKey, createEngineAttempt, enginePreference, migrateEnginePreference, FRAME_TIMEOUT_MS, frameTimedOut, type Engine, type EngineMode } from '../services/engineFallback';
 import { SecondaryLivePlayer } from './SecondaryLivePlayer';
 import { SplitViewToolbar } from './SplitViewToolbar';
 import { createPlaybackSessionReporter } from '../services/playbackSessionReporter';
 import { classifyPlaybackFailure, playbackFailureMessage, redactPlaybackDiagnostic } from '../services/playbackFailure';
 import { normalizeProxyStartResult } from '../services/proxyStartResult';
 import { compactPlaybackStateText } from '../services/compactPlaybackState';
+import { getProgrammeMinutes } from '../services/epgSchedule';
 import { buildLiveMediaMetadata, buildProgrammePositionState, mediaSessionCoordinator } from '../services/mediaSession';
 import { resolveChannelMediaArtwork } from '../services/mediaSessionArtwork';
 import {
@@ -14,21 +28,14 @@ import {
   applyMpegTsRuntimeProfile,
   buildHlsBufferConfig,
   buildMpegTsBufferConfig,
-  chooseInitialPlaybackEngine,
-  evaluatePlaybackStartup,
-  forgetRememberedPlaybackEngine,
   getRememberedAdaptiveBufferLevel,
-  getRememberedPlaybackEngine,
   MPEGTS_BUFFER_PROFILES,
   nextAdaptiveBufferState,
-  nextPlaybackStartupCheckDelay,
   POST_STALL_BOOST_MS,
   POST_STALL_TARGET_BOOST_SECONDS,
   rememberAdaptiveBufferLevel,
-  rememberSuccessfulPlaybackEngine,
   HLS_QUALITY_CONFIG
 } from '../services/playbackStartupPolicy';
-import type { PlaybackEngine, PlaybackStartupProfile, PlaybackStreamKind } from '../services/playbackStartupPolicy';
 import { getChannelBaseNamePreserveCase, getChannelQualityLabel } from '../services/utils';
 import {
   getBufferedSeekTime,
@@ -47,7 +54,13 @@ import type { GlassOptics } from './liquid-glass/glass-layer';
 import type { AdaptiveBufferLevel, Channel, EPGProgram, PlaybackAttempt, PlaybackFailure, PlaybackSessionEvent, PlaybackStatus, RecordingState } from '../types';
 
 interface VideoPlayerProps {
+  settingsOpen: boolean;
   channel: Channel;
+  sourceId: string;
+  globalEngine: EngineMode;
+  autoQuality?: boolean;
+  autoReconnect?: boolean;
+  smartEngine?: boolean;
   availableChannels: readonly Channel[];
   volume: number;
   onVolumeChange: (vol: number) => void;
@@ -59,9 +72,12 @@ interface VideoPlayerProps {
   collapseRequest: number;
   currentProgram: EPGProgram | null;
   currentProgress: number;
+  epgTickMs: number;
   onPlayChannel: (channel: Channel) => void;
   qualityMappings?: Record<string, string>;
   liveTimeshiftEnabled?: boolean;
+  normalizeVolume?: boolean;
+  singleConnection?: boolean;
   onPlaybackEvent?: (sessionId: string, event: PlaybackSessionEvent) => void;
 }
 
@@ -133,14 +149,6 @@ const COMPACT_BAR_GLASS_OPTICS: GlassOptics = {
   shadowFlush: true
 };
 
-const bufferedSecondsAhead = ({ buffered, currentTime }: HTMLVideoElement) => {
-  for (let index = 0; index < buffered.length; index++) {
-    const end = buffered.end(index);
-    if (buffered.start(index) <= currentTime && currentTime <= end) return end - currentTime;
-  }
-  return 0;
-};
-
 const formatBitrate = (kbps: number) => {
   if (kbps <= 0) return '0 Kbps';
   return kbps >= 1000 ? `${(kbps / 1000).toFixed(1)} Mbps` : `${Math.round(kbps)} Kbps`;
@@ -159,44 +167,14 @@ const formatRecordingDuration = (startedAtUtc: string | null, now: number) => {
 
 const formatRecordingBytes = (bytes: number) => `${(Math.max(0, bytes) / (1024 * 1024)).toFixed(1)} MB`;
 
-type DestroyablePlayer = {
-  destroy: () => void;
-};
-
-type HlsConstructor = typeof import('hls.js').default;
-type HlsPlayer = InstanceType<HlsConstructor>;
-type MpegTsModule = typeof import('mpegts.js').default;
-type MpegTsPlayer = ReturnType<MpegTsModule['createPlayer']>;
-type VlcProxyMode = 'copy' | 'hardware';
-
-let hlsModulePromise: Promise<HlsConstructor> | null = null;
-let mpegTsModulePromise: Promise<MpegTsModule> | null = null;
-
-const loadHlsModule = () => {
-  hlsModulePromise ??= import('hls.js').then(module => module.default);
-  return hlsModulePromise;
-};
-
-const loadMpegTsModule = () => {
-  mpegTsModulePromise ??= import('mpegts.js').then(module => {
-    module.default.LoggingControl.applyConfig({ enableAll: import.meta.env.DEV });
-    return module.default;
-  });
-  return mpegTsModulePromise;
-};
-
-const isHlsStreamUrl = (url: string) => {
-  const lower = url.toLowerCase();
-  return lower.includes('.m3u8') || lower.includes('m3u8');
-};
-
-const isDirectMediaFileUrl = (url: string) => {
-  const lower = url.toLowerCase().split('?')[0];
-  return lower.endsWith('.mp4') || lower.endsWith('.webm') || lower.endsWith('.m4v') || lower.endsWith('.mov');
-};
-
 export const VideoPlayer: React.FC<VideoPlayerProps> = ({
+  settingsOpen,
   channel,
+  sourceId,
+  globalEngine,
+  autoQuality = true,
+  autoReconnect = true,
+  smartEngine = true,
   availableChannels,
   volume,
   onVolumeChange,
@@ -208,17 +186,34 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   collapseRequest,
   currentProgram,
   currentProgress,
+  epgTickMs,
   onPlayChannel,
   qualityMappings,
-  liveTimeshiftEnabled = true,
+  liveTimeshiftEnabled: allowTimeshift = true,
+  normalizeVolume = false,
+  singleConnection = false,
   onPlaybackEvent
 }) => {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const videoRef = useRef<HTMLVideoElement>(null);
+  const { archive, streamId, resumeSeconds = 0 } = channel;
+  const nativeAudio = isDirectMediaFileUrl(channel.streamUrl);
+  useVolumeNormalization(videoRef, normalizeVolume, nativeAudio);
+  const liveTimeshiftEnabled = allowTimeshift && !archive;
+  const [archiveSeek, setArchiveSeek] = useState<{ sessionId: string; position: number }>();
+  const [archivePosition, setArchivePosition] = useState(0);
+  const windowForArchive = useMemo(() => archive
+    ? archiveWindow(archive, archiveSeek?.sessionId === sessionId ? archiveSeek.position : resumeSeconds)
+    : null, [archive, archiveSeek, resumeSeconds, sessionId]);
+
   const hlsRef = useRef<HlsPlayer | null>(null);
   const mpegtsRef = useRef<MpegTsPlayer | null>(null);
-  const playerRef = useRef<DestroyablePlayer | null>(null);
   const bytesRef = useRef<number>(0);
+  const trafficCounterRef = useRef({ offset: 0 });
+  const channelKey = useMemo(() => playbackVariantKey(sourceId, channel), [sourceId, channel]);
+  const legacyKey = useMemo(() => channelEngineKey(sourceId, channel.attributes?.['stream-id'] || channel.streamUrl, true), [sourceId, channel]);
+  const groupKey = useMemo(() => qualityGroupKey(sourceId, channel, qualityMappings), [sourceId, channel, qualityMappings]);
+  const [activeEngine, setActiveEngine] = useState<Engine | null>(null);
   const lastTimeRef = useRef<number>(0);
   const onRecordSessionBytesRef = useRef(onRecordSessionBytes);
   const onPlaybackEventRef = useRef(onPlaybackEvent);
@@ -227,6 +222,13 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   const onNextChannelRef = useRef(onNextChannel);
   const onPrevChannelRef = useRef(onPrevChannel);
   const currentProgramRef = useRef(currentProgram);
+  const mediaPosition = useCallback(() => {
+    const video = videoRef.current;
+    return windowForArchive && video
+      ? { duration: windowForArchive.duration, position: Math.max(0, Math.min(windowForArchive.duration,
+        windowForArchive.offset + video.currentTime)), playbackRate: 1 }
+      : buildProgrammePositionState(currentProgramRef.current, Date.now());
+  }, [windowForArchive]);
   const userPausedRef = useRef(false);
   const delayedPlaybackRef = useRef(false);
   const liveTimeshiftEnabledRef = useRef(liveTimeshiftEnabled);
@@ -238,7 +240,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   const isFullscreenRef = useRef(false);
   const isSplitViewRef = useRef(false);
   const sessionIdRef = useRef(sessionId);
-  const mpegtsMediaCodecsRef = useRef<{ videoCodec: string; audioCodec: string }>({ videoCodec: '', audioCodec: '' });
+  const mediaCodecsRef = useRef<{ videoCodec: string; audioCodec: string }>({ videoCodec: '', audioCodec: '' });
   const sessionTelemetryRef = useRef({
     sessionId: '',
     baselineDroppedFrames: 0,
@@ -275,7 +277,6 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   const [isBuffering, setIsBuffering] = useState(false);
   const [bufferingText, setBufferingText] = useState('Idle');
   const [showStats, setShowStats] = useState(false);
-  const [isQualityOpen, setIsQualityOpen] = useState(false);
   const [expandedPresentation, setExpandedPresentation] = useState({ request: collapseRequest, expanded: false });
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [isFullscreenTransitioning, setIsFullscreenTransitioning] = useState(false);
@@ -314,11 +315,11 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   );
   const [isHudGlassLive, setIsHudGlassLive] = useState(true);
   const hudShellRef = useRef<HTMLDivElement>(null);
-  const splitToggleRef = useRef<HTMLButtonElement>(null);
+  const moreButtonRef = useRef<HTMLButtonElement>(null);
   const rewindButtonRef = useRef<HTMLButtonElement>(null);
   const playPauseButtonRef = useRef<HTMLButtonElement>(null);
   const isExpanded = expandedPresentation.request === collapseRequest && expandedPresentation.expanded;
-  const activeSplitView = splitView?.request === collapseRequest ? splitView : null;
+  const activeSplitView = !archive && splitView?.request === collapseRequest ? splitView : null;
   const isSplitView = activeSplitView !== null;
   const isImmersive = isExpanded || isFullscreen || isSplitView;
   const showPlayAction = isUserPaused || bufferingText === 'Click to start playback';
@@ -440,10 +441,11 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   }, [currentProgram]);
 
   const applyLiveBufferProfiles = useCallback((targetBoostSeconds = 0) => {
+    if (archive) return;
     const allowTimeshift = liveTimeshiftEnabledRef.current;
     applyHlsRuntimeProfile(hlsRef.current, adaptiveBufferLevelRef.current, targetBoostSeconds, delayedPlaybackRef.current, allowTimeshift);
     applyMpegTsRuntimeProfile(mpegtsRef.current, adaptiveBufferLevelRef.current, targetBoostSeconds, delayedPlaybackRef.current, allowTimeshift);
-  }, []);
+  }, [archive]);
 
   const setDelayedPlayback = useCallback((delayed: boolean) => {
     const nextDelayed = liveTimeshiftEnabledRef.current ? delayed : false;
@@ -455,6 +457,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   }, [applyLiveBufferProfiles, sessionId]);
 
   const getTargetLiveTime = useCallback((video: HTMLVideoElement): number | null => {
+    if (archive) return null;
     const hls = hlsRef.current;
     if (hls) return hls.latestLevelDetails?.live ? hls.liveSyncPosition : null;
 
@@ -470,7 +473,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     }
 
     return null;
-  }, []);
+  }, [archive]);
 
   useEffect(() => {
     liveTimeshiftEnabledRef.current = liveTimeshiftEnabled;
@@ -515,14 +518,14 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   }, [readLiveTimeline, sessionId]);
 
   useEffect(() => {
-    if (!liveTimeshiftEnabled || !isImmersive || !canControlPlayback) return;
+    if (!liveTimeshiftEnabled || !canControlPlayback) return;
     const initialTimer = window.setTimeout(refreshLiveTimeline, 0);
     const timer = window.setInterval(refreshLiveTimeline, 250);
     return () => {
       window.clearTimeout(initialTimer);
       window.clearInterval(timer);
     };
-  }, [canControlPlayback, isImmersive, liveTimeshiftEnabled, refreshLiveTimeline]);
+  }, [canControlPlayback, liveTimeshiftEnabled, refreshLiveTimeline]);
 
   const pausePlayback = useCallback(() => {
     const video = videoRef.current;
@@ -547,6 +550,10 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     userPausedRef.current = false;
     video.autoplay = true;
     setIsUserPaused(false);
+    if (archive && video.ended) {
+      setArchiveSeek({ sessionId, position: 0 });
+      return;
+    }
     const targetLive = getTargetLiveTime(video);
     if (targetLive !== null) {
       if (!liveTimeshiftEnabledRef.current) {
@@ -560,7 +567,24 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     video.play().catch(() => {
       if (videoRef.current === video && video.paused && !video.ended) setIsUserPaused(true);
     });
-  }, [getTargetLiveTime]);
+  }, [archive, getTargetLiveTime, sessionId]);
+
+  const seekArchive = useCallback((position: number) => {
+    const video = videoRef.current;
+    if (!windowForArchive || !video) return;
+    const target = Math.min(position, windowForArchive.duration - 0.1);
+    const local = target - windowForArchive.offset;
+    setArchivePosition(target);
+    if (!video.ended && getBufferedSeekTime(video.buffered, local) === local) {
+      video.currentTime = local;
+      return;
+    }
+    // Archives may lack a byte index. Reopen at the requested programme
+    // minute instead of relying on the provider to support HTTP range seeks.
+    playbackReporterRef.current?.paused();
+    setArchiveSeek({ sessionId, position: target });
+  }, [sessionId, windowForArchive]);
+
 
   const seekLivePlayback = useCallback((position: number) => {
     if (!liveTimeshiftEnabledRef.current) return;
@@ -655,6 +679,10 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   }, []);
 
   useEffect(() => {
+    if (archive) {
+      adaptiveBufferLevelRef.current = 0;
+      return;
+    }
     // Buffer pressure belongs to one source only: a channel that needed a
     // deeper buffer starts there again on the next tuning, while its problems
     // never leak into the following channel.
@@ -677,7 +705,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       window.clearInterval(decayTimer);
       rememberAdaptiveBufferLevel(sourceUrl, adaptiveBufferLevelRef.current, window.localStorage);
     };
-  }, [applyLiveBufferProfiles, channel.streamUrl]);
+  }, [applyLiveBufferProfiles, archive, channel.streamUrl]);
 
   useEffect(() => {
     let cancelled = false;
@@ -716,7 +744,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   }, []);
 
   const toggleRecording = useCallback(async () => {
-    if (recordingState.status === 'finalizing') return;
+    if (archive || recordingState.status === 'finalizing') return;
     try {
       if (recordingState.status === 'recording') {
         setRecordingState(current => ({ ...current, status: 'finalizing' }));
@@ -737,10 +765,9 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       if (!result.ok) throw new Error(result.error || 'Recording could not start.');
       showMediaNotice('Recording started.');
     } catch (error) {
-      console.error('[VideoPlayer] Recording action failed:', error);
-      showMediaNotice(error instanceof Error ? error.message : 'Recording action failed.');
+      showMediaNotice(error instanceof Error ? redactPlaybackDiagnostic(error.message) : 'Recording action failed.');
     }
-  }, [channel.name, channel.streamUrl, recordingState.status, showMediaNotice]);
+  }, [archive, channel.name, channel.streamUrl, recordingState.status, showMediaNotice]);
 
   const captureFrame = useCallback(async () => {
     const video = videoRef.current;
@@ -773,7 +800,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       if (!result.ok) throw new Error(result.error || 'Screenshot could not be saved.');
       showMediaNotice(result.error || 'Screenshot saved and copied to the clipboard.');
     } catch (error) {
-      showMediaNotice(error instanceof Error ? error.message : 'Screenshot failed.');
+      showMediaNotice(error instanceof Error ? redactPlaybackDiagnostic(error.message) : 'Screenshot failed.');
     } finally {
       setIsCapturing(false);
     }
@@ -803,6 +830,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     if (!isImmersive) return;
 
     controlsHideTimerRef.current = window.setTimeout(() => {
+      if (hudShellRef.current?.querySelector(':popover-open, .player-volume:hover')) return;
       immersiveControlsVisibleRef.current = false;
       setAreImmersiveControlsVisible(false);
       controlsHideTimerRef.current = null;
@@ -833,72 +861,18 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     return () => window.removeEventListener('keydown', revealImmersiveControls);
   }, [isImmersive, revealImmersiveControls]);
 
-  useEffect(() => {
-    if (!isQualityOpen) return;
-    const closeOnEscape = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setIsQualityOpen(false);
-    };
-    document.addEventListener('keydown', closeOnEscape);
-    return () => document.removeEventListener('keydown', closeOnEscape);
-  }, [isQualityOpen]);
-
-  const cleanupPlayers = useCallback(() => {
-    if (hlsRef.current) {
-      try {
-        hlsRef.current.destroy();
-      } catch {
-        // Best-effort cleanup during channel switches.
-      }
-      hlsRef.current = null;
-    }
-    if (mpegtsRef.current) {
-      try {
-        mpegtsRef.current.pause();
-        mpegtsRef.current.unload();
-        mpegtsRef.current.detachMediaElement();
-        mpegtsRef.current.destroy();
-      } catch {
-        // Best-effort cleanup during channel switches.
-      }
-      mpegtsRef.current = null;
-    }
-    if (playerRef.current) {
-      try {
-        playerRef.current.destroy();
-      } catch {
-        // Best-effort cleanup
-      }
-      playerRef.current = null;
-    }
-    const video = videoRef.current;
-    if (video) {
-      try {
-        video.pause();
-        video.src = '';
-        video.removeAttribute('src');
-        video.load();
-      } catch {
-        // Best-effort cleanup during channel switches.
-      }
-    }
+  const cleanupPlayers = useCallback((video: HTMLVideoElement) => {
+    releaseMedia(video, hlsRef.current, mpegtsRef.current);
+    hlsRef.current = null;
+    mpegtsRef.current = null;
   }, []);
-
-  // Format program times
-  const formatTime = (isoString: string) => {
-    try {
-      const date = new Date(isoString);
-      return date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-    } catch {
-      return '';
-    }
-  };
 
   // Re-sync video volume when prop changes
   useEffect(() => {
     if (videoRef.current) {
       videoRef.current.volume = volume / 100;
     }
-  }, [volume]);
+  }, [volume, nativeAudio]);
 
   // Periodic video state debugger for console troubleshooting
   useEffect(() => {
@@ -917,16 +891,40 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     return () => clearInterval(logTimer);
   }, []);
 
+  const canLeaveSource = useEffectEvent(() =>
+    !archive && !userPausedRef.current && !delayedPlaybackRef.current &&
+    recordingState.status !== 'recording' && recordingState.status !== 'finalizing');
+
+  const lowerQuality = useEffectEvent(() => {
+    if (!autoQuality || isSplitView || !canLeaveSource() || enginePreference(channelKey)?.mode === 'manual' ||
+        qualityChoice(groupKey)?.mode === 'manual') return null;
+    return nextQualityChannel(sourceId, channel);
+  });
+
+  const switchQuality = useEffectEvent((variant: Channel) => {
+    showMediaNotice(t('Switching quality to {quality}…', { quality: getChannelQualityLabel(variant.name, qualityMappings) }));
+    onPlayChannel(variant);
+  });
+
+  const saveQuality = useEffectEvent(() => {
+    if (!archive && autoQuality && channel.variants && channel.variants.length > 1) {
+      rememberQuality(groupKey, channelKey, 'auto');
+    }
+  });
+
   // Main playback logic
   useEffect(() => {
     const video = videoRef.current;
     if (!video) return;
 
     // Reset session bytes tracking
-    bytesRef.current = 0;
-    userPausedRef.current = false;
+    if (sessionTelemetryRef.current.sessionId !== sessionId) bytesRef.current = 0;
+    trafficCounterRef.current = { offset: bytesRef.current };
+    setActiveEngine(null);
+    const keepPaused = Boolean(archive && sessionTelemetryRef.current.sessionId === sessionId && userPausedRef.current);
+    userPausedRef.current = keepPaused;
     delayedPlaybackRef.current = false;
-    video.autoplay = true;
+    video.autoplay = !keepPaused;
     video.playbackRate = 1;
     mpegtsSpeedKbpsRef.current = null;
     connectionSpeedKbpsRef.current = 0;
@@ -934,7 +932,8 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     lastTimeRef.current = Date.now();
     setBufferingText('Opening stream');
     setIsPlaying(false);
-    setIsUserPaused(false);
+    setIsUserPaused(keepPaused);
+    if (windowForArchive) setArchivePosition(windowForArchive.target);
     setDelayedSession({ session: sessionId, delayed: false });
     setIsBuffering(true);
     setPlaybackStatus('starting');
@@ -942,8 +941,8 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     setPlaybackAttempts([]);
 
     // Clean up previous instances
-    cleanupPlayers();
-    mpegtsMediaCodecsRef.current = { videoCodec: '', audioCodec: '' };
+    cleanupPlayers(video);
+    mediaCodecsRef.current = { videoCodec: '', audioCodec: '' };
     const initialPlaybackQuality = video.getVideoPlaybackQuality?.();
     sessionTelemetryRef.current = {
       sessionId,
@@ -967,20 +966,17 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     let isCancelled = false;
     let hasStartedPlayback = false;
     let startupTimer: number | null = null;
-    let proxyTrafficTimer: number | null = null;
-    let lastProxyTrafficBytes: number | null = null;
+    let reconnectTimer: number | undefined;
+    let recovery = createLiveRecovery();
+    let videoFrameCallback: number | null = null;
+    let engineAttempt: ReturnType<typeof createEngineAttempt> | null = null;
+    let pendingProxyStart = false;
+    let proxyId: string | undefined;
+    let mediaAttached = false;
+    let hasDecodedFrame = false;
+    let terminalFailure = false;
     let bufferingIndicatorTimer: number | null = null;
-    let suppressVideoError = false;
-    let copyProxyAttempted = false;
-    let vlcProxyStartedThisRun = false;
-    let hardwareProxyAttempted = false;
-    let currentProxyMode: VlcProxyMode | null = null;
-    let currentEngine: PlaybackAttempt['engine'] | null = null;
     let activeAttemptId = 0;
-    let startupAttemptStartedAt = Date.now();
-    let firstStartupDataAt: number | null = null;
-    let lastStartupDataAt: number | null = null;
-    let startupFallback: (() => void | Promise<void>) | null = null;
     let attempts: PlaybackAttempt[] = [];
     let recoveringFromStall = false;
     let rebufferTimer: number | null = null;
@@ -990,29 +986,16 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
 
     const publishAttempts = () => setPlaybackAttempts(attempts.map(attempt => ({ ...attempt })));
     const isCurrentAttempt = (attemptId: number) => !isCancelled && activeAttemptId === attemptId;
-    const clearProxyTrafficPolling = () => {
-      if (proxyTrafficTimer !== null) {
-        window.clearInterval(proxyTrafficTimer);
-        proxyTrafficTimer = null;
-      }
-      lastProxyTrafficBytes = null;
-    };
     const failPendingAttempt = (message: string) => {
       const active = attempts.at(-1);
-      if (!active || active.result !== 'pending') return;
+      if (!active || active.result === 'failed') return;
       active.result = 'failed';
       active.durationMs = Math.max(0, Date.now() - Date.parse(active.startedAtUtc));
       active.failureCode = classifyPlaybackFailure(message);
       publishAttempts();
     };
     const beginAttempt = (engine: PlaybackAttempt['engine']) => {
-      failPendingAttempt('Playback engine fallback');
-      clearProxyTrafficPolling();
       activeAttemptId += 1;
-      currentEngine = engine;
-      startupAttemptStartedAt = Date.now();
-      firstStartupDataAt = null;
-      lastStartupDataAt = null;
       attempts = [...attempts, { engine, startedAtUtc: new Date().toISOString(), result: 'pending' }];
       if (attempts.length > 1) {
         sessionTelemetryRef.current.fallbackCount = Math.max(
@@ -1025,23 +1008,24 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       return activeAttemptId;
     };
 
-    const sourceUrl = channel.streamUrl;
-    const isHls = isHlsStreamUrl(sourceUrl);
+    let sourceUrl = channel.streamUrl;
+    let pendingPosition = 0;
+    const isHls = !archive && isHlsStreamUrl(sourceUrl);
     const isNativeMediaFile = isDirectMediaFileUrl(sourceUrl);
     const isMpegTs = !isHls && !isNativeMediaFile;
-    const streamKind: PlaybackStreamKind = isHls ? 'hls' : (isMpegTs ? 'mpegts' : 'native');
-    const qualityLabel = getChannelQualityLabel(channel.name, qualityMappings);
-    const shouldUseFastFallback = qualityLabel === 'FHD' || qualityLabel === 'HEVC' || qualityLabel === '4K';
     let activeRelayId: string | null = null;
-    let activeRelayUrl: string | null = null;
+    let relayRequest: Promise<string | null> | null = null;
     const playbackReporter = createPlaybackSessionReporter(
       sessionId,
       (reportedSessionId, event) => onPlaybackEventRef.current?.(reportedSessionId, event)
     );
     playbackReporterRef.current = playbackReporter;
 
-    const getCurrentStreamMode = () => currentProxyMode
-      || (isHls ? 'hls' : (isNativeMediaFile ? 'native' : (activeRelayId ? 'mpegts-relay' : 'direct')));
+    const getCurrentStreamMode = () => {
+      if (engineAttempt?.engine === 'ffmpeg') return engineAttempt.ffmpegMode;
+      if (engineAttempt?.engine === 'libvlc') return 'libvlc';
+      return isHls ? 'hls' : (isNativeMediaFile ? 'native' : (activeRelayId ? 'mpegts-relay' : 'direct'));
+    };
 
     const clearStartupTimer = () => {
       if (startupTimer !== null) {
@@ -1084,8 +1068,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
 
     const markPlaybackFailed = (message = 'Playback error') => {
       if (isCancelled) return;
-      clearStartupTimer();
-      clearProxyTrafficPolling();
+      stopFrameCheck();
       clearBufferingIndicatorTimer();
       clearRebufferTimer();
       setIsBuffering(false);
@@ -1099,528 +1082,333 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       playbackReporter.failure(message);
     };
 
-    const resetForRetry = () => {
-      suppressVideoError = true;
+    const stopFrameCheck = () => {
+      clearStartupTimer();
+      if (videoFrameCallback !== null) video.cancelVideoFrameCallback(videoFrameCallback);
+      videoFrameCallback = null;
+    };
+
+    const detachAttempt = () => {
+      mediaAttached = false;
+      stopFrameCheck();
+      clearBufferingIndicatorTimer();
       clearRebufferTimer();
-      cleanupPlayers();
-      window.setTimeout(() => {
-        suppressVideoError = false;
-      }, 0);
+      if (pendingProxyStart || proxyId) {
+        void window.electron.stopVlcProxy(proxyId).catch(() => {});
+        pendingProxyStart = false;
+        proxyId = undefined;
+      }
+      cleanupPlayers(video);
+      isLocalProxyPlaybackRef.current = false;
+    };
+
+    // An upstream relay belongs to the channel session. All engine attempts share
+    // this one connection, including when a previous relay request is still in flight.
+    const ensureRelay = () => {
+      relayRequest ??= window.electron.startPlaybackRelay(sourceUrl, autoReconnect).then(result => {
+        if (!result.ok || !result.relayId || !result.url) return null;
+        if (isCancelled || terminalFailure) {
+          void window.electron.stopPlaybackRelay(result.relayId).catch(() => {});
+          return null;
+        }
+        activeRelayId = result.relayId;
+        playbackRelayRef.current = { id: activeRelayId, url: result.url, sourceUrl };
+        return result.url;
+      }).catch(() => null);
+      return relayRequest;
+    };
+
+    const releaseRelay = () => {
+      if (!activeRelayId) return;
+      void window.electron.stopPlaybackRelay(activeRelayId).catch(() => {});
+      if (playbackRelayRef.current?.id === activeRelayId) playbackRelayRef.current = null;
+      activeRelayId = null;
+    };
+
+    const confirmFirstFrame = (attemptId: number) => {
+      if (!isCurrentAttempt(attemptId) || !mediaAttached || hasDecodedFrame || terminalFailure) return;
+      hasDecodedFrame = true;
+      stopFrameCheck();
+      engineAttempt?.success(mediaCodecsRef.current);
+      saveQuality();
+      if (archive && userPausedRef.current) {
+        setIsBuffering(false);
+        setBufferingText('Paused');
+      }
+      queueMicrotask(() => {
+        if (isCurrentAttempt(attemptId) && !hasStartedPlayback && !video.paused) handlePlaying();
+      });
+      const active = attempts.at(-1);
+      if (active) {
+        active.result = 'playing';
+        active.durationMs = Math.max(0, Date.now() - Date.parse(active.startedAtUtc));
+        publishAttempts();
+      }
+    };
+
+    const observeFrames = (attemptId: number) => {
+      mediaAttached = true;
+      if (typeof video.requestVideoFrameCallback === 'function') {
+        videoFrameCallback = video.requestVideoFrameCallback(() => confirmFirstFrame(attemptId));
+      }
     };
 
     const playAttachedMedia = () => {
-      if (userPausedRef.current) return;
-      const playPromise = video.play();
-      if (playPromise) {
-        playPromise.catch((e: unknown) => {
-          const err = e as Error;
-          console.warn('[VideoPlayer] Direct/HLS Autoplay prevented:', {
-            name: err?.name,
-            message: err?.message,
-            stack: err?.stack
-          });
-          if (!isCancelled && !hasStartedPlayback && err?.name !== 'AbortError') {
-            setIsBuffering(false);
-            setBufferingText('Click to start playback');
-          }
-        });
-      }
-    };
-
-    const playElementUrl = (url: string) => {
-      video.src = url;
-      playAttachedMedia();
-    };
-
-    const getStartupProfile = (): PlaybackStartupProfile => {
-      if (currentProxyMode) return 'proxy';
-      return shouldUseFastFallback ? 'fast-fallback' : 'default';
-    };
-
-    const scheduleStartupCheck = () => {
-      clearStartupTimer();
-      const scheduledAttemptId = activeAttemptId;
-      const now = Date.now();
-      const snapshot = {
-        now,
-        attemptStartedAt: startupAttemptStartedAt,
-        firstDataAt: firstStartupDataAt,
-        lastDataAt: lastStartupDataAt,
-        hasFirstFrame: hasStartedPlayback,
-        profile: getStartupProfile()
-      };
-      const delay = nextPlaybackStartupCheckDelay(snapshot);
-      if (delay === null) return;
-      startupTimer = window.setTimeout(() => {
-        if (!isCurrentAttempt(scheduledAttemptId) || hasStartedPlayback) return;
-        const action = evaluatePlaybackStartup({
-          now: Date.now(),
-          attemptStartedAt: startupAttemptStartedAt,
-          firstDataAt: firstStartupDataAt,
-          lastDataAt: lastStartupDataAt,
-          hasFirstFrame: hasStartedPlayback,
-          profile: getStartupProfile()
-        });
-        if (action === 'fallback' && startupFallback) {
-          void startupFallback();
-        } else if (action === 'network-error') {
-          if (currentProxyMode && startupFallback) {
-            void startupFallback();
-            return;
-          }
-          markPlaybackFailed('No stream network data received');
-        } else {
-          scheduleStartupCheck();
-        }
-      }, delay);
-    };
-
-    const armStartupTimeout = (onFallback: () => void | Promise<void>) => {
-      const fallbackAttemptId = activeAttemptId;
-      startupFallback = () => {
-        if (!isCurrentAttempt(fallbackAttemptId)) return;
-        return onFallback();
-      };
-      scheduleStartupCheck();
-    };
-
-    const noteStartupData = (attemptId = activeAttemptId) => {
-      if (!isCurrentAttempt(attemptId) || hasStartedPlayback) return;
-      const now = Date.now();
-      if (firstStartupDataAt === null) firstStartupDataAt = now;
-      lastStartupDataAt = now;
-      scheduleStartupCheck();
-    };
-
-    const startProxyTrafficPolling = (attemptId: number) => {
-      clearProxyTrafficPolling();
-      const poll = async () => {
-        if (!isCurrentAttempt(attemptId) || hasStartedPlayback) {
-          clearProxyTrafficPolling();
-          return;
-        }
-        try {
-          const bytes = Number(await window.electron.getProxyTraffic());
-          if (!Number.isFinite(bytes) || bytes < 0) return;
-          if (lastProxyTrafficBytes === null) {
-            lastProxyTrafficBytes = bytes;
-            if (bytes > 0) noteStartupData(attemptId);
-            return;
-          }
-          if (bytes > lastProxyTrafficBytes) {
-            lastProxyTrafficBytes = bytes;
-            noteStartupData(attemptId);
-          }
-        } catch (error) {
-          console.warn('[VideoPlayer] Failed to poll proxy startup traffic:', error);
-        }
-      };
-      void poll();
-      proxyTrafficTimer = window.setInterval(() => {
-        void poll();
-      }, 250);
-    };
-
-    const ensurePlaybackRelay = async () => {
-      if (activeRelayId && activeRelayUrl) return { relayId: activeRelayId, url: activeRelayUrl };
-      const relayResult = await window.electron.startPlaybackRelay(sourceUrl);
-      if (!relayResult.ok || !relayResult.relayId || !relayResult.url) {
-        throw new Error(relayResult.error || 'The live stream relay could not start.');
-      }
-      activeRelayId = relayResult.relayId;
-      activeRelayUrl = relayResult.url;
-      playbackRelayRef.current = { id: activeRelayId, url: activeRelayUrl, sourceUrl };
-      return { relayId: activeRelayId, url: activeRelayUrl };
-    };
-
-    const startMpegTsPlayback = async (
-      url: string,
-      allowVlcFallback: boolean,
-      proxyMode: VlcProxyMode | null = null
-    ) => {
+      if (userPausedRef.current || pendingPosition > 0) return;
       const attemptId = activeAttemptId;
-      currentProxyMode = proxyMode;
-      isLocalProxyPlaybackRef.current = proxyMode !== null;
-      setBufferingText('Opening stream');
-      setIsBuffering(true);
+      void video.play().catch((error: unknown) => {
+        if (!isCurrentAttempt(attemptId)) return;
+        if (error instanceof DOMException && error.name === 'NotAllowedError') {
+          clearStartupTimer();
+          setIsBuffering(false);
+          setBufferingText('Click to start playback');
+        }
+      });
+    };
 
+    const failEngine = (attemptId: number, message: string, downgrade?: Channel) => {
+      if (!isCurrentAttempt(attemptId) || terminalFailure) return;
+      // Retain a paused live buffer. The watchdog resumes only with the user.
+      if (!archive && userPausedRef.current && hasStartedPlayback) return;
+      // Invalidate queued HLS, media and proxy callbacks before tearing down
+      // their source, even if several failure signals arrive in the same tick.
+      activeAttemptId += 1;
+      failPendingAttempt(message);
+      // Remuxing preserves the video bitstream. If MPEG-TS identified a video
+      // track but Chromium could not render it, FFmpeg must convert the video.
+      const needsConversion = isMpegTs && (message === 'Stream decode error' ||
+        (message === 'Playback timeout' && (video.videoWidth > 0 || !!mediaCodecsRef.current.videoCodec)));
+      const current = engineAttempt?.engine;
+      const interrupted = message === 'Stream network error' || message === 'Playback timeout';
+      const retryDelay = !downgrade && current && interrupted && autoReconnect && canLeaveSource()
+        ? recovery.reconnectDelay() : null;
+      const next = retryDelay !== null ? current : downgrade ? null :
+        engineAttempt?.fail(needsConversion ? 'video' : undefined);
+      const variant = next ? null : downgrade ?? lowerQuality();
+      mediaAttached = false;
+      stopFrameCheck();
+      if (hasStartedPlayback && !recoveringFromStall) playbackReporter.stalled();
+      if (retryDelay !== null) {
+        setIsPlaying(false);
+        setIsBuffering(true);
+        setBufferingText('Reconnecting…');
+        setPlaybackStatus('recovering');
+      } else if (next) {
+        recovery = createLiveRecovery();
+        const transition = next === 'ffmpeg' ? 'Switching to FFmpeg...' :
+          next === 'libvlc' ? 'Switching to LibVLC...' : 'Switching to Direct...';
+        showMediaNotice(transition);
+        setPlaybackStatus('recovering');
+      } else {
+        terminalFailure = true;
+        setActiveEngine(null);
+        if (variant) playbackReporter.failure(message);
+        else markPlaybackFailed(message);
+      }
+      // Avoid destroying mpegts.js/HLS synchronously inside its own event bus.
+      queueMicrotask(() => {
+        if (isCancelled) return;
+        detachAttempt();
+        if (next && retryDelay !== null) {
+          // A disconnected relay can replay stale bytes. Give the previous
+          // connection time to close before asking for a fresh one.
+          releaseRelay();
+          relayRequest = null;
+          reconnectTimer = window.setTimeout(() => {
+            if (isCancelled) return;
+            if (canLeaveSource()) void startEngine(next);
+            else markPlaybackFailed(message);
+          }, retryDelay);
+        } else if (next) void startEngine(next);
+        else {
+          releaseRelay();
+          if (variant) switchQuality(variant);
+        }
+      });
+    };
+
+    const startMpegTsPlayback = async (url: string, attemptId: number) => {
       const mpegts = await loadMpegTsModule();
       if (!isCurrentAttempt(attemptId)) return;
-
+      observeFrames(attemptId);
       if (!mpegts.isSupported()) {
-        if (allowVlcFallback && !copyProxyAttempted) {
-          void startVlcProxyPlayback('Starting compatibility video engine...', false, 'copy');
-          return;
-        }
-        if (proxyMode === 'copy' && !hardwareProxyAttempted) {
-          void startVlcProxyPlayback('Retrying with GPU video engine...', false, 'hardware');
-          return;
-        }
-        playElementUrl(url);
-        armStartupTimeout(() => markPlaybackFailed('Stream data could not be decoded'));
+        video.src = url;
+        playAttachedMedia();
         return;
       }
-
       const player = mpegts.createPlayer({
-        type: 'mpegts',
-        url,
-        isLive: true
+        type: 'mpegts', url, isLive: !archive,
+        duration: windowForArchive ? (windowForArchive.duration - windowForArchive.offset) * 1000 : undefined
       }, {
-        ...buildMpegTsBufferConfig(adaptiveBufferLevelRef.current, liveTimeshiftEnabledRef.current),
+        ...(archive ? { autoCleanupSourceBuffer: true, lazyLoadMaxDuration: 120 }
+          : buildMpegTsBufferConfig(adaptiveBufferLevelRef.current, liveTimeshiftEnabledRef.current)),
         enableWorker: true,
-        lazyLoad: false,
+        lazyLoad: Boolean(archive),
         fixAudioTimestampGap: true
       });
-
       mpegtsRef.current = player;
+      player.on(mpegts.Events.MEDIA_INFO, mediaInfo => {
+        if (!isCurrentAttempt(attemptId)) return;
+        const videoCodec = typeof mediaInfo.videoCodec === 'string' ? mediaInfo.videoCodec.trim() : '';
+        const audioCodec = typeof mediaInfo.audioCodec === 'string' ? mediaInfo.audioCodec.trim() : '';
+        if (videoCodec) sessionTelemetryRef.current.videoCodec = videoCodec;
+        if (audioCodec) sessionTelemetryRef.current.audioCodec = audioCodec;
+        mediaCodecsRef.current = { videoCodec, audioCodec };
+        emitSessionMetrics();
+        if (mediaInfo.hasAudio && unsupportedAudio(audioCodec)) failEngine(attemptId, 'Unsupported audio codec');
+      });
+      player.on(mpegts.Events.STATISTICS_INFO, (info: { speed?: number }) => {
+        if (isCurrentAttempt(attemptId) && Number.isFinite(info.speed) && Number(info.speed) > 0) {
+          mpegtsSpeedKbpsRef.current = Number(info.speed) * 8;
+        }
+      });
+      player.on(mpegts.Events.ERROR, (type) => {
+        failEngine(attemptId, String(type).toLowerCase().includes('network') ? 'Stream network error' : 'Stream decode error');
+      });
       player.attachMediaElement(video);
       player.load();
       if (delayedPlaybackRef.current) applyLiveBufferProfiles();
-      const playPromise = userPausedRef.current ? undefined : player.play();
-      if (playPromise) {
-        playPromise.catch((e: unknown) => {
-          if (!isCurrentAttempt(attemptId)) return;
-          const err = e as Error;
-          console.warn(`[VideoPlayer] MPEG-TS play() rejected (${err?.name || 'UnknownError'}): ${err?.message || 'No error message'}`);
-          if (!isCancelled && !hasStartedPlayback && err?.name !== 'AbortError') {
-            setIsBuffering(false);
-            setBufferingText('Click to start playback');
-          }
-        });
-      }
-
-      player.on(mpegts.Events.MEDIA_INFO, (mediaInfo) => {
-        if (!isCurrentAttempt(attemptId)) return;
-        const detectedVideoCodec = typeof mediaInfo.videoCodec === 'string' ? mediaInfo.videoCodec.trim() : '';
-        const detectedAudioCodec = typeof mediaInfo.audioCodec === 'string' ? mediaInfo.audioCodec.trim() : '';
-        if (detectedVideoCodec || detectedAudioCodec) {
-          mpegtsMediaCodecsRef.current = {
-            videoCodec: detectedVideoCodec || mpegtsMediaCodecsRef.current.videoCodec,
-            audioCodec: detectedAudioCodec || mpegtsMediaCodecsRef.current.audioCodec
-          };
-          if (detectedVideoCodec) sessionTelemetryRef.current.videoCodec = detectedVideoCodec;
-          if (detectedAudioCodec) sessionTelemetryRef.current.audioCodec = detectedAudioCodec;
-          emitSessionMetrics();
-        }
-        if (!allowVlcFallback || copyProxyAttempted) return;
-        
-        // If audio is present but not a supported format (like AC3/EAC3 or MP3 in some Chromium builds), fallback to VLC
-        const codecStr = mediaInfo.audioCodec ? mediaInfo.audioCodec.toLowerCase() : '';
-        const audioUnsupported = mediaInfo.hasAudio && codecStr && !codecStr.includes('aac') && !codecStr.includes('mp4a');
-        
-        if (audioUnsupported) {
-          console.warn(`Unsupported audio codec (${mediaInfo.audioCodec}), falling back to low CPU proxy`);
-          window.setTimeout(() => {
-            if (!isCurrentAttempt(attemptId)) return;
-            void startVlcProxyPlayback('Starting compatibility video engine...', false, 'copy');
-          }, 0);
-        }
-      });
-
-      player.on(mpegts.Events.STATISTICS_INFO, (statisticsInfo: { speed?: number }) => {
-        if (!isCurrentAttempt(attemptId)) return;
-        const speedKBps = Number(statisticsInfo.speed);
-        if (!Number.isFinite(speedKBps) || speedKBps <= 0) return;
-        noteStartupData(attemptId);
-        mpegtsSpeedKbpsRef.current = speedKBps * 8;
-      });
-
-      player.on(mpegts.Events.ERROR, (type, detail, info) => {
-        if (!isCurrentAttempt(attemptId)) return;
-        console.error('MPEGTS error:', type, detail, info);
-        const errorText = `${String(type)} ${String(detail)}`.toLowerCase();
-        if (errorText.includes('network') && !hasStartedPlayback && tryProxyRecovery('Retrying through compatibility video engine...')) {
-          return;
-        }
-        if (errorText.includes('network')) {
-          markPlaybackFailed('Stream network error');
-          return;
-        }
-        if (proxyMode === 'copy' && !hardwareProxyAttempted) {
-          window.setTimeout(() => {
-            if (!isCurrentAttempt(attemptId)) return;
-            void startVlcProxyPlayback('Retrying with GPU video engine...', false, 'hardware');
-          }, 0);
-          return;
-        }
-        if (proxyMode === 'hardware' && !copyProxyAttempted) {
-          window.setTimeout(() => {
-            if (!isCurrentAttempt(attemptId)) return;
-            void startVlcProxyPlayback('Retrying through compatibility video engine...', false, 'copy');
-          }, 0);
-          return;
-        }
-        if (allowVlcFallback && !copyProxyAttempted) {
-          window.setTimeout(() => {
-            if (!isCurrentAttempt(attemptId)) return;
-            void startVlcProxyPlayback('Starting compatibility video engine...', false, 'copy');
-          }, 0);
-          return;
-        }
-        if (allowVlcFallback && !hardwareProxyAttempted) {
-          window.setTimeout(() => {
-            if (!isCurrentAttempt(attemptId)) return;
-            void startVlcProxyPlayback('Starting GPU video engine...', false, 'hardware');
-          }, 0);
-          return;
-        }
-        markPlaybackFailed();
-      });
-
-      armStartupTimeout(() => {
-        if (proxyMode === 'copy' && !hardwareProxyAttempted) {
-          return startVlcProxyPlayback('Retrying with GPU video engine...', false, 'hardware');
-        }
-        if (proxyMode === 'hardware' && !copyProxyAttempted) {
-          return startVlcProxyPlayback('Retrying through compatibility video engine...', false, 'copy');
-        }
-        if (allowVlcFallback && !copyProxyAttempted) {
-          return startVlcProxyPlayback('Starting compatibility video engine...', false, 'copy');
-        }
-        if (allowVlcFallback && !hardwareProxyAttempted) {
-          return startVlcProxyPlayback('Starting GPU video engine...', false, 'hardware');
-        }
-        markPlaybackFailed('Playback timeout');
-      });
+      playAttachedMedia();
     };
 
-    const startVlcProxyPlayback = async (
-      message: string,
-      allowDirectFallback: boolean,
-      mode: VlcProxyMode = 'copy'
-    ) => {
-      if (isCancelled) return;
-      if (mode === 'copy' && copyProxyAttempted) return;
-      if (mode === 'hardware' && hardwareProxyAttempted) return;
-
-      if (import.meta.env.DEV) console.warn(`[VideoPlayer] Requesting FFmpeg ${mode} proxy`);
-      if (mode === 'copy') {
-        copyProxyAttempted = true;
-      } else {
-        hardwareProxyAttempted = true;
-      }
-      const attemptId = beginAttempt(mode === 'copy' ? 'proxy-copy' : 'proxy-hardware');
-      setPlaybackStatus('recovering');
-      clearStartupTimer();
-      resetForRetry();
-      setBufferingText(message);
-      setIsBuffering(true);
-
-      if (isMpegTs && !activeRelayId) {
-        try {
-          await ensurePlaybackRelay();
-        } catch (error) {
-          console.warn('[VideoPlayer] Proxy will start without shared playback relay:', error);
-        }
-      }
-
-      const proxyResult = normalizeProxyStartResult(await window.electron.startVlcProxy(sourceUrl, { mode, relayId: activeRelayId }));
-      if (!isCurrentAttempt(attemptId)) return;
-      if (proxyResult.ok && proxyResult.url) vlcProxyStartedThisRun = true;
-
-      if (!proxyResult.ok || !proxyResult.url) {
-        if (allowDirectFallback) {
-          console.warn('[VideoPlayer] VLC proxy unavailable, falling back to direct MPEG-TS playback');
-          void startMpegTsPlayback(activeRelayUrl || sourceUrl, false);
-          return;
-        }
-
-        if (getRememberedPlaybackEngine(sourceUrl, window.localStorage) === `proxy-${mode}`) {
-          forgetRememberedPlaybackEngine(sourceUrl, window.localStorage);
-          if (isHls) {
-            beginAttempt('hls');
-            void startHlsPlayback();
-          } else if (isMpegTs) {
-            beginAttempt('mpegts');
-            void startMpegTsPlayback(activeRelayUrl || sourceUrl, true);
-          } else {
-            beginAttempt('native');
-            playElementUrl(sourceUrl);
-            armStartupTimeout(() => startVlcProxyPlayback(
-              'Retrying through compatibility video engine...',
-              false,
-              mode === 'copy' ? 'hardware' : 'copy'
-            ));
-          }
-          return;
-        }
-
-        markPlaybackFailed(proxyResult.error || 'Compatibility proxy failed');
-        return;
-      }
-
-      console.warn('[VideoPlayer] Playing FFmpeg proxy stream via mpegts.js...');
-      void startMpegTsPlayback(proxyResult.url, false, mode);
-      startProxyTrafficPolling(attemptId);
-    };
-
-    const tryProxyRecovery = (message: string) => {
-      if (currentProxyMode === 'copy' && !hardwareProxyAttempted) {
-        void startVlcProxyPlayback('Retrying with GPU video engine...', false, 'hardware');
-        return true;
-      }
-      if (currentProxyMode === 'hardware' && !copyProxyAttempted) {
-        void startVlcProxyPlayback(message, false, 'copy');
-        return true;
-      }
-      if (!copyProxyAttempted) {
-        void startVlcProxyPlayback(message, false, 'copy');
-        return true;
-      }
-      if (!hardwareProxyAttempted) {
-        void startVlcProxyPlayback('Retrying with GPU video engine...', false, 'hardware');
-        return true;
-      }
-      return false;
-    };
-
-    const startHlsPlayback = async () => {
-      const attemptId = activeAttemptId;
-      setBufferingText('Opening stream');
-      setIsBuffering(true);
-
+    const startHlsPlayback = async (attemptId: number) => {
       const Hls = await loadHlsModule();
       if (!isCurrentAttempt(attemptId)) return;
+      observeFrames(attemptId);
+      if (!Hls.isSupported()) {
+        if (!video.canPlayType('application/vnd.apple.mpegurl')) return failEngine(attemptId, 'Unsupported stream');
+        video.src = sourceUrl;
+        playAttachedMedia();
+        return;
+      }
+      const hls = new Hls({
+        ...buildHlsBufferConfig(adaptiveBufferLevelRef.current, delayedPlaybackRef.current, liveTimeshiftEnabledRef.current),
+        ...HLS_QUALITY_CONFIG,
+        startLevel: -1,
+        maxBufferSize: 60 * 1000 * 1000,
+        maxBufferHole: 0.5,
+        nudgeOffset: 0.2,
+        nudgeMaxRetry: 5,
+        enableWorker: true
+      });
+      hlsRef.current = hls;
+      hls.on(Hls.Events.MANIFEST_PARSED, () => {
+        if (isCurrentAttempt(attemptId)) playAttachedMedia();
+      });
+      hls.on(Hls.Events.LEVEL_SWITCHED, (_event, data) => {
+        if (!isCurrentAttempt(attemptId)) return;
+        const level = hls.levels[data.level];
+        mediaCodecsRef.current = { videoCodec: level?.videoCodec ?? '', audioCodec: level?.audioCodec ?? '' };
+        if (unsupportedAudio(level?.audioCodec)) failEngine(attemptId, 'Unsupported audio codec');
+      });
+      hls.on(Hls.Events.FRAG_LOADED, (_event, data) => {
+        if (!isCurrentAttempt(attemptId)) return;
+        bytesRef.current += data.payload.byteLength;
+        onRecordSessionBytesRef.current(sessionId, bytesRef.current, 'network');
+      });
+      hls.on(Hls.Events.ERROR, (_event, data) => {
+        if (data.fatal) failEngine(attemptId, data.type === Hls.ErrorTypes.NETWORK_ERROR ? 'Stream network error' : 'Stream decode error');
+      });
+      hls.loadSource(sourceUrl);
+      hls.attachMedia(video);
+    };
 
-      if (Hls.isSupported()) {
-        const hls = new Hls({
-          ...buildHlsBufferConfig(adaptiveBufferLevelRef.current, delayedPlaybackRef.current, liveTimeshiftEnabledRef.current),
-          ...HLS_QUALITY_CONFIG,
-          startLevel: -1,
-          maxBufferSize: 60 * 1000 * 1000,
-          maxBufferHole: 0.5,
-          nudgeOffset: 0.2,
-          nudgeMaxRetry: 5,
-          enableWorker: true
-        });
-        hlsRef.current = hls;
-        hls.loadSource(sourceUrl);
-        hls.attachMedia(video);
-        
-        hls.on(Hls.Events.MANIFEST_PARSED, () => {
-          if (!isCurrentAttempt(attemptId)) return;
+    const startEngine = async (engine: Engine) => {
+      if (isCancelled) return;
+      const ffmpegMode = engineAttempt?.ffmpegMode ?? 'copy';
+      const attemptId = beginAttempt(engine === 'direct' ? (isHls ? 'hls' : isMpegTs ? 'mpegts' : 'native')
+        : engine === 'ffmpeg' ? (ffmpegMode === 'hardware' ? 'proxy-hardware' : 'proxy-copy') : 'libvlc');
+      setActiveEngine(engine);
+      setIsPlaying(false);
+      setIsBuffering(true);
+      setBufferingText('Opening stream');
+      hasStartedPlayback = false;
+      hasDecodedFrame = false;
+      performedLiveEdgeJoin = false;
+      recoveringFromStall = false;
+      mpegtsSpeedKbpsRef.current = null;
+      mediaCodecsRef.current = { videoCodec: '', audioCodec: '' };
+      sessionTelemetryRef.current.videoCodec = '';
+      sessionTelemetryRef.current.audioCodec = '';
+      clearStallRecoveryBoost();
+      pendingPosition = windowForArchive?.localPosition ?? 0;
+      video.autoplay = !userPausedRef.current && pendingPosition === 0;
+      isLocalProxyPlaybackRef.current = engine !== 'direct';
+      if (!activeRelayId) trafficCounterRef.current = { offset: bytesRef.current };
+      let started = performance.now();
+      const checkFrame = () => {
+        if (!isCurrentAttempt(attemptId)) return;
+        const elapsed = performance.now() - started;
+        if (frameTimedOut(elapsed, hasDecodedFrame)) {
+          if (mediaAttached && video.videoWidth > 0 && video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA &&
+              (video.getVideoPlaybackQuality?.().totalVideoFrames || 0) > 0) confirmFirstFrame(attemptId);
+          else failEngine(attemptId, 'Playback timeout');
+        } else if (!hasDecodedFrame) {
+          startupTimer = window.setTimeout(checkFrame, Math.max(1, FRAME_TIMEOUT_MS - elapsed));
+        }
+      };
+      startupTimer = window.setTimeout(checkFrame, FRAME_TIMEOUT_MS);
+      try {
+        const relayUrl = isMpegTs && !archive ? await ensureRelay() : null;
+        if (!isCurrentAttempt(attemptId)) return;
+        if (engine === 'direct') {
+          if (isHls) return await startHlsPlayback(attemptId);
+          if (isMpegTs) return await startMpegTsPlayback(relayUrl || sourceUrl, attemptId);
+          observeFrames(attemptId);
+          video.src = sourceUrl;
           playAttachedMedia();
-        });
-        
-        hls.on(Hls.Events.FRAG_LOADED, (_event, data) => {
-          if (!isCurrentAttempt(attemptId)) return;
-          noteStartupData(attemptId);
-          bytesRef.current += data.payload.byteLength;
-          onRecordSessionBytesRef.current(sessionId, bytesRef.current, 'network');
-        });
-
-        hls.on(Hls.Events.ERROR, (_event, data) => {
-          if (!isCurrentAttempt(attemptId)) return;
-          if (!data.fatal) return;
-
-          console.error('Fatal HLS error:', data);
-          if (data.type === Hls.ErrorTypes.NETWORK_ERROR && !hasStartedPlayback && tryProxyRecovery('Retrying through compatibility video engine...')) {
-            return;
-          }
-          if (data.type === Hls.ErrorTypes.NETWORK_ERROR) {
-            markPlaybackFailed('Stream network error');
-            return;
-          }
-          void startVlcProxyPlayback('Retrying through compatibility video engine...', false, 'copy');
-        });
-
-        armStartupTimeout(() => startVlcProxyPlayback('Retrying through compatibility video engine...', false, 'copy'));
-      } else if (video.canPlayType('application/vnd.apple.mpegurl')) {
-        playElementUrl(sourceUrl);
-        armStartupTimeout(() => startVlcProxyPlayback('Retrying through compatibility video engine...', false, 'copy'));
-      } else {
-        void startVlcProxyPlayback('Starting compatibility video engine...', false, 'copy');
-      }
-    };
-
-    const startInitialEngine = (engine: PlaybackEngine) => {
-      if (engine === 'proxy-copy' || engine === 'proxy-hardware') {
-        const message = getRememberedPlaybackEngine(sourceUrl, window.localStorage) === engine
-          ? 'Opening with the last working video engine...'
-          : 'Opening with GPU video engine...';
-        void startVlcProxyPlayback(message, false, engine === 'proxy-copy' ? 'copy' : 'hardware');
-        return;
-      }
-
-      if (engine === 'hls') {
-        beginAttempt('hls');
-        void startHlsPlayback();
-        return;
-      }
-
-      if (engine === 'mpegts') {
-        beginAttempt('mpegts');
-        void (async () => {
-          try {
-            const relay = await ensurePlaybackRelay();
-            if (isCancelled) return;
-            void startMpegTsPlayback(relay.url, true);
-          } catch (error) {
-            console.warn('[VideoPlayer] Playback relay unavailable, falling back to direct MPEG-TS playback:', error);
-            if (!isCancelled) void startMpegTsPlayback(sourceUrl, true);
-          }
-        })();
-        return;
-      }
-
-      beginAttempt('native');
-      playElementUrl(sourceUrl);
-      armStartupTimeout(() => startVlcProxyPlayback('Retrying through compatibility video engine...', false, 'copy'));
-    };
-
-    const setupPlayer = () => {
-      startInitialEngine(chooseInitialPlaybackEngine({
-        sourceUrl,
-        streamKind,
-        qualityLabel,
-        platform: window.electron.platform,
-        storage: window.localStorage
-      }));
-    };
-
-    const jumpBufferGaps = () => {
-      if (!video || video.buffered.length === 0) return;
-      const currentTime = video.currentTime;
-      
-      // 1. Check if we are behind the first buffered range (classic PTS gap at startup)
-      const firstStart = video.buffered.start(0);
-      if (currentTime < firstStart - 0.1) {
-        console.warn(`[Gap Skipper] Jumping to start of first buffer range: ${currentTime.toFixed(2)} -> ${(firstStart + 0.2).toFixed(2)}`);
-        video.currentTime = firstStart + 0.2;
-        return;
-      }
-      
-      // 2. Check if we are stuck in a gap between buffered ranges, or right at the end of a range with a new range starting soon
-      for (let i = 0; i < video.buffered.length; i++) {
-        const start = video.buffered.start(i);
-        const end = video.buffered.end(i);
-        
-        // If we are currently inside this buffered range, check if we are near the end of it and the next range starts soon
-        if (currentTime >= start && currentTime <= end) {
-          if (end - currentTime < 0.3 && i + 1 < video.buffered.length) {
-            const nextStart = video.buffered.start(i + 1);
-            const gapSize = nextStart - end;
-            if (gapSize > 0 && gapSize <= 1.5) {
-              console.warn(`[Gap Skipper] Jumping over gap between ranges ${i} and ${i+1}: ${currentTime.toFixed(2)} -> ${(nextStart + 0.2).toFixed(2)} (gap: ${gapSize.toFixed(2)}s)`);
-              video.currentTime = nextStart + 0.2;
-              return;
-            }
-          }
+          return;
         }
-        
-        // If we are in a gap between range i-1 and range i
-        if (i > 0) {
-          const prevEnd = video.buffered.end(i - 1);
-          if (currentTime > prevEnd && currentTime < start) {
-            const gapSize = start - prevEnd;
-            if (gapSize > 0 && gapSize <= 1.5) {
-              console.warn(`[Gap Skipper] Jumping over gap from within gap: ${currentTime.toFixed(2)} -> ${(start + 0.2).toFixed(2)} (gap: ${gapSize.toFixed(2)}s)`);
-              video.currentTime = start + 0.2;
-              return;
-            }
-          }
+        pendingProxyStart = true;
+        // The host bounds cold native plugin loading separately. Start the
+        // frame deadline once LibVLC exposes its media endpoint.
+        if (engine === 'libvlc') clearStartupTimer();
+        const result = normalizeProxyStartResult(await window.electron.startVlcProxy(sourceUrl, {
+          mode: engine === 'ffmpeg' ? ffmpegMode : 'libvlc', relayId: activeRelayId
+        }));
+        if (!isCurrentAttempt(attemptId)) {
+          if (result.proxyId) void window.electron.stopVlcProxy(result.proxyId).catch(() => {});
+          return;
+        }
+        pendingProxyStart = false;
+        if (!result.ok || !result.url) return failEngine(attemptId, 'Compatibility proxy failed');
+        proxyId = result.proxyId;
+        if (engine === 'libvlc') {
+          started = performance.now();
+          startupTimer = window.setTimeout(checkFrame, FRAME_TIMEOUT_MS);
+        }
+        await startMpegTsPlayback(result.url, attemptId);
+      } catch {
+        failEngine(attemptId, engine === 'direct' ? 'Stream decode error' : 'Compatibility proxy failed');
+      }
+    };
+
+    const setupPlayer = async () => {
+      if (windowForArchive && windowForArchive.offset > 0) {
+        try {
+          if (!streamId) throw new Error('Missing stream ID.');
+          sourceUrl = await window.electron.xtreamArchiveUrl(
+            sourceId, streamId, windowForArchive.startUtc, windowForArchive.durationMinutes
+          );
+        } catch {
+          return markPlaybackFailed('Archive unavailable.');
+        }
+        if (isCancelled) return;
+      }
+      let engines: readonly Engine[] = ['direct'];
+      try {
+        engines = await window.electron.getPlaybackEngines();
+      } catch {
+        if (window.electron.platform === 'win32' || window.electron.platform === 'darwin') {
+          engines = ['direct', 'ffmpeg', 'libvlc'];
         }
       }
+      if (isCancelled) return;
+      if (!archive) migrateEnginePreference(channelKey, legacyKey);
+      engineAttempt = createEngineAttempt(channelKey, engines, globalEngine, window.localStorage,
+        archive ? undefined : sourceUrl, smartEngine);
+      if (engineAttempt.engine) await startEngine(engineAttempt.engine);
+      else markPlaybackFailed('Playback engine unavailable');
     };
 
     const clearStallRecoveryBoost = () => {
@@ -1683,13 +1471,14 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
 
     // Video events listeners
     const handlePlaying = () => {
-      if (video.paused) return;
-      console.log('[VideoPlayer] Video playing event fired. Playback successfully started.');
+      if (video.paused || !mediaAttached || terminalFailure) return;
+      if (!hasDecodedFrame && video.videoWidth > 0 && video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA &&
+          (video.getVideoPlaybackQuality?.().totalVideoFrames || 0) > 0) confirmFirstFrame(activeAttemptId);
+      if (!hasDecodedFrame) return;
       hasStartedPlayback = true;
+      recovery.playing(performance.now(), video.currentTime);
       userPausedRef.current = false;
       setIsUserPaused(false);
-      clearStartupTimer();
-      clearProxyTrafficPolling();
       clearBufferingIndicatorTimer();
       clearRebufferTimer();
       setIsPlaying(true);
@@ -1700,7 +1489,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       mediaSessionCoordinator.updatePlaybackState(
         'live',
         'playing',
-        buildProgrammePositionState(currentProgramRef.current, Date.now())
+        mediaPosition()
       );
       if (recoveringFromStall) {
         // Right after a stall the stream is at its most fragile: accept a
@@ -1716,106 +1505,96 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
           applyLiveBufferProfiles(0);
         }, POST_STALL_BOOST_MS);
       }
-      joinLiveEdgeOnce();
+      if (!archive) joinLiveEdgeOnce();
       playbackReporter.playing(getCurrentStreamMode());
       if (video.videoHeight > 0) sessionTelemetryRef.current.videoHeight = video.videoHeight;
       emitSessionMetrics();
-
-      const activeAttempt = attempts.at(-1);
-      if (activeAttempt?.result === 'pending') {
-        activeAttempt.result = 'playing';
-        activeAttempt.durationMs = Math.max(0, Date.now() - Date.parse(activeAttempt.startedAtUtc));
-        publishAttempts();
-        if (currentEngine) rememberSuccessfulPlaybackEngine(sourceUrl, currentEngine, window.localStorage);
-      }
     };
     
     const handleBufferInterruption = (event: Event) => {
       if (!hasStartedPlayback) {
-        jumpBufferGaps();
+        jumpBufferGaps(video);
         return;
       }
       if (recoveringFromStall || video.paused) return;
       if (event.type === 'stalled' && video.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA) return;
 
       recoveringFromStall = true;
-      if (event.type === 'stalled') playbackReporter.stalled();
-      else playbackReporter.bufferingStart();
+      playbackReporter.stalled();
+      if (!archive && !delayedPlaybackRef.current && recovery.stalled(performance.now())) {
+        const variant = lowerQuality();
+        if (variant) return failEngine(activeAttemptId, 'Stream network error', variant);
+      }
       showBufferingIndicator();
-      increaseAdaptiveBufferIfNeeded();
-      jumpBufferGaps();
+      if (!archive) increaseAdaptiveBufferIfNeeded();
+      jumpBufferGaps(video);
       refillBeforeResuming();
     };
 
     const handlePause = () => {
-      if (isCancelled || !hasStartedPlayback || rebufferTimer !== null) return;
+      if (isCancelled || !mediaAttached || !hasStartedPlayback || rebufferTimer !== null) return;
       setIsPlaying(false);
       setBufferingText('Paused');
       mediaSessionCoordinator.updatePlaybackState(
         'live',
         'paused',
-        buildProgrammePositionState(currentProgramRef.current, Date.now())
+        mediaPosition()
       );
     };
 
     const handleEnded = () => {
+      if (!mediaAttached || terminalFailure) return;
+      if (!hasDecodedFrame) return failEngine(activeAttemptId, 'Stream decode error');
+      if (channel.duration <= 0 && autoReconnect && canLeaveSource()) return failEngine(activeAttemptId, 'Stream network error');
       clearBufferingIndicatorTimer();
       clearRebufferTimer();
       setIsBuffering(false);
       setBufferingText('Stream ended');
       setIsPlaying(false);
       setPlaybackStatus('idle');
+      if (archive) {
+        userPausedRef.current = true;
+        setIsUserPaused(true);
+      }
       mediaSessionCoordinator.updatePlaybackState('live', 'none', null);
       playbackReporter.ended();
     };
 
     const handleError = () => {
-      if (isCancelled || suppressVideoError) return;
-
-      const error = video.error;
-      console.error('[VideoPlayer] Video element error event:', error ? { code: error.code, message: error.message } : 'unknown error');
-      if (!error || error.code === 1) {
-        return;
-      }
-
-      if (error.code === MediaError.MEDIA_ERR_NETWORK && !hasStartedPlayback && tryProxyRecovery('Retrying through compatibility video engine...')) {
-        return;
-      }
-
-      if (error.code === MediaError.MEDIA_ERR_NETWORK) {
-        markPlaybackFailed('Stream network error');
-        return;
-      }
-
-      if (currentProxyMode === 'copy' && !hardwareProxyAttempted) {
-        void startVlcProxyPlayback('Retrying with GPU video engine...', false, 'hardware');
-        return;
-      }
-
-      if (!copyProxyAttempted) {
-        void startVlcProxyPlayback('Retrying through compatibility video engine...', isMpegTs, 'copy');
-        return;
-      }
-
-      if (!hardwareProxyAttempted) {
-        void startVlcProxyPlayback('Starting GPU video engine...', false, 'hardware');
-        return;
-      }
-
-      markPlaybackFailed();
+      if (!mediaAttached || !video.error || video.error.code === MediaError.MEDIA_ERR_ABORTED) return;
+      failEngine(activeAttemptId, video.error.code === MediaError.MEDIA_ERR_NETWORK ? 'Stream network error' : 'Stream decode error');
     };
 
-    const handleProgress = () => {
-      if (video.buffered.length > 0) noteStartupData();
+    let savedPosition = -3;
+    const updateArchive = () => {
+      if (!windowForArchive || !mediaAttached || terminalFailure || isCancelled) return;
+      if (pendingPosition > 0) {
+        if (getBufferedSeekTime(video.buffered, pendingPosition) !== pendingPosition) return;
+        video.currentTime = pendingPosition;
+        pendingPosition = 0;
+        playAttachedMedia();
+      }
+      const position = Math.max(0, windowForArchive.offset + video.currentTime);
+      setArchivePosition(Math.min(position, windowForArchive.duration));
+      if (hasDecodedFrame && video.currentTime > 0 &&
+          (Math.abs(position - savedPosition) >= 3 || position >= windowForArchive.duration)) {
+        saveArchivePosition(channel, position);
+        savedPosition = position;
+      }
+      if (position >= windowForArchive.duration && !video.ended && !video.paused) {
+        video.pause();
+        onStopRef.current();
+      }
     };
-
+    // A provider can deliver a whole minute before the requested frame.
+    // Wait for that frame to be buffered before issuing the in-minute seek.
+    const archiveTimer = archive ? window.setInterval(updateArchive, 200) : undefined;
     video.addEventListener('playing', handlePlaying);
     video.addEventListener('pause', handlePause);
     video.addEventListener('waiting', handleBufferInterruption);
     video.addEventListener('stalled', handleBufferInterruption);
     video.addEventListener('ended', handleEnded);
     video.addEventListener('error', handleError);
-    video.addEventListener('progress', handleProgress);
 
     // Recover small PTS gaps without competing with the decoder. This runs
     // less often and only after the first frame is playing; during a display
@@ -1823,6 +1602,11 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     // transient buffered ranges and repeated seeks/play() calls make the
     // interruption much worse.
     const gapSkipperInterval = setInterval(() => {
+      if (mediaAttached && hasStartedPlayback && autoReconnect && !archive && !video.ended &&
+          recovery.frozen(performance.now(), video.currentTime, !canLeaveSource() || video.seeking)) {
+        failEngine(activeAttemptId, 'Stream network error');
+        return;
+      }
       if (userPausedRef.current) {
         if (!liveTimeshiftEnabledRef.current) return;
         const lastBuffered = video.buffered.length - 1;
@@ -1837,42 +1621,35 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       }
       if (!video || !hasStartedPlayback || video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA) return;
       const prevTime = video.currentTime;
-      jumpBufferGaps();
+      jumpBufferGaps(video);
       if (rebufferTimer === null && video.currentTime !== prevTime && video.paused) {
-        video.play().catch(e => console.warn('Play interrupted:', e));
+        video.play().catch(() => {});
       }
     }, 1000);
 
-    setupPlayer();
+    void setupPlayer();
 
     return () => {
+      if (windowForArchive && hasDecodedFrame && pendingPosition === 0 && video.currentTime > 0) {
+        saveArchivePosition(channel, windowForArchive.offset + video.currentTime);
+      }
       isCancelled = true;
       if (playbackReporterRef.current === playbackReporter) playbackReporterRef.current = null;
-      clearStartupTimer();
-      clearProxyTrafficPolling();
-      clearBufferingIndicatorTimer();
-      clearRebufferTimer();
       clearStallRecoveryBoost();
-      // Only stop a proxy this effect run actually started; an unconditional
-      // stop would kill proxy state for unrelated cleanups (e.g. quality
-      // mapping changes).
-      if (vlcProxyStartedThisRun) window.electron.stopVlcProxy().catch(() => {});
-      const relayIdToStop = activeRelayId;
-      if (relayIdToStop) {
-        window.electron.stopPlaybackRelay(relayIdToStop).catch(() => {});
-        if (playbackRelayRef.current?.id === relayIdToStop) playbackRelayRef.current = null;
-      }
+      detachAttempt();
+      releaseRelay();
       video.removeEventListener('playing', handlePlaying);
       video.removeEventListener('pause', handlePause);
       video.removeEventListener('waiting', handleBufferInterruption);
       video.removeEventListener('stalled', handleBufferInterruption);
       video.removeEventListener('ended', handleEnded);
       video.removeEventListener('error', handleError);
-      video.removeEventListener('progress', handleProgress);
+      window.clearTimeout(reconnectTimer);
       clearInterval(gapSkipperInterval);
-      cleanupPlayers();
+      window.clearInterval(archiveTimer);
     };
-  }, [applyLiveBufferProfiles, channel.name, channel.streamUrl, cleanupPlayers, emitSessionMetrics, qualityMappings, retryNonce, sessionId]);
+  }, [applyLiveBufferProfiles, archive, autoReconnect, channelKey, legacyKey, smartEngine, channel, cleanupPlayers, emitSessionMetrics, globalEngine,
+    mediaPosition, retryNonce, sessionId, showMediaNotice, sourceId, streamId, windowForArchive]);
 
   // Publish system Now Playing metadata (macOS Control Center / notch widgets, Windows SMTC, Linux MPRIS)
   useEffect(() => {
@@ -1898,11 +1675,11 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
           channelName: channel.name,
           qualityMappings,
           programTitle: currentProgram?.title || '',
-          fallbackSubtitle: t('Live TV'),
+          fallbackSubtitle: archive ? t('Archive') : t('Live TV'),
           artwork: artwork.src ? [artwork] : []
         }),
         playbackState: getPlaybackState(),
-        positionState: buildProgrammePositionState(currentProgram, Date.now()),
+        positionState: mediaPosition(),
         handlers
       });
     };
@@ -1922,7 +1699,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [channel.logoUrl, channel.name, currentProgram, pausePlayback, qualityMappings, resumePlayback, t]);
+  }, [archive, channel.logoUrl, channel.name, currentProgram, mediaPosition, pausePlayback, qualityMappings, resumePlayback, t]);
 
   useEffect(() => () => {
     mediaSessionCoordinator.clear('live');
@@ -1948,26 +1725,19 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
 
       // Byte accounting is kept active at a lower frequency even when the
       // diagnostics panel is hidden. The remaining metrics are display-only.
-      if (isLocalProxyPlaybackRef.current) {
+      const relay = playbackRelayRef.current?.sourceUrl === channel.streamUrl ? playbackRelayRef.current : null;
+      if (relay || isLocalProxyPlaybackRef.current) {
+        const counter = trafficCounterRef.current;
         try {
-          const bytes = await window.electron.getProxyTraffic();
-          if (bytes !== null && bytes !== undefined && bytes > 0) {
-            bytesRef.current = bytes;
-            onRecordSessionBytesRef.current(sessionId, bytesRef.current, 'proxy');
+          const bytes = relay ? await window.electron.getPlaybackRelayTraffic(relay.id) : await window.electron.getProxyTraffic();
+          // A new helper starts at zero; a shared relay keeps its byte counter
+          // across attempts. Ignore responses already superseded by a new source.
+          if (cancelled || counter !== trafficCounterRef.current) return;
+          if (Number.isFinite(bytes) && bytes > 0) {
+            bytesRef.current = Math.max(bytesRef.current, counter.offset + bytes);
+            onRecordSessionBytesRef.current(sessionId, bytesRef.current, relay ? 'network' : 'proxy');
           }
-        } catch (err) {
-          console.warn('Failed to get proxy traffic:', err);
-        }
-      } else if (playbackRelayRef.current?.sourceUrl === channel.streamUrl) {
-        try {
-          const bytes = await window.electron.getPlaybackRelayTraffic(playbackRelayRef.current.id);
-          if (bytes !== null && bytes !== undefined && bytes > 0) {
-            bytesRef.current = bytes;
-            onRecordSessionBytesRef.current(sessionId, bytesRef.current, 'network');
-          }
-        } catch (err) {
-          console.warn('Failed to get playback relay traffic:', err);
-        }
+        } catch { /* The host may already have retired this counter. */ }
       } else {
         const measuredMpegTsKbps = mpegtsSpeedKbpsRef.current;
         if (!hlsRef.current && measuredMpegTsKbps && measuredMpegTsKbps > 0) {
@@ -2018,11 +1788,8 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
           if (parts[1]) audioCodec = parts[1].trim().split('.')[0];
         }
       } else if (mpegtsRef.current) {
-        videoCodec = mpegtsMediaCodecsRef.current.videoCodec || 'h264';
-        audioCodec = mpegtsMediaCodecsRef.current.audioCodec || 'aac';
-      } else if (video.videoHeight > 0 || isPlaying) {
-        videoCodec = 'h264';
-        audioCodec = 'aac';
+        videoCodec = mediaCodecsRef.current.videoCodec || 'Unknown';
+        audioCodec = mediaCodecsRef.current.audioCodec || 'Unknown';
       }
 
       if (telemetryMetrics.sessionId === sessionId) {
@@ -2115,16 +1882,15 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       } else {
         await video.requestPictureInPicture();
       }
-    } catch (err) {
-      console.error('PIP Toggle failed:', err);
+    } catch {
+      console.error('PIP Toggle failed.');
     }
   };
 
-  const handleFullscreenToggle = async () => {
+  const requestFullscreen = async (requestedFullscreen: boolean) => {
     if (fullscreenTransitioningRef.current) return;
     fullscreenTransitioningRef.current = true;
     setIsFullscreenTransitioning(true);
-    const requestedFullscreen = !isFullscreenRef.current;
     if (requestedFullscreen && !immersiveControlsVisibleRef.current) {
       immersiveControlsVisibleRef.current = true;
       setAreImmersiveControlsVisible(true);
@@ -2141,113 +1907,64 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
 
     try {
       await window.electron.setWindowFullscreen(requestedFullscreen);
-    } catch (error) {
+    } catch {
       if (fullscreenTransitionTimerRef.current !== null) {
         window.clearTimeout(fullscreenTransitionTimerRef.current);
         fullscreenTransitionTimerRef.current = null;
       }
       fullscreenTransitioningRef.current = false;
       setIsFullscreenTransitioning(false);
-      console.error('Fullscreen toggle failed:', error);
+      console.error('Fullscreen toggle failed.');
     }
   };
 
-  const toggleExpanded = useCallback(() => {
-    if (!isExpanded && !immersiveControlsVisibleRef.current) {
+  const handleFullscreenToggle = () => requestFullscreen(!isFullscreenRef.current);
+
+  const collapsePlayer = () => {
+    setExpandedPresentation({ request: collapseRequest, expanded: false });
+    if (isFullscreenRef.current) void requestFullscreen(false);
+  };
+
+  const expandPlayer = useCallback(() => {
+    if (!immersiveControlsVisibleRef.current) {
       immersiveControlsVisibleRef.current = true;
       setAreImmersiveControlsVisible(true);
     }
-    setExpandedPresentation(current => ({
-      request: collapseRequest,
-      expanded: current.request === collapseRequest ? !current.expanded : true
-    }));
-  }, [collapseRequest, isExpanded]);
+    setExpandedPresentation({ request: collapseRequest, expanded: true });
+  }, [collapseRequest]);
 
   const closeSplitView = () => {
     setSplitView(null);
-    window.requestAnimationFrame(() => splitToggleRef.current?.focus());
+    window.requestAnimationFrame(() => moreButtonRef.current?.focus());
   };
 
-  const renderSplitViewToggle = () => availableChannels.length > 1 && (
-    <button ref={splitToggleRef} type="button" className="player-ghost-button split-view-toggle"
+  const openSplitView = () => {
+    if (singleConnection && !window.confirm(t('This account allows one connection. Playing a second channel may interrupt the first. Continue?'))) return;
+    if (document.pictureInPictureElement === videoRef.current && document.pictureInPictureElement) {
+      void document.exitPictureInPicture().catch(() => {});
+    }
+    sessionTelemetryRef.current.splitViewUsed = true;
+    emitSessionMetrics();
+    void window.electron.recordTelemetryFeatureEvent?.('split-view-opened')?.catch(() => {});
+    setSplitView({ request: collapseRequest, channelId: '', secondAudio: false });
+  };
+
+  const splitViewAction = !isSplitView && !archive && availableChannels.length > 1 && (
+    <button type="button" className="player-menu-action"
       title={t('Watch two channels')} aria-label={t('Watch two channels')}
-      onClick={() => {
-        if (document.pictureInPictureElement === videoRef.current && document.pictureInPictureElement) {
-          void document.exitPictureInPicture().catch(() => {});
-        }
-        sessionTelemetryRef.current.splitViewUsed = true;
-        emitSessionMetrics();
-        void window.electron.recordTelemetryFeatureEvent?.('split-view-opened')?.catch(() => {});
-        setSplitView({ request: collapseRequest, channelId: '', secondAudio: false });
-      }}>
+      onClick={openSplitView}>
       <svg width="16" height="16" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="1.7" fill="none" aria-hidden="true">
         <rect x="3" y="5" width="18" height="14" rx="2" /><path d="M12 5v14" />
       </svg>
+      {t('Watch two channels')}
     </button>
   );
 
-  const renderQualitySelector = (mode: 'compact' | 'immersive') => {
-    if (!channel.variants || channel.variants.length <= 1) return null;
-
-    const currentQuality = getChannelQualityLabel(channel.name, qualityMappings);
-
-    return (
-      <div className={`player-quality-selector player-quality-selector--${mode}`}>
-        <button
-          onClick={() => setIsQualityOpen(!isQualityOpen)}
-          className={`player-ghost-button player-quality-button ${isQualityOpen ? 'is-active' : ''}`}
-          title={t("Choose stream quality")}
-          aria-haspopup="menu"
-          aria-expanded={isQualityOpen}
-          aria-label={t('Choose stream quality. Current quality: {quality}', { quality: currentQuality })}
-        >
-          <span className="player-quality-current">{currentQuality}</span>
-          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
-            <path d="M4 7h16" />
-            <path d="M7 12h10" />
-            <path d="M10 17h4" />
-          </svg>
-        </button>
-
-        {isQualityOpen && (
-          <>
-            <div className="player-quality-dismiss" onClick={() => setIsQualityOpen(false)} />
-            <div className={`player-quality-popover player-quality-popover--${mode}`} role="menu" aria-label={t("Stream quality")}>
-              <div className="player-quality-title">
-                {t("Quality")}
-              </div>
-              {channel.variants.map((variant) => {
-                const quality = getChannelQualityLabel(variant.name, qualityMappings);
-                const isSelected = variant.id === channel.id;
-                return (
-                  <button
-                    key={variant.id}
-                    onClick={() => {
-                      setIsQualityOpen(false);
-                      if (!isSelected) {
-                        void window.electron.recordTelemetryFeatureEvent?.('quality-switched')?.catch(() => {});
-                      }
-                      onPlayChannel(variant);
-                    }}
-                    className={`player-quality-option ${isSelected ? 'is-selected' : ''}`}
-                    role="menuitemradio"
-                    aria-checked={isSelected}
-                  >
-                    <span>{quality}</span>
-                    {isSelected && (
-                      <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3.5">
-                        <polyline points="20 6 9 17 4 12" />
-                      </svg>
-                    )}
-                  </button>
-                );
-              })}
-            </div>
-          </>
-        )}
-      </div>
-    );
-  };
+  const renderQualitySelector = (mode: 'compact' | 'immersive') => (
+    <PlaybackQualityMenu key={groupKey + channelKey} mode={mode} channel={channel} channelKey={channelKey} sourceId={sourceId}
+      groupKey={groupKey} globalEngine={globalEngine} activeEngine={activeEngine} qualityMappings={qualityMappings}
+      autoQuality={autoQuality} onPlayChannel={onPlayChannel} onRetry={() => setRetryNonce(value => value + 1)} />
+  );
 
   useEffect(() => {
     const video = videoRef.current;
@@ -2297,7 +2014,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     };
     const removeListener = window.electron.onWindowFullscreenChange(settleFullscreenTransition);
     const handleEscape = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && isFullscreenRef.current) {
+      if (event.key === 'Escape' && isFullscreenRef.current && !hudShellRef.current?.querySelector(':popover-open')) {
         void window.electron.setWindowFullscreen(false);
       }
     };
@@ -2330,31 +2047,36 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     if (variants.length < 2) return;
     const currentIndex = variants.findIndex(variant => variant.id === channel.id);
     void window.electron.recordTelemetryFeatureEvent?.('quality-switched')?.catch(() => {});
-    onPlayChannel(variants[(currentIndex + 1 + variants.length) % variants.length]);
-  }, [channel, onPlayChannel]);
+    const variant = variants[(currentIndex + 1 + variants.length) % variants.length];
+    rememberQuality(groupKey, playbackVariantKey(sourceId, variant), 'manual');
+    onPlayChannel(variant);
+  }, [channel, groupKey, sourceId, onPlayChannel]);
 
   const finalizingRecording = recordingState.status === 'finalizing';
   const recordingAction = finalizingRecording ? 'Finalizing' : recordingState.status === 'recording' ? 'Stop recording' : 'Start recording';
 
-  const renderMediaActions = (size: number) => (
+  const isRecording = recordingState.status === 'recording' || finalizingRecording;
+  const renderMediaActions = () => (
     <>
-      <button onClick={captureFrame} className="player-ghost-button player-capture-button" title={t("Take screenshot")} aria-label={t("Take screenshot")}>
-        <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2">
+      <button onClick={captureFrame} className="player-menu-action" title={t("Take screenshot")} aria-label={t("Take screenshot")}>
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2">
           <path d="M5 7h3l2-2h4l2 2h3a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2Z" />
           <circle cx="12" cy="13" r="3.5" />
         </svg>
+        {t("Take screenshot")}
       </button>
-      <button
+      {!archive && <button
         onClick={toggleRecording}
-        className={`player-ghost-button player-record-button ${recordingState.status === 'recording' ? 'is-recording' : ''}`}
+        className="player-menu-action"
         disabled={finalizingRecording}
         aria-busy={finalizingRecording}
         title={t(recordingAction === 'Start recording' ? 'Record source as MKV' : recordingAction)}
         aria-label={t(recordingAction)}
       >
         <span className="player-record-dot" />
-      </button>
-      {(recordingState.status === 'recording' || recordingState.status === 'finalizing') && (
+        {t(recordingAction)}
+      </button>}
+      {isRecording && (
         <span className="player-recording-status" role="status">
           {recordingState.status === 'finalizing' ? t('Finalizing') : formatRecordingDuration(recordingState.startedAtUtc, recordingClock)}
           {' · '}{formatRecordingBytes(recordingState.bytes)}
@@ -2365,8 +2087,191 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
 
   const networkHistoryPeak = Math.max(1, ...stats.networkHistory);
   const displayChannelName = getChannelBaseNamePreserveCase(channel.name, qualityMappings) || channel.name;
+  const minutes = isImmersive && !archive && currentProgram
+    ? getProgrammeMinutes(currentProgram, epgTickMs) : null;
+  const programmeTime = minutes && t(
+    minutes.remaining === 1 ? '{duration} min · 1 min left' : '{duration} min · {remaining} min left',
+    minutes
+  );
+  const startTime = currentProgram && formatProgrammeTime(currentProgram.startUtc, locale);
+  const endTime = currentProgram && formatProgrammeTime(currentProgram.stopUtc, locale);
   const playPauseLabel = t(showPlayAction ? 'Play' : 'Pause');
   const rewindLabel = t('Rewind {seconds} seconds', { seconds: LIVE_REWIND_SECONDS });
+
+  const timeshiftControls = liveTimeshiftEnabled && (
+    <LiveTimeshiftControls
+      key={sessionId}
+      open={isTimeshiftOpen}
+      enabled={canControlPlayback}
+      timeline={liveTimeline}
+      available={liveTimelineAvailable}
+      onSeek={seekLivePlayback}
+      onGoLive={goLive}
+      onScrubStart={handleTimeshiftScrub}
+      onCollapseFocus={focusTransportAfterTimeshiftClose}
+    />
+  );
+
+  const playerControls = (
+    <>
+      <div className="hud-transport">
+        <button
+          onClick={onPrevChannel}
+          className="player-circle-button"
+          title={t("Previous channel")}
+        >
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
+            <polygon points="19 20 9 12 19 4 19 20" />
+            <line x1="5" y1="19" x2="5" y2="5" />
+          </svg>
+        </button>
+
+        {isImmersive && liveTimeshiftEnabled && (
+          <button
+            ref={rewindButtonRef}
+            type="button"
+            className="player-circle-button live-timeshift-rewind"
+            aria-label={rewindLabel}
+            title={rewindLabel}
+            disabled={!canRewindLive}
+            onClick={rewindLivePlayback}
+          >
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M4 9.5a8.5 8.5 0 1 1 1.2 8" />
+              <path d="M4 4.5v5h5" />
+              <path d="M8.5 11.4 9.8 10.5V16" strokeWidth="1.8" />
+              <rect x="12.3" y="10.5" width="3.5" height="5.5" rx="1.75" strokeWidth="1.8" />
+            </svg>
+          </button>
+        )}
+
+        <button
+          onClick={onStop}
+          className="player-stop-button"
+          title={t("Stop playback")}
+        >
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor">
+            <rect x="4" y="4" width="16" height="16" rx="2" />
+          </svg>
+        </button>
+
+        {(isImmersive || Boolean(archive)) && (
+          <button
+            ref={playPauseButtonRef}
+            type="button"
+            className="player-circle-button"
+            aria-label={playPauseLabel}
+            title={playPauseLabel}
+            disabled={!canControlPlayback}
+            onClick={showPlayAction ? resumePlayback : pausePlayback}
+          >
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+              {showPlayAction ? <path d="M8 5v14l11-7z" /> : <path d="M7 5h4v14H7zm6 0h4v14h-4z" />}
+            </svg>
+          </button>
+        )}
+
+        <button
+          onClick={onNextChannel}
+          className="player-circle-button"
+          title={t("Next channel")}
+        >
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
+            <polygon points="5 4 15 12 5 20 5 4" />
+            <line x1="19" y1="5" x2="19" y2="19" />
+          </svg>
+        </button>
+
+      </div>
+
+      <div className="hud-utilities">
+        <div className="player-volume">
+          <button onClick={handleMuteToggle} className="player-ghost-button" title={t(volume === 0 ? 'Unmute' : 'Mute')}>
+            {volume === 0 ? (
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
+                <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
+                <line x1="23" y1="9" x2="17" y2="15" />
+                <line x1="17" y1="9" x2="23" y2="15" />
+              </svg>
+            ) : (
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
+                <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
+                <path d="M19.07 4.93a10 10 0 0 1 0 14.14M15.54 8.46a5 5 0 0 1 0 7.07" />
+              </svg>
+            )}
+          </button>
+          <div className="hud-volume-slider">
+            <input
+              type="range"
+              min="0"
+              max="100"
+              value={volume}
+              aria-label={t("Playback volume")}
+              onChange={(e) => onVolumeChange(parseInt(e.target.value))}
+              className="player-range player-range--wide"
+              style={{ '--range-fill': `${volume}%` } as React.CSSProperties}
+            />
+          </div>
+        </div>
+
+        <PlayerPopover label={t('More options')} buttonRef={moreButtonRef} align="right"
+          buttonClass="player-ghost-button hud-more" button={
+            <>
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                <circle cx="5" cy="12" r="2" /><circle cx="12" cy="12" r="2" /><circle cx="19" cy="12" r="2" />
+              </svg>
+              {isRecording && <span className="player-record-dot" role="status" aria-label={t('Recording in progress')} />}
+            </>
+          }>
+          {renderMediaActions()}
+          <button type="button" className="player-menu-action" aria-pressed={showStats}
+            onClick={() => {
+              if (!showStats) void window.electron.recordTelemetryFeatureEvent?.('stats-overlay-opened')?.catch(() => {});
+              setShowStats(!showStats);
+            }}>
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" aria-hidden="true">
+              <path d="M6 20v-6m6 6V4m6 16V10" />
+            </svg>
+            {t('Playback statistics')}
+          </button>
+          {splitViewAction}
+        </PlayerPopover>
+
+        <button onClick={handlePipToggle} className="player-ghost-button" disabled={isSplitView} title={t("Picture-in-Picture")}>
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
+            <rect x="2" y="4" width="20" height="16" rx="2" ry="2" />
+            <rect x="13" y="11" width="7" height="7" rx="1" />
+          </svg>
+        </button>
+
+        <button onClick={handleFullscreenToggle} className="player-ghost-button" title={t(isFullscreen ? 'Exit fullscreen' : 'Fullscreen')} disabled={isFullscreenTransitioning} aria-busy={isFullscreenTransitioning}>
+          {isFullscreen ? (
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
+              <path d="M4 14h6v6M20 10h-6V4M14 10l7-7M10 14l-7 7" />
+            </svg>
+          ) : (
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
+              <path d="M8 3H5a2 2 0 0 0-2 2v3M21 8V5a2 2 0 0 0-2-2h-3M3 16v3a2 2 0 0 0 2 2h3M16 21h3a2 2 0 0 0 2-2v-3" />
+            </svg>
+          )}
+        </button>
+
+        {!isSplitView && (
+          <button
+            type="button"
+            onClick={isImmersive ? collapsePlayer : expandPlayer}
+            className="player-ghost-button"
+            title={t(isImmersive ? 'Collapse player' : 'Expand Player')}
+            disabled={isFullscreenTransitioning}
+          >
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
+              <polyline points={isImmersive ? '6 9 12 15 18 9' : '18 15 12 9 6 15'} />
+            </svg>
+          </button>
+        )}
+      </div>
+    </>
+  );
 
   return (
     <div 
@@ -2378,7 +2283,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       onTouchStart={isImmersive ? revealImmersiveControls : undefined}
       onFocusCapture={isImmersive ? revealImmersiveControls : undefined}
       onKeyDown={event => {
-        if (event.key === 'Escape' && isSplitView && !isFullscreen && !isQualityOpen) closeSplitView();
+        if (event.key === 'Escape' && isSplitView && !isFullscreen && !hudShellRef.current?.querySelector(':popover-open')) closeSplitView();
       }}
     >
       {!isImmersive && (
@@ -2392,12 +2297,13 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
           pull={false}
           restHeight={148}
           tint={0.38}
-          blur={7}
+          blur={settingsOpen ? 3 : 7}
           optics={COMPACT_BAR_GLASS_OPTICS}
         />
       )}
       {/* Video element (Always rendered to avoid unmounting, styled relative to the player state) */}
       <video
+        key={nativeAudio ? 'native' : 'stream'}
         ref={videoRef}
         autoPlay
         playsInline
@@ -2405,13 +2311,13 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         preload="auto"
         className={`player-video ${isImmersive ? 'player-video--immersive' : 'player-video--compact'}`}
         tabIndex={0}
-        aria-label={t('{channel} live video', { channel: displayChannelName })}
-        onClick={isImmersive ? revealImmersiveControls : toggleExpanded}
+        aria-label={t(archive ? '{channel} archive video' : '{channel} live video', { channel: displayChannelName })}
+        onClick={isImmersive ? revealImmersiveControls : expandPlayer}
         onKeyDown={(event) => {
           if (event.key !== ' ' && event.key !== 'Enter') return;
           event.preventDefault();
           if (isImmersive) revealImmersiveControls();
-          else toggleExpanded();
+          else expandPlayer();
         }}
       />
 
@@ -2429,21 +2335,10 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
             onClose={closeSplitView} />
           <div className="split-view-pane">
             {secondChannel
-              ? <SecondaryLivePlayer channel={secondChannel} volume={volume} muted={!listenToSecond} />
+              ? <SecondaryLivePlayer normalizeVolume={normalizeVolume} channel={secondChannel} volume={volume} muted={!listenToSecond} />
               : <p className="split-view-placeholder">{t('Select second channel')}</p>}
           </div>
         </>
-      )}
-
-      {/* Video Placeholder in flex flow (only in compact mode to reserve space for absolute video element) */}
-      {!isImmersive && (
-        <button
-          type="button"
-          className="player-preview-spacer"
-          onClick={toggleExpanded}
-          title={t("Expand player inside app")}
-          aria-label={t('Expand {channel} player', { channel: displayChannelName })}
-        />
       )}
 
       {/* Buffering/Loading Indicator Overlay */}
@@ -2459,14 +2354,14 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
           </svg>
           {isImmersive && (
             <span style={{ fontSize: '13px', color: 'var(--text-primary)', fontWeight: 600 }}>
-              {bufferingText}
+              {t(bufferingText)}
             </span>
           )}
         </div>
       )}
 
       {/* Playback Stats Panel Overlay */}
-      {showStats && isImmersive && (
+      {showStats && (
         <div 
           className={`player-stats-panel ${!isImmersive ? 'player-stats-panel--compact' : ''}`}
           role="region"
@@ -2482,9 +2377,9 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
             </button>
           </div>
           <div className="player-stats-details">
-            <span>{t("Viewport / Frames")}</span><strong>{stats.resolution} {t("·")} {stats.fps} {t("·")} {stats.droppedFrames} {t("dropped")}</strong>
-            <span>{t("Current bitrate")}</span><strong>{stats.inputBitrate}</strong>
-            <span>{t("Codecs")}</span><strong>{stats.videoCodec} {t("/")} {stats.audioCodec}</strong>
+            <span>{t("Viewport / Frames")}</span><strong>{t(stats.resolution)} {t("·")} {t(stats.fps)} {t("·")} {stats.droppedFrames} {t("dropped")}</strong>
+            <span>{t("Current bitrate")}</span><strong>{t(stats.inputBitrate)}</strong>
+            <span>{t("Codecs")}</span><strong>{t(stats.videoCodec)} {t("/")} {t(stats.audioCodec)}</strong>
             <span>{t("Transferred")}</span><strong>{stats.readBytes}</strong>
           </div>
 
@@ -2494,7 +2389,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
               <div className="player-stats-speed-track" aria-hidden="true">
                 <i style={{ width: `${Math.min(100, (stats.connectionSpeedKbps / 25000) * 100)}%` }} />
               </div>
-              <strong>{stats.connectionSpeed}</strong>
+              <strong>{t(stats.connectionSpeed)}</strong>
             </div>
             <div className="player-stats-meter-row">
               <span>{t("Network activity")}</span>
@@ -2503,7 +2398,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                   <i key={`${index}-${sample}`} style={{ height: `${Math.max(3, (sample / networkHistoryPeak) * 100)}%` }} />
                 ))}
               </div>
-              <strong>{stats.networkActivity}</strong>
+              <strong>{t(stats.networkActivity)}</strong>
             </div>
             <div className="player-stats-meter-row">
               <span>{t("Buffer health")}</span>
@@ -2521,7 +2416,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         <div
           ref={hudShellRef}
           data-glass-host={isSplitView ? undefined : ''}
-          className={`hud-controls-shell ${areImmersiveControlsVisible ? 'hud-controls-shell--visible' : 'hud-controls-shell--hidden'} ${isTimeshiftOpen ? 'hud-controls-shell--timeshift' : ''}`}
+          className={`hud-controls-shell ${areImmersiveControlsVisible ? 'hud-controls-shell--visible' : 'hud-controls-shell--hidden'} ${isTimeshiftOpen || archive ? 'hud-controls-shell--timeshift' : ''}`}
           onTransitionEnd={(event) => {
             if (event.target === hudShellRef.current) {
               hudShellRef.current.dispatchEvent(new Event('glass-measure'));
@@ -2537,7 +2432,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
               disabled={prefersReducedTransparency}
               swell={false}
               pull={false}
-              restHeight={110}
+              restHeight={94}
               tint={isTimeshiftOpen ? 0.34 : 0.24}
               blur={isTimeshiftOpen ? 7 : 5}
               optics={HUD_GLASS_OPTICS}
@@ -2548,168 +2443,38 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
             data-glass-fallback={isSplitView ? undefined : ''}
             aria-hidden="true"
           />
-          {liveTimeshiftEnabled && (
-            <LiveTimeshiftControls
-              key={sessionId}
-              open={isTimeshiftOpen}
-              enabled={canControlPlayback}
-              timeline={liveTimeline}
-              available={liveTimelineAvailable}
-              onSeek={seekLivePlayback}
-              onGoLive={goLive}
-              onScrubStart={handleTimeshiftScrub}
-              onCollapseFocus={focusTransportAfterTimeshiftClose}
-            />
+          {windowForArchive && (
+            <div className="live-timeshift-tray live-timeshift-tray--open">
+              <ArchiveControls key={sessionId} duration={windowForArchive.duration} position={archivePosition} onSeek={seekArchive} />
+            </div>
           )}
+          {timeshiftControls}
           <div className="hud-controls-inner">
           {/* Left Section: Active Channel Details */}
-          <div className="hud-channel">
-            <div className="hud-title-row">
-              <h4 className="hud-title">
-                {displayChannelName}
-              </h4>
-              {renderQualitySelector('immersive')}
+          <div className="hud-details">
+            <div className="hud-channel">
+              <div className="hud-title-row">
+                <h4 className="hud-title" title={displayChannelName}>{displayChannelName}</h4>
+                {renderQualitySelector('immersive')}
+              </div>
             </div>
-          </div>
-
-          {/* Center Section: Core Media Buttons */}
-          <div className="hud-transport">
-            <button
-              onClick={onPrevChannel}
-              className="player-circle-button"
-              title={t("Previous channel")}
-            >
-              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
-                <polygon points="19 20 9 12 19 4 19 20" />
-                <line x1="5" y1="19" x2="5" y2="5" />
-              </svg>
-            </button>
-
-            {liveTimeshiftEnabled && (
-              <button
-                ref={rewindButtonRef}
-                type="button"
-                className="player-circle-button live-timeshift-rewind"
-                aria-label={rewindLabel}
-                title={rewindLabel}
-                disabled={!canRewindLive}
-                onClick={rewindLivePlayback}
-              >
-                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                  <path d="M4 9.5a8.5 8.5 0 1 1 1.2 8" />
-                  <path d="M4 4.5v5h5" />
-                  <path d="M8.5 11.4 9.8 10.5V16" strokeWidth="1.8" />
-                  <rect x="12.3" y="10.5" width="3.5" height="5.5" rx="1.75" strokeWidth="1.8" />
-                </svg>
-              </button>
+            {currentProgram && programmeTime && (
+              <div className="hud-programme" title={currentProgram.title}>
+                <strong>{currentProgram.title}</strong>
+                <div className="hud-programme-timeline">
+                  <time dateTime={currentProgram.startUtc}>{startTime}</time>
+                  <div className="player-progress" role="progressbar" aria-label={currentProgram.title}
+                    aria-valuenow={Math.round(currentProgress)} aria-valuetext={`${startTime} – ${endTime} · ${programmeTime}`}>
+                    <div className="player-progress-fill" style={{ width: `${currentProgress}%` }} />
+                  </div>
+                  <time dateTime={currentProgram.stopUtc}>{endTime}</time>
+                </div>
+                <span aria-hidden="true">{programmeTime}</span>
+              </div>
             )}
-
-            <button
-              onClick={onStop}
-              className="player-stop-button"
-              title={t("Stop playback")}
-            >
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor">
-                <rect x="4" y="4" width="16" height="16" rx="2" />
-              </svg>
-            </button>
-
-            <button
-              ref={playPauseButtonRef}
-              type="button"
-              className="player-circle-button"
-              aria-label={playPauseLabel}
-              title={playPauseLabel}
-              disabled={!canControlPlayback}
-              onClick={showPlayAction ? resumePlayback : pausePlayback}
-            >
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-                {showPlayAction ? <path d="M8 5v14l11-7z" /> : <path d="M7 5h4v14H7zm6 0h4v14h-4z" />}
-              </svg>
-            </button>
-
-            <button
-              onClick={onNextChannel}
-              className="player-circle-button"
-              title={t("Next channel")}
-            >
-              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
-                <polygon points="5 4 15 12 5 20 5 4" />
-                <line x1="19" y1="5" x2="19" y2="19" />
-              </svg>
-            </button>
-
           </div>
 
-          {/* Right Section: Volume & Fullscreen / PIP / HUD Controls */}
-          <div className="hud-utilities">
-            <div className="player-volume">
-              <button onClick={handleMuteToggle} className="player-ghost-button" title={t(volume === 0 ? 'Unmute' : 'Mute')}>
-                {volume === 0 ? (
-                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
-                    <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
-                    <line x1="23" y1="9" x2="17" y2="15" />
-                    <line x1="17" y1="9" x2="23" y2="15" />
-                  </svg>
-                ) : (
-                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
-                    <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
-                    <path d="M19.07 4.93a10 10 0 0 1 0 14.14M15.54 8.46a5 5 0 0 1 0 7.07" />
-                  </svg>
-                )}
-              </button>
-              <input
-                type="range"
-                min="0"
-                max="100"
-                value={volume}
-                aria-label={t("Playback volume")}
-                onChange={(e) => onVolumeChange(parseInt(e.target.value))}
-                className="player-range player-range--wide"
-                style={{ '--range-fill': `${volume}%` } as React.CSSProperties}
-              />
-            </div>
-
-            {renderMediaActions(15)}
-
-            <button onClick={() => setShowStats(current => {
-              const next = !current;
-              if (next) void window.electron.recordTelemetryFeatureEvent?.('stats-overlay-opened')?.catch(() => {});
-              return next;
-            })} className={`player-ghost-button ${showStats ? 'is-active' : ''}`} title={t("Playback statistics")}>
-              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
-                <line x1="18" y1="20" x2="18" y2="10" />
-                <line x1="12" y1="20" x2="12" y2="4" />
-                <line x1="6" y1="20" x2="6" y2="14" />
-              </svg>
-            </button>
-
-            {!isSplitView && renderSplitViewToggle()}
-            <button onClick={handlePipToggle} className="player-ghost-button" disabled={isSplitView} title={t("Picture-in-Picture")}>
-              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
-                <rect x="2" y="4" width="20" height="16" rx="2" ry="2" />
-                <rect x="13" y="11" width="7" height="7" rx="1" />
-              </svg>
-            </button>
-
-            <button onClick={handleFullscreenToggle} className="player-ghost-button" title={t(isFullscreen ? 'Exit fullscreen' : 'Fullscreen')} disabled={isFullscreenTransitioning} aria-busy={isFullscreenTransitioning}>
-              {isFullscreen ? (
-                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
-                  <path d="M4 14h6v6M20 10h-6V4M14 10l7-7M10 14l-7 7" />
-                </svg>
-              ) : (
-                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
-                  <path d="M8 3H5a2 2 0 0 0-2 2v3M21 8V5a2 2 0 0 0-2-2h-3M3 16v3a2 2 0 0 0 2 2h3M16 21h3a2 2 0 0 0 2-2v-3" />
-                </svg>
-              )}
-            </button>
-
-            {!isSplitView && <button onClick={toggleExpanded} className="player-ghost-button" title={t("Collapse player")}>
-              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
-                <polyline points="6 9 12 15 18 9" />
-              </svg>
-            </button>}
-          </div>
+          {playerControls}
           </div>
         </div>
       )}
@@ -2717,142 +2482,52 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       {/* Compact Mode Layout next to Video Canvas */}
       {!isImmersive && (
         <>
-          {/* Details Column */}
-          <div className="compact-details">
-            <div className="compact-title-row">
-              <span className="compact-channel">
-                {displayChannelName}
-              </span>
-              {renderQualitySelector('compact')}
-              <span className="compact-separator">{t("|")}</span>
-              <span className="compact-program">
-                {currentProgram ? currentProgram.title : 'No guide programme'}
-              </span>
-            </div>
-
-            {currentProgram && (
-              <div className="compact-progress-row">
-                <div className="player-progress">
-                  <div className="player-progress-fill" style={{ width: `${currentProgress}%` }} />
-                </div>
-                <span className="compact-time">
-                  {formatTime(currentProgram.startUtc)} {t("-")} {formatTime(currentProgram.stopUtc)}
-                </span>
-              </div>
-            )}
-
-            <div className={`compact-state ${isPlaying ? 'compact-state--connected' : ''}`}>
-              {compactPlaybackStateText({ isPlaying, bufferingText })}
-            </div>
-          </div>
-
-          {/* Compact Controls Column */}
-          <div className="compact-controls">
-            {/* Prev Channel */}
-            <button 
-              onClick={onPrevChannel}
-              className="player-circle-button player-circle-button--compact"
-              title={t("Previous channel")}
-            >
-              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
-                <polygon points="19 20 9 12 19 4 19 20" />
-                <line x1="5" y1="19" x2="5" y2="5" />
-              </svg>
-            </button>
-
-            {/* Stop Playback */}
-            <button 
-              onClick={onStop}
-              className="player-stop-button player-stop-button--compact"
-              title={t("Stop playback")}
-            >
-              <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor">
-                <rect x="4" y="4" width="16" height="16" rx="2" />
-              </svg>
-            </button>
-
-            {/* Next Channel */}
-            <button 
-              onClick={onNextChannel}
-              className="player-circle-button player-circle-button--compact"
-              title={t("Next channel")}
-            >
-              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
-                <polygon points="5 4 15 12 5 20 5 4" />
-                <line x1="19" y1="5" x2="19" y2="19" />
-              </svg>
-            </button>
-
-            <div className="player-divider" />
-
-            {/* Volume Control */}
-            <div className="player-volume">
-              <button 
-                onClick={handleMuteToggle}
-                className="player-ghost-button"
-                title={t(volume === 0 ? 'Unmute' : 'Mute')}
-              >
-                {volume === 0 ? (
-                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
-                    <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
-                    <line x1="23" y1="9" x2="17" y2="15" />
-                    <line x1="17" y1="9" x2="23" y2="15" />
-                  </svg>
-                ) : (
-                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
-                    <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
-                    <path d="M19.07 4.93a10 10 0 0 1 0 14.14M15.54 8.46a5 5 0 0 1 0 7.07" />
-                  </svg>
-                )}
-              </button>
-              <input 
-                type="range"
-                min="0"
-                max="100"
-                value={volume}
-                aria-label={t("Playback volume")}
-                onChange={(e) => onVolumeChange(parseInt(e.target.value))}
-                className="player-range player-range--compact"
-                style={{ '--range-fill': `${volume}%` } as React.CSSProperties}
+          {timeshiftControls}
+          <div className="compact-bar-inner">
+            <div className="compact-lead">
+              {/* Video Placeholder in flex flow (only in compact mode to reserve space for absolute video element) */}
+              <button
+                type="button"
+                className="player-preview-spacer"
+                onClick={expandPlayer}
+                title={t("Expand player inside app")}
+                aria-label={t('Expand {channel} player', { channel: displayChannelName })}
               />
+
+              {/* Details Column */}
+              <div className="compact-details">
+                <div className="compact-title-row">
+                  <span className="compact-channel" title={displayChannelName}>
+                    {displayChannelName}
+                  </span>
+                  {renderQualitySelector('compact')}
+                  <span className="compact-program-space">
+                    <span className="compact-program" title={currentProgram?.title}>
+                      {currentProgram ? currentProgram.title : t('No guide programme')}
+                    </span>
+                  </span>
+                </div>
+
+                {windowForArchive ? (
+                  <ArchiveControls key={sessionId} compact duration={windowForArchive.duration} position={archivePosition} onSeek={seekArchive} />
+                ) : currentProgram && (
+                  <div className="compact-progress-row">
+                    <div className="player-progress">
+                      <div className="player-progress-fill" style={{ width: `${currentProgress}%` }} />
+                    </div>
+                    <span className="compact-time">
+                      {startTime} {t("-")} {endTime}
+                    </span>
+                  </div>
+                )}
+
+                <div className={`compact-state ${isPlaying ? 'compact-state--connected' : ''}`}>
+                  {t(compactPlaybackStateText({ isPlaying, bufferingText }))}
+                </div>
+              </div>
             </div>
 
-            {/* PIP Toggle */}
-            <button 
-              onClick={handlePipToggle}
-              className="player-ghost-button"
-              title={t("Picture-in-Picture")}
-            >
-              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
-                <rect x="2" y="4" width="20" height="16" rx="2" ry="2" />
-                <rect x="13" y="11" width="7" height="7" rx="1" />
-              </svg>
-            </button>
-
-            {/* Fullscreen Toggle */}
-            <button 
-              onClick={handleFullscreenToggle}
-              className="player-ghost-button"
-              title={t("Fullscreen")}
-              disabled={isFullscreenTransitioning}
-              aria-busy={isFullscreenTransitioning}
-            >
-              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
-                <path d="M8 3H5a2 2 0 0 0-2 2v3M21 8V5a2 2 0 0 0-2-2h-3M3 16v3a2 2 0 0 0 2 2h3M16 21h3a2 2 0 0 0 2-2v-3" />
-              </svg>
-            </button>
-
-            {/* Expand Toggle */}
-            {renderSplitViewToggle()}
-            <button 
-              onClick={toggleExpanded}
-              className="player-ghost-button"
-              title={t("Expand Player")}
-            >
-              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
-                <polyline points="18 15 12 9 6 15" />
-              </svg>
-            </button>
+            {playerControls}
           </div>
         </>
       )}
@@ -2860,10 +2535,10 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       {playbackFailure && (
         <div className="player-error-panel" role="alert">
           <strong>{t(playbackFailure.message)}</strong>
-          <span>{t('{count} playback engines tried.', { count: playbackAttempts.length })}</span>
+          <span>{t('{count} playback attempts.', { count: playbackAttempts.length })}</span>
           <div>
             <button type="button" onClick={() => setRetryNonce(value => value + 1)}>{t("Retry")}</button>
-            {(channel.variants?.length || 0) > 1 && <button type="button" onClick={tryAnotherQuality}>{t("Try another quality")}</button>}
+            {!archive && (channel.variants?.length || 0) > 1 && <button type="button" onClick={tryAnotherQuality}>{t("Try another quality")}</button>}
             <button type="button" onClick={copyDiagnostics}>{t("Copy diagnostics")}</button>
             <button type="button" onClick={onNextChannel}>{t("Next channel")}</button>
           </div>

@@ -16,7 +16,7 @@ it('keeps application downloads and installs manual and uses trusted GitHub rele
     build?: { publish?: Array<{ provider?: string; owner?: string; repo?: string }> };
   };
 
-  assert.equal(packageJson.version, '1.3.1');
+  assert.equal(packageJson.version, '1.3.2');
   assert.ok(packageJson.dependencies?.['electron-updater']);
   assert.deepEqual(packageJson.build?.publish, [{ provider: 'github', owner: 'guirosmaninho', repo: 'freaky-iptv' }]);
   assert.match(mainSource, /autoDownload\s*=\s*false/);

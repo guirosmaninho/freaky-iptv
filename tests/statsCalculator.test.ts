@@ -27,6 +27,13 @@ describe('computeStats', () => {
     assert.equal(stats.topChannelsAllTime[0]?.name, 'RTP 1');
   });
 
+  it('ends the activity calendar on the requested local day, even for a partial week', () => {
+    const stats = computeStats([], { now: new Date(2026, 8, 30, 18) });
+    assert.equal(stats.heatmapCells[0].date.getDay(), 0);
+    assert.equal(stats.heatmapCells.at(-1)?.dateString, '2026-09-30');
+    assert.equal(Math.ceil(stats.heatmapCells.length / 7), 53);
+  });
+
   it('splits watch time across crossed hours', () => {
     const stats = computeStats([
       {

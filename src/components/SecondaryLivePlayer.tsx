@@ -1,3 +1,4 @@
+import { useVolumeNormalization } from '../hooks/useVolumeNormalization';
 import { useEffect, useRef, useState } from 'react';
 import { useI18n } from '../hooks/useI18n';
 import { getPlaybackStreamKind } from '../services/playbackStreamKind';
@@ -9,6 +10,7 @@ interface SecondaryLivePlayerProps {
   channel: Channel;
   volume: number;
   muted: boolean;
+  normalizeVolume?: boolean;
 }
 
 type PlaybackStatus = 'opening' | 'playing' | 'buffering' | 'manual' | 'error';
@@ -21,18 +23,20 @@ interface PlaybackView {
 
 const PLAYBACK_TIMEOUT_MS = 15_000;
 
-export function SecondaryLivePlayer({ channel, volume, muted }: SecondaryLivePlayerProps) {
+export function SecondaryLivePlayer({ channel, volume, muted, normalizeVolume = false }: SecondaryLivePlayerProps) {
   const { t } = useI18n();
   const videoRef = useRef<HTMLVideoElement>(null);
   const [attempt, setAttempt] = useState(0);
   const [view, setView] = useState<PlaybackView | null>(null);
   const sourceUrl = channel.streamUrl;
+  const nativeAudio = getPlaybackStreamKind(sourceUrl) === 'native';
+  useVolumeNormalization(videoRef, normalizeVolume, nativeAudio);
   const status = view?.sourceUrl === sourceUrl && view.attempt === attempt ? view.status : 'opening';
 
   useEffect(() => {
     const video = videoRef.current;
     if (video) video.volume = Math.max(0, Math.min(1, volume / 100));
-  }, [volume]);
+  }, [volume, nativeAudio]);
 
   useEffect(() => {
     const video = videoRef.current;
@@ -192,6 +196,7 @@ export function SecondaryLivePlayer({ channel, volume, muted }: SecondaryLivePla
     <section className="secondary-live-player" aria-label={t('Second player')}>
       <div className="secondary-live-player-stage">
         <video
+          key={nativeAudio ? 'native' : 'stream'}
           ref={videoRef}
           aria-label={t('{channel} live video', { channel: channel.name })}
           tabIndex={-1}

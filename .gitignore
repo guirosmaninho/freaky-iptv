@@ -31,16 +31,23 @@ System.Security.Cryptography.ProtectedData.dll
 
 # Packaging and test output
 build-resources/cat_icon.ico
+build-resources/cat_icon [0-9]*.ico
 build-resources/cat_icon.icns
 build-resources/cat_icon [0-9]*.icns
+build-resources/*.iconset/
 build/
 out/
 release/
+release-artifacts/
 release-verify*/
 test-results/
 playwright-report/
 artifacts/
 blob-report/
+.playwright-cli/
+*.dmg
+*.pkg
+*.app/
 *.zip
 *.7z
 *.rar
@@ -68,6 +75,9 @@ blob-report/
 *.der
 *.jks
 *.keystore
+*.p8
+*.mobileprovision
+*.provisionprofile
 
 # Local app data and user media
 cache/
@@ -92,11 +102,19 @@ captures/
 *.mpeg
 *.m2ts
 *.sqlite
+*.sqlite-shm
+*.sqlite-wal
+*.sqlite-journal
 *.sqlite3
+*.sqlite3-shm
+*.sqlite3-wal
+*.sqlite3-journal
 *.db
 *.db3
 *.db-shm
 *.db-wal
+*.db-journal
+website/telemetry-server/data/
 
 # Logs and editor files
 logs/
@@ -111,6 +129,7 @@ pnpm-debug.log*
 .fleet/
 .history/
 .DS_Store
+._*
 Thumbs.db
 Desktop.ini
 *.suo
@@ -135,6 +154,15 @@ Desktop.ini
 /.zcode
 /.taste-skill/
 /skills-lock.json
+.claude/
+.codex/
+.cursor/
+.gemini/
+.antigravity/
+.windsurf/
+CLAUDE.local.md
 
-output/layout/
-output/playwright/
+output/
+
+# Local engineering reports
+/docs/engineering-roadmap-report.md

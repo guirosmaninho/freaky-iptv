@@ -1,7 +1,3 @@
-.player-shell--compact .compact-controls > .split-view-toggle.player-ghost-button:not(:last-child) {
-  display: inline-flex;
-}
-
 .player-shell--split {
   display: grid;
   grid-template-areas: 'toolbar toolbar' 'primary companion' 'controls controls';
@@ -103,7 +99,13 @@
 @media (hover: hover) and (pointer: fine) {
   .player-shell--split .live-timeshift-button:hover:not(:disabled) { background: var(--ui-surface-hover); }
 }
-.player-shell--split .hud-channel { flex: 1 1 140px; }
+.player-shell--split .hud-details {
+  flex: 1 1 310px;
+  --text-primary: var(--ui-text-primary);
+  --text-secondary: var(--ui-text-secondary);
+}
+.player-shell--split .hud-programme { color: var(--ui-text-secondary); }
+.player-shell--split .hud-programme .player-progress { background: var(--ui-border); }
 .player-shell--split .hud-utilities { min-width: 0; margin-inline-start: auto; flex-wrap: wrap; }
 
 .player-shell--split > :is(.player-loading--immersive, .player-error-panel) {

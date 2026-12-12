@@ -27,8 +27,8 @@ async function seedLargePlaylist() {
   }));
   const programs = channels.flatMap(channel => [0, 1].map(slot => ({
     channelId: channel.id, title: channel.id === 'navigation-399' ? (slot ? 'Próxima emissão' : 'Notícias do Atlântico') : `${slot ? 'Next' : 'Current'} ${channel.name}`, subTitle: '', description: '', category: '', iconUrl: '',
-    startUtc: new Date(now + (slot ? 60 : -60) * 60000).toISOString(),
-    stopUtc: new Date(now + (slot ? 120 : channel.id === 'navigation-398' ? 70 : 60) * 60000).toISOString(), rawStart: '', rawStop: ''
+    startUtc: new Date(now + (slot ? channel.id === 'navigation-1' ? 5 : 60 : -60) * 60000).toISOString(),
+    stopUtc: new Date(now + (slot ? 120 : channel.id === 'navigation-398' ? 70 : channel.id === 'navigation-1' ? 5 : 60) * 60000).toISOString(), rawStart: '', rawStop: ''
   })));
   const cache = {
     schemaVersion: 1, playlistUrlHash: createHash('sha256').update(playlistUrl).digest('hex').slice(0, 16),
@@ -162,8 +162,35 @@ test('activates reminders with the keyboard without starting playback and retain
   await expect(play).toBeFocused();
   await expect.poll(() => page.locator('.tv-guide-row').count()).toBeLessThan(20);
   await play.press('Tab');
-  await expect(page.getByRole('button', { name: 'Set reminder for Current Channel 000', exact: true })).toBeFocused();
+  await expect(page.getByRole('button', { name: 'Set reminder for Current Channel 000', exact: true })).toHaveCount(0);
+  await expect(reminder).toBeFocused();
   await expect(page.locator('.player-shell')).toHaveCount(0);
+});
+
+test('alerts once for a programme five minutes away with a ten-minute lead', async () => {
+  // Avoid posting native system notifications from automated tests.
+  await app.evaluate(({ Notification }) => {
+    const original = Notification.isSupported;
+    Notification.isSupported = () => false;
+    globalThis.restoreNotifications = () => { Notification.isSupported = original; };
+  });
+  try {
+    await page.locator('.tv-guide-scroll').evaluate(element => { element.scrollTop = 0; element.dispatchEvent(new Event('scroll')); });
+    await page.getByRole('combobox', { name: 'Reminder', exact: true }).selectOption('10');
+    await page.getByRole('button', { name: 'Set reminder for Next Channel 001', exact: true }).click();
+    const notification = page.locator('.reminder-notification');
+    await expect(notification).toContainText('Next Channel 001');
+    await expect(notification.getByRole('button', { name: 'Open channel' })).toBeVisible();
+    await notification.getByRole('button', { name: 'Close', exact: true }).click();
+    const stored = await page.evaluate(() => window.electron.loadReminders());
+    expect(stored.find(entry => entry.channelId === 'navigation-1')?.notifiedAtUtc).toBeTruthy();
+    await expect(notification).toHaveCount(0);
+    await page.getByRole('button', { name: 'Remove reminder for Next Channel 001', exact: true }).click();
+    await expect(page.getByRole('button', { name: 'Set reminder for Next Channel 001', exact: true })).toBeVisible();
+    await expect(page.locator('.player-shell')).toHaveCount(0);
+  } finally {
+    await app.evaluate(() => { globalThis.restoreNotifications(); delete globalThis.restoreNotifications; });
+  }
 });
 
 test('saves Portuguese, checks compact layouts and restores the saved theme', async () => {
@@ -266,4 +293,69 @@ test('confirms discarding settings and clearing the cache', async () => {
   });
   await page.getByRole('button', { name: 'Privacy', exact: true }).click();
   await page.getByRole('button', { name: 'Clear cache' }).click();
+});
+
+test('a failed guide refresh shows the last valid schedule and retries only XMLTV', async () => {
+  const epgUrl = 'https://navigation.example.test/guide.xml';
+  const epgUrlHash = createHash('sha256').update(epgUrl).digest('hex').slice(0, 16);
+  const now = Date.now();
+  const lastSuccess = new Date(now - 30 * 3600000).toISOString();
+  const stamp = time => new Date(time).toISOString().slice(0, 19).replace(/\D/g, '') + ' +0000';
+  const xml = `<tv><programme channel="navigation-0" start="${stamp(now - 600000)}" stop="${stamp(now + 600000)}"><title>Fresh news</title></programme></tv>`;
+  await app.evaluate(({ ipcMain }, { epgUrl, xml }) => {
+    let calls = 0;
+    ipcMain.removeHandler('download-url-text');
+    ipcMain.handle('download-url-text', (_event, url) => {
+      if (url !== epgUrl) throw new Error('Unexpected refresh');
+      return ++calls === 1 ? '<tv>' : xml;
+    });
+  }, { epgUrl, xml });
+  await page.evaluate(async ({ epgUrl, epgUrlHash, lastSuccess }) => {
+    const current = await window.electron.loadSettings();
+    const cache = await window.electron.loadCache();
+    if (!await window.electron.saveSettings({ ...current, epgUrl, autoRefreshHours: 24 })) throw new Error('Failed to prepare guide');
+    if (!await window.electron.saveCache({ ...cache, epgUrlHash, guideUpdatedAtUtc: lastSuccess })) throw new Error('Failed to prepare guide cache');
+  }, { epgUrl, epgUrlHash, lastSuccess });
+  await page.reload();
+  await page.getByRole('button', { name: 'TV Guide', exact: true }).click();
+  await expect(page.locator('.guide-refresh-notice')).toContainText('Showing the guide saved on');
+  await expect(page.getByText('Current Channel 000', { exact: true })).toBeVisible();
+  expect(await page.evaluate(async () => (await window.electron.loadCache()).guideUpdatedAtUtc)).toBe(lastSuccess);
+  await page.getByRole('button', { name: 'Retry guide' }).click();
+  await expect(page.getByText('Fresh news', { exact: true })).toBeVisible();
+  await expect(page.locator('.guide-refresh-notice')).toHaveCount(0);
+});
+
+test('a notification opens its original playlist when another source is active', async () => {
+  const playlistUrl = 'https://other.invalid/example.m3u';
+  const channelId = 'other:navigation-0';
+  const snapshot = {
+    schemaVersion: 1, parserVersion: 'react-ts-v1', savedAtUtc: new Date().toISOString(),
+    playlistUrlHash: createHash('sha256').update(playlistUrl).digest('hex').slice(0, 16),
+    epgUrlHash: '', epgChannelDisplayNames: {}, epgNormalizedNameMap: {}, programs: [],
+    channels: [{
+      id: channelId, tvgId: 'navigation-0', name: 'Other channel', groupTitle: 'General',
+      streamUrl: 'http://127.0.0.1:1/unavailable', logoUrl: '', attributes: {}, duration: -1
+    }]
+  };
+  await page.evaluate(async ({ playlistUrl, snapshot }) => {
+    const current = await window.electron.loadSettings();
+    const next = { ...current, playlists: [...current.playlists, { id: 'other', name: 'Other', playlistUrl, epgUrl: '' }] };
+    if (!await window.electron.saveSettings(next)) throw new Error('Failed to prepare playlists');
+    if (!await window.electron.saveCache(snapshot, 'other')) throw new Error('Failed to prepare cache');
+  }, { playlistUrl, snapshot });
+  await page.reload();
+  await expect(page.locator('.home-greeting-hero')).toBeVisible();
+  expect(await page.evaluate(async () => (await window.electron.loadSettings()).activePlaylistId)).toBe('legacy');
+  await app.evaluate(({ BrowserWindow }, id) => {
+    BrowserWindow.getAllWindows()[0].webContents.send('reminder-notification', {
+      channelId: id, id: 'other-reminder', programmeTitle: 'Other news',
+      programmeStartUtc: new Date(Date.now() + 300000).toISOString(), leadMinutes: 10, openChannel: true
+    });
+  }, channelId);
+  await expect.poll(() => page.evaluate(async () => {
+    const { activePlaylistId, lastPlayedChannelId } = await window.electron.loadSettings();
+    return [activePlaylistId, lastPlayedChannelId];
+  })).toEqual(['other', channelId]);
+  await expect(page.locator('.player-shell')).toBeVisible();
 });

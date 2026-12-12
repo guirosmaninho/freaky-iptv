@@ -1,3 +1,4 @@
+import { sha256Short } from './utils';
 import type { AppSettings, PlaylistSource } from '../types';
 
 export const LEGACY_PLAYLIST_ID = 'legacy';
@@ -43,4 +44,19 @@ export function rememberPlaylistChannel(recents: string[], channelId: string): s
   return [channelId, ...recents.filter(id => id !== channelId && (
     !channelBelongsToPlaylist(id, playlistId) || count++ < 24
   ))];
+}
+
+// A source identifier for cache invalidation only. It never goes to the network.
+export function normalizeXtreamSource(source: PlaylistSource): PlaylistSource {
+  const serverUrl = (source.serverUrl || '').trim().replace(/\/+$/, '');
+  const username = (source.username || '').trim();
+  const password = source.password || '';
+  const container = source.container || 'ts';
+  const epgOverride = source.epgOverride?.trim() || '';
+  const identity = sha256Short(JSON.stringify([source.id, serverUrl, username, password, container]));
+  return {
+    ...source, type: 'xtream', serverUrl, username, password, container, epgOverride,
+    playlistUrl: 'https://xtream.invalid/' + identity,
+    epgUrl: epgOverride || serverUrl + '/xmltv.php?' + new URLSearchParams({ username, password })
+  };
 }

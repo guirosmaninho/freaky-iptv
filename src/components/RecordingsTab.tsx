@@ -2,6 +2,7 @@ import { useI18n } from '../hooks/useI18n';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { buildRecordingMediaMetadata, mediaSessionCoordinator } from '../services/mediaSession';
 import { renderInitialsArtwork, resolveRecordingMediaArtwork } from '../services/mediaSessionArtwork';
+import { recordingPosition, saveRecordingPosition, updateRecordingIdentity } from '../services/resume';
 import type { RecordingEntry } from '../types';
 
 const formatBytes = (bytes: number, locale: string) => new Intl.NumberFormat(locale, { notation: 'compact', style: 'unit', unit: 'megabyte', maximumFractionDigits: 1 }).format(bytes / (1024 * 1024));
@@ -64,7 +65,13 @@ const RecordingThumbnail: React.FC<{ entry: RecordingEntry }> = ({ entry }) => {
   );
 };
 
-export const RecordingsTab: React.FC<{ onBrowseChannels: () => void }> = ({ onBrowseChannels }) => {
+interface RecordingsTabProps {
+  onBrowseChannels: () => void;
+  resumeRecordingId?: string;
+  onResumeHandled?: () => void;
+}
+
+export const RecordingsTab: React.FC<RecordingsTabProps> = ({ onBrowseChannels, resumeRecordingId, onResumeHandled }) => {
   const { t, locale } = useI18n();
   const [recordings, setRecordings] = useState<RecordingEntry[]>([]);
   const [message, setMessage] = useState('');
@@ -73,6 +80,8 @@ export const RecordingsTab: React.FC<{ onBrowseChannels: () => void }> = ({ onBr
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [playbackUrl, setPlaybackUrl] = useState('');
   const [usingCompatibilityPlayer, setUsingCompatibilityPlayer] = useState(false);
+  const [compatibilityOffset, setCompatibilityOffset] = useState(0);
+  const request = useRef(0);
   const [opening, setOpening] = useState(false);
   const recordingVideoRef = useRef<HTMLVideoElement>(null);
   const mediaSessionRequestRef = useRef(0);
@@ -83,6 +92,7 @@ export const RecordingsTab: React.FC<{ onBrowseChannels: () => void }> = ({ onBr
   }, []);
 
   const closeRecording = useCallback(() => {
+    request.current += 1;
     clearRecordingMediaSession();
     setExpandedId(null);
     setPlaying(null);
@@ -134,6 +144,7 @@ export const RecordingsTab: React.FC<{ onBrowseChannels: () => void }> = ({ onBr
   }, [closeRecording, t]);
 
   useEffect(() => () => {
+    request.current += 1;
     clearRecordingMediaSession();
   }, [clearRecordingMediaSession]);
 
@@ -163,20 +174,24 @@ export const RecordingsTab: React.FC<{ onBrowseChannels: () => void }> = ({ onBr
     void window.electron.listRecordings().then(setRecordings).catch(() => {});
   }), []);
 
-  const openRecording = async (entry: RecordingEntry) => {
+  const openRecording = useCallback(async (entry: RecordingEntry) => {
     if (expandedId === entry.id && playing?.id === entry.id) {
       closeRecording();
       return;
     }
 
+    const token = ++request.current;
     clearRecordingMediaSession();
+    setCompatibilityOffset(0);
     setExpandedId(entry.id);
     setPlaying(null);
     setPlaybackUrl('');
     setUsingCompatibilityPlayer(false);
     setOpening(true);
     setMessage('');
-    const result = await window.electron.getRecordingPlaybackUrl(entry.id);
+    const result = await window.electron.getRecordingPlaybackUrl(entry.id)
+      .catch(() => ({ ok: false, error: 'Unable to open the recording.', url: undefined }));
+    if (token !== request.current) return;
     setOpening(false);
     if (!result.ok || !result.url) {
       setExpandedId(null);
@@ -186,19 +201,41 @@ export const RecordingsTab: React.FC<{ onBrowseChannels: () => void }> = ({ onBr
     setPlaying(entry);
     setPlaybackUrl(result.url);
     setUsingCompatibilityPlayer(false);
-  };
+  }, [clearRecordingMediaSession, closeRecording, expandedId, playing]);
+
+  useEffect(() => {
+    if (!resumeRecordingId || loading) return;
+    let active = true;
+    queueMicrotask(() => {
+      if (!active) return;
+      const entry = recordings.find(item => item.id === resumeRecordingId && item.status === 'ready');
+      onResumeHandled?.();
+      if (entry) void openRecording(entry);
+      else setMessage('Unable to open the recording.');
+    });
+    return () => { active = false; };
+  }, [loading, recordings, resumeRecordingId, onResumeHandled, openRecording]);
+
+  useEffect(() => {
+    if (playing) recordingVideoRef.current?.scrollIntoView({ block: 'nearest' });
+  }, [playing]);
 
   const startCompatibilityPlayer = async () => {
-    if (!playing || usingCompatibilityPlayer) return;
+    if (!playing || usingCompatibilityPlayer || opening) return;
+    const token = ++request.current;
+    const offset = recordingVideoRef.current?.currentTime || recordingPosition(playing);
     setOpening(true);
     setMessage('Preparing compatibility player…');
-    const result = await window.electron.startRecordingPlayback(playing.id);
+    const result = await window.electron.startRecordingPlayback(playing.id, offset)
+      .catch(() => ({ ok: false, error: 'Unable to convert this recording for playback.', url: undefined }));
+    if (token !== request.current) return;
     setOpening(false);
     if (!result.ok || !result.url) {
       setMessage(result.error || 'Unable to convert this recording for playback.');
       return;
     }
     setPlaybackUrl(result.url);
+    setCompatibilityOffset(offset);
     setUsingCompatibilityPlayer(true);
     setMessage('');
   };
@@ -208,14 +245,22 @@ export const RecordingsTab: React.FC<{ onBrowseChannels: () => void }> = ({ onBr
     if (!requested) return;
     const result = await window.electron.renameRecording({ id: entry.id, name: requested });
     setMessage(result.ok ? 'Recording renamed.' : result.error || 'Unable to rename the recording.');
-    if (result.ok) await refresh();
+    if (result.ok) {
+      if (playing?.id === entry.id) closeRecording();
+      updateRecordingIdentity(entry, result.id);
+      await refresh();
+    }
   };
 
   const remove = async (entry: RecordingEntry) => {
     if (!window.confirm(t('Move “{name}” to Trash?', { name: entry.name }))) return;
     const result = await window.electron.deleteRecording(entry.id);
     setMessage(result.ok ? 'Recording moved to Trash.' : result.error || 'Unable to delete the recording.');
-    if (result.ok) await refresh();
+    if (result.ok) {
+      if (playing?.id === entry.id) closeRecording();
+      updateRecordingIdentity(entry);
+      await refresh();
+    }
   };
 
   const totalBytes = recordings.reduce((total, entry) => total + entry.bytes, 0);
@@ -283,9 +328,21 @@ export const RecordingsTab: React.FC<{ onBrowseChannels: () => void }> = ({ onBr
                       autoPlay
                       playsInline
                       className="recording-player-video"
+                      onLoadedMetadata={({ currentTarget: video }) => {
+                        if (usingCompatibilityPlayer) return;
+                        const seconds = recordingPosition(playing);
+                        if (seconds > 0 && seconds < video.duration) video.currentTime = seconds;
+                      }}
+                      onTimeUpdate={({ currentTarget: video }) => {
+                        if (video.readyState < 2 || video.seeking || video.ended) return;
+                        saveRecordingPosition(playing, compatibilityOffset + video.currentTime, compatibilityOffset + video.duration);
+                      }}
                       onPlaying={() => publishRecordingMediaSession(playing)}
                       onPause={() => mediaSessionCoordinator.updatePlaybackState('recording', 'paused')}
-                      onEnded={() => mediaSessionCoordinator.updatePlaybackState('recording', 'none')}
+                      onEnded={() => {
+                        updateRecordingIdentity(playing);
+                        mediaSessionCoordinator.updatePlaybackState('recording', 'none');
+                      }}
                       onError={() => {
                         if (usingCompatibilityPlayer) {
                           setMessage('The compatibility player could not open this recording.');

@@ -20,6 +20,7 @@ function historyNumber(item, camelCaseKey, pascalCaseKey) {
 
 function normalizeHistoryItem(item) {
   return {
+    ...(item.isArchive === true && { isArchive: true }),
     sessionId: historyValue(item, 'sessionId', 'SessionId', ''),
     channelId: historyValue(item, 'channelId', 'ChannelId', ''),
     canonicalChannelId: historyValue(item, 'canonicalChannelId', 'CanonicalChannelId', ''),

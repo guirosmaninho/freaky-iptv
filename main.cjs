@@ -3,6 +3,11 @@ const { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, net: 
 if (process.env.FREAKYIPTV_E2E === '1') {
   app.disableHardwareAcceleration();
 }
+const IS_HIDDEN_E2E = process.env.FREAKYIPTV_E2E === '1' && process.env.FREAKYIPTV_E2E_VISIBLE !== '1';
+if (IS_HIDDEN_E2E && process.platform === 'darwin') {
+  app.dock?.hide();
+  app.setActivationPolicy?.('accessory');
+}
 app.commandLine.appendSwitch('enable-features', 'PlatformHEVCDecoderSupport');
 // Disable Chromium autoplay restrictions to prevent playback stalling on boot/channel change
 app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
@@ -20,10 +25,12 @@ const http = require('http');
 const https = require('https');
 const dns = require('dns');
 const zlib = require('zlib');
-const { execSync, spawn, spawnSync } = require('child_process');
+const { spawn, spawnSync } = require('child_process');
 const { fileURLToPath, pathToFileURL } = require('url');
 const { autoUpdater } = require('electron-updater');
 const { normalizeHistoryList } = require('./historyStorage.cjs');
+const { testXtream, loadXtream, archiveUrl } = require('./electron/xtreamClient.cjs');
+const { createSecretStorage } = require('./electron/secretStorage.cjs');
 const { decryptBackup, encryptBackup, mergeImportedData, validateBackupPassword } = require('./electron/backupCore.cjs');
 const { applyLegacyPlaylistEdit, decodePlaylistSettings, encodePlaylistSettings, isPlaylistId, validatePlaylistSettings } = require('./electron/playlistProfiles.cjs');
 const { getDiscordIpcPaths } = require('./electron/discordRpcCore.cjs');
@@ -31,11 +38,13 @@ const { assertWritableDirectory, clampCaptureBounds, createUniqueMediaPath, deco
 const { createPortableReplacementPlan, isSafePortableExecutablePath } = require('./electron/portableUpdate.cjs');
 const { createFileSnapshot, migrateLegacyData, restoreFileSnapshot } = require('./electron/storageCore.cjs');
 const { createDataStore } = require('./electron/dataStore.cjs');
-const { createTaskQueue } = require('./electron/taskQueue.cjs');
+const { createRecordingLibrary } = require('./electron/recordingLibrary.cjs');
+const { createRecordingPlayback } = require('./electron/recordingPlayback.cjs');
 const { openStreamingHttpRequest } = require('./electron/streamingHttpCore.cjs');
+const { startNativeProxyInput } = require('./electron/nativeProxyInput.cjs');
 const { compareVersions, getInstalledReleaseNotesState, isTrustedGithubAssetUrl, isTrustedGithubRedirectUrl, PROJECT_OWNER, PROJECT_REPOSITORY, selectInstalledReleaseNotes, selectReleaseCandidate } = require('./electron/updateCore.cjs');
 const { getFfmpegProbeArgs, getFfmpegProxyModes, getNativeRuntimeDirectory, getNextFfmpegProxyMode, resolvePlatformDirectories } = require('./electron/platformCore.cjs');
-const { DEFAULT_TELEMETRY_BASE_URL, PRIVACY_POLICY_URL, createTelemetryController } = require('./electron/telemetryCore.cjs');
+const { DEFAULT_TELEMETRY_BASE_URL, PRIVACY_POLICY_URL, sanitizeCrashText, createTelemetryController } = require('./electron/telemetryCore.cjs');
 
 // Keep all application-owned state under the platform's standard application
 // data directory. Tests can isolate this with FREAKYIPTV_DATA_DIR.
@@ -70,8 +79,6 @@ const MAX_DISCORD_ASSET_LENGTH = 256;
 const MAX_PNG_BYTES = 16 * 1024 * 1024;
 const MAX_MEDIA_ARTWORK_BYTES = 2 * 1024 * 1024;
 const MEDIA_ARTWORK_TIMEOUT_MS = 6000;
-const MAX_RECORDING_THUMBNAIL_BYTES = 4 * 1024 * 1024;
-const queueThumbnail = createTaskQueue(2);
 const MAX_UPDATE_DOWNLOAD_BYTES = 2 * 1024 * 1024 * 1024;
 const UPDATE_CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000;
 const PROJECT_URL = 'https://github.com/guirosmaninho/freaky-iptv';
@@ -143,7 +150,7 @@ function applyTelemetrySettings(settings) {
 }
 
 process.on('uncaughtException', (error) => {
-  console.error('Uncaught exception in main process:', error);
+  console.error('Uncaught exception in main process.');
   void telemetryController.recordCrash({
     kind: 'main-uncaught',
     name: error?.name || 'Error',
@@ -153,7 +160,7 @@ process.on('uncaughtException', (error) => {
 });
 
 process.on('unhandledRejection', (reason) => {
-  console.error('Unhandled rejection in main process:', reason);
+  console.error('Unhandled rejection in main process.');
   const error = reason instanceof Error ? reason : new Error(String(reason || 'Unhandled rejection'));
   void telemetryController.recordCrash({
     kind: 'main-rejection',
@@ -182,108 +189,47 @@ let lastActiveChannelStartTime = null;
 let lastActiveChannelLogoUrl = null;
 let lastActiveChannelProgramTitle = null;
 
-// Safe Encryption Key Derivation for legacy Windows fallback values only.
-let encryptionKey = null;
-function getEncryptionKey() {
-  if (process.platform !== 'win32') {
-    throw new Error('The legacy Windows fallback encryption is unavailable on this platform.');
-  }
-  if (encryptionKey) return encryptionKey;
-  try {
-    let machineGuid = '';
-    try {
-      const output = execSync('reg query HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Cryptography /v MachineGuid', { encoding: 'utf8' });
-      const match = output.match(/MachineGuid\s+REG_SZ\s+(\S+)/);
-      if (match && match[1]) {
-        machineGuid = match[1].trim();
-      }
-    } catch (e) {
-      machineGuid = process.env.COMPUTERNAME || 'NebulaDefaultMachineGuid';
-    }
-
+// Read-only compatibility with the key derivation used by early Windows builds.
+let legacyEncryptionKey;
+function decryptLegacyAes(value) {
+  if (!legacyEncryptionKey) {
+    const query = spawnSync('reg.exe', ['query', 'HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Cryptography', '/v', 'MachineGuid'], {
+      encoding: 'utf8', windowsHide: true, timeout: 5000
+    });
+    const machineGuid = query.status === 0
+      ? (query.stdout.match(/MachineGuid\s+REG_SZ\s+(\S+)/)?.[1] ?? '')
+      : (process.env.COMPUTERNAME || 'NebulaDefaultMachineGuid');
     const username = process.env.USERNAME || 'NebulaUser';
     const salt = crypto.scryptSync(username, 'NebulaSalt', 16);
-    // Derive a 256-bit key from machine GUID and username
-    encryptionKey = crypto.pbkdf2Sync(machineGuid + '_' + username, salt, 10000, 32, 'sha256');
-    return encryptionKey;
-  } catch (err) {
-    // Fail closed: a hard-coded key would make the "encryption" equivalent to
-    // plaintext and could silently corrupt future reads.
-    encryptionKey = null;
-    throw new Error('Failed to derive the legacy encryption key: ' + (err && err.message));
+    legacyEncryptionKey = crypto.pbkdf2Sync(machineGuid + '_' + username, salt, 10000, 32, 'sha256');
   }
+  const [, iv, ciphertext] = value.split(':');
+  const decipher = crypto.createDecipheriv('aes-256-cbc', legacyEncryptionKey, Buffer.from(iv, 'hex'));
+  return decipher.update(ciphertext, 'base64', 'utf8') + decipher.final('utf8');
 }
 
-// Encrypt new settings with Electron's OS-backed credential storage. Legacy
-// DPAPI/AES values remain readable below so existing users are migrated on save.
-function encrypt(text) {
-  if (!text) return '';
-  if (!safeStorage.isEncryptionAvailable()) {
-    throw new Error('OS-backed encryption is not available.');
-  }
-  return `safeStorage:${safeStorage.encryptString(text).toString('base64')}`;
-}
-
-// Decrypt current and legacy settings formats.
-function decrypt(base64Text) {
-  if (!base64Text) return '';
-
-  if (base64Text.startsWith('safeStorage:')) {
-    try {
-      return safeStorage.decryptString(Buffer.from(base64Text.slice('safeStorage:'.length), 'base64'));
-    } catch (error) {
-      console.error('Failed to decrypt OS-protected settings:', error);
-      return '';
-    }
-  }
-  
-  // The fallback scheme was used only by old Windows releases. New values are
-  // always stored through Electron safeStorage (Keychain on macOS).
-  if (base64Text.startsWith('fallback:')) {
-    if (process.platform !== 'win32') return '';
-    try {
-      const parts = base64Text.split(':');
-      const iv = Buffer.from(parts[1], 'hex');
-      const encryptedText = parts[2];
-      const decipher = crypto.createDecipheriv('aes-256-cbc', getEncryptionKey(), iv);
-      let decrypted = decipher.update(encryptedText, 'base64', 'utf8');
-      decrypted += decipher.final('utf8');
-      return decrypted;
-    } catch (fallbackErr) {
-      console.error('Crypto fallback decryption failed:', fallbackErr);
-      // Never return the ciphertext: callers would treat the encrypted blob as
-      // plaintext and the resulting invalid URL would block future saves.
-      return '';
-    }
-  }
-
-  if (process.platform !== 'win32') {
-    // A raw URL can come from an old, unencrypted settings file. DPAPI values
-    // cannot be decrypted outside Windows and must instead be restored through
-    // the password-encrypted backup flow.
-    return /^https?:\/\//i.test(base64Text) ? base64Text : '';
-  }
-
-  try {
+const secretStorage = createSecretStorage({
+  safeStorage,
+  platform: process.platform,
+  decryptLegacyAes,
+  unprotectDpapi(value) {
     const helperPath = getNativeRuntimePath('dpapi', 'dpapi-helper.exe');
-    if (fs.existsSync(helperPath)) {
-      const result = spawnSync(helperPath, ['unprotect', base64Text], { encoding: 'utf8' });
-      if (result.status === 0 && result.stdout) {
-        return result.stdout.trim();
-      }
-    }
-    throw new Error('DPAPI helper not found or failed');
-  } catch (err) {
-    console.warn('DPAPI decryption failed, trying fallback crypto decrypt (in case key format matches):', err.message || err);
-    return base64Text;
+    const result = spawnSync(helperPath, ['unprotect'], {
+      input: value, encoding: 'utf8', windowsHide: true, timeout: 10_000
+    });
+    if (result.status !== 0 || !result.stdout) throw new Error('Legacy credential unavailable.');
+    return result.stdout;
   }
-}
+});
 
-// Atomic file writing
 function writeJsonAtomic(filePath, data) {
-  const tempPath = filePath + '.tmp';
-  fs.writeFileSync(tempPath, JSON.stringify(data, null, 2), 'utf8');
-  fs.renameSync(tempPath, filePath);
+  const tempPath = filePath + '.' + crypto.randomUUID() + '.tmp';
+  try {
+    fs.writeFileSync(tempPath, JSON.stringify(data, null, 2), { encoding: 'utf8', mode: 0o600, flag: 'wx' });
+    fs.renameSync(tempPath, filePath);
+  } finally {
+    fs.rmSync(tempPath, { force: true });
+  }
 }
 
 function normalizeOpenedReviewIds(values) {
@@ -302,7 +248,7 @@ function normalizeOpenedReviewIds(values) {
 function serializeSettingsForDisk(settings) {
   return {
     SettingsRevision: Number.isSafeInteger(settings.settingsRevision) ? settings.settingsRevision : 0,
-    ...encodePlaylistSettings(settings, encrypt),
+    ...encodePlaylistSettings(settings, secretStorage.encrypt),
     LastPlayedChannelId: settings.lastPlayedChannelId || '',
     FavoriteChannelIds: settings.favoriteChannelIds || [],
     RecentlyViewedChannelIds: settings.recentlyViewedChannelIds || [],
@@ -310,6 +256,10 @@ function serializeSettingsForDisk(settings) {
     QualityMappings: settings.qualityMappings || null,
     AutoRefreshHours: settings.autoRefreshHours,
     AutoplayLastChannel: settings.autoplayLastChannel,
+    AutoQuality: settings.autoQuality !== false,
+    SmartEngine: settings.smartEngine !== false,
+    AutoReconnect: settings.autoReconnect !== false,
+    NormalizeVolume: settings.normalizeVolume === true,
     LiveTimeshiftEnabled: settings.liveTimeshiftEnabled !== false,
     HistoryRetentionDays: settings.historyRetentionDays,
     DiscordRpcEnabled: settings.discordRpcEnabled !== undefined ? settings.discordRpcEnabled : true,
@@ -333,47 +283,53 @@ function serializeSettingsForDisk(settings) {
 function saveSettingsToFile(settings) {
   validateSettingsPayload(settings);
   writeJsonAtomic(SETTINGS_FILE, serializeSettingsForDisk(settings));
+  recordingLibrary.onDirectoryChanged(settings.recordingDirectory || DEFAULT_RECORDING_DIR);
 }
 
-// IPC Handlers
+function defaultSettings() {
+  return {
+    ...decodePlaylistSettings({}, secretStorage.decrypt),
+    favoriteChannelIds: [],
+    recentlyViewedChannelIds: [],
+    volume: 80,
+    qualityMappings: null,
+    autoRefreshHours: 4,
+    autoplayLastChannel: true,
+    liveTimeshiftEnabled: true,
+    historyRetentionDays: 365,
+    discordRpcEnabled: true,
+    discordShowChannel: true,
+    discordShowProgram: true,
+    discordShowArtwork: true,
+    discordClientId: '1514411481259577364',
+    appearance: 'system',
+    language: 'system',
+    recordingDirectory: DEFAULT_RECORDING_DIR,
+    recordingMode: 'source-mkv',
+    openedReviewIds: [],
+    dismissedReviewIds: [],
+    telemetryConsent: 'undecided',
+    telemetryEnabled: false,
+    crashReportsEnabled: false
+  };
+}
+
 function loadSettingsFromFile() {
-  if (!fs.existsSync(SETTINGS_FILE)) {
-    return {
-      ...decodePlaylistSettings({}, decrypt),
-      favoriteChannelIds: [],
-      recentlyViewedChannelIds: [],
-      volume: 80,
-      qualityMappings: null,
-      autoRefreshHours: 4,
-      autoplayLastChannel: true,
-      liveTimeshiftEnabled: true,
-      historyRetentionDays: 365,
-      discordRpcEnabled: true,
-      discordShowChannel: true,
-      discordShowProgram: true,
-      discordShowArtwork: true,
-      discordClientId: '1514411481259577364',
-      appearance: 'system',
-      language: 'system',
-      recordingDirectory: DEFAULT_RECORDING_DIR,
-      recordingMode: 'source-mkv',
-      openedReviewIds: [],
-      dismissedReviewIds: [],
-      telemetryConsent: 'undecided',
-      telemetryEnabled: false,
-      crashReportsEnabled: false
-    };
-  }
+  if (!fs.existsSync(SETTINGS_FILE)) return defaultSettings();
   try {
     const raw = fs.readFileSync(SETTINGS_FILE, 'utf8');
-    const data = JSON.parse(raw);
-    
+    const original = JSON.parse(raw);
+    assertPlainObject(original, 'Settings');
+    const data = secretStorage.migrateSettings(original);
+    const selection = decodePlaylistSettings(data, secretStorage.decrypt);
+    if (data !== original) writeJsonAtomic(SETTINGS_FILE, data);
+
     const hasDiscordArtworkPreference = data.DiscordArtworkPreferenceVersion === 1;
     const storedDiscordShowArtwork = data.DiscordShowArtwork;
 
     return {
       settingsRevision: Number.isSafeInteger(data.SettingsRevision) ? data.SettingsRevision : 0,
-      ...decodePlaylistSettings(data, decrypt),
+      ...selection,
       lastPlayedChannelId: data.LastPlayedChannelId || data.lastPlayedChannelId || '',
       favoriteChannelIds: data.FavoriteChannelIds || data.favoriteChannelIds || [],
       recentlyViewedChannelIds: data.RecentlyViewedChannelIds || data.recentlyViewedChannelIds || [],
@@ -381,6 +337,10 @@ function loadSettingsFromFile() {
       qualityMappings: data.QualityMappings || data.qualityMappings || null,
       autoRefreshHours: data.AutoRefreshHours !== undefined ? data.AutoRefreshHours : 4,
       autoplayLastChannel: data.AutoplayLastChannel !== undefined ? data.AutoplayLastChannel : true,
+      autoQuality: (data.AutoQuality ?? data.autoQuality) !== false,
+      smartEngine: (data.SmartEngine ?? data.smartEngine) !== false,
+      autoReconnect: (data.AutoReconnect ?? data.autoReconnect) !== false,
+      normalizeVolume: (data.NormalizeVolume ?? data.normalizeVolume) === true,
       liveTimeshiftEnabled: data.LiveTimeshiftEnabled !== undefined
         ? data.LiveTimeshiftEnabled !== false
         : (data.liveTimeshiftEnabled !== undefined ? data.liveTimeshiftEnabled !== false : true),
@@ -407,33 +367,20 @@ function loadSettingsFromFile() {
       telemetryEnabled: (data.TelemetryEnabled ?? data.telemetryEnabled) === true,
       crashReportsEnabled: (data.CrashReportsEnabled ?? data.crashReportsEnabled) === true
     };
-  } catch (err) {
-    console.error('Failed to load settings:', err);
-    return {
-      ...decodePlaylistSettings({}, decrypt),
-      favoriteChannelIds: [],
-      recentlyViewedChannelIds: [],
-      volume: 80,
-      qualityMappings: null,
-      autoRefreshHours: 4,
-      autoplayLastChannel: true,
-      liveTimeshiftEnabled: true,
-      historyRetentionDays: 365,
-      discordRpcEnabled: true,
-      discordShowChannel: true,
-      discordShowProgram: true,
-      discordShowArtwork: true,
-      discordClientId: '1514411481259577364',
-      appearance: 'system',
-      language: 'system',
-      recordingDirectory: DEFAULT_RECORDING_DIR,
-      recordingMode: 'source-mkv',
-      openedReviewIds: [],
-      dismissedReviewIds: [],
-      telemetryConsent: 'undecided',
-      telemetryEnabled: false,
-      crashReportsEnabled: false
-    };
+  } catch {
+    // All ordinary saves first read the existing settings. Refusing this read
+    // preserves the original ciphertext when the OS key or migration is unavailable.
+    throw new Error('Saved settings could not be opened. Unlock the OS credential store or import a password-protected backup.');
+  }
+}
+
+// The background services can start without credentials. A user-initiated backup
+// import can also recover unreadable settings after saving its safety snapshot.
+function loadSettingsForRecovery() {
+  try {
+    return loadSettingsFromFile();
+  } catch {
+    return defaultSettings();
   }
 }
 
@@ -464,8 +411,8 @@ registerTrustedHandle('save-settings', (event, settings, preservePlaylists) => {
     );
     applyTelemetrySettings(settings);
     return true;
-  } catch (err) {
-    console.error('Failed to save settings:', err);
+  } catch {
+    console.error('Failed to save settings.');
     return false;
   }
 });
@@ -482,7 +429,7 @@ registerTrustedHandle('patch-settings', async (event, patch) => {
       'telemetryConsent', 'telemetryEnabled', 'crashReportsEnabled'
     ]);
     for (const key of Object.keys(patch)) {
-      if (!allowedKeys.has(key)) throw new TypeError(`Unsupported settings patch '${key}'.`);
+      if (!allowedKeys.has(key)) throw new TypeError('Unsupported settings patch.');
     }
 
     let saved;
@@ -504,39 +451,37 @@ registerTrustedHandle('patch-settings', async (event, patch) => {
     settingsPatchQueue = runPatch;
     await runPatch;
     return { ok: true, settings: saved, revision: saved.settingsRevision };
-  } catch (err) {
-    console.error('Failed to patch settings:', err);
-    return { ok: false, error: err instanceof Error ? err.message : 'Failed to patch settings.' };
+  } catch {
+    return { ok: false, error: 'Failed to patch settings.' };
   }
 });
 
-function resolveCachePlaylistId(id) {
+function resolveCacheSource(id) {
   const { activePlaylistId, playlists } = loadSettingsFromFile();
-  if (id === undefined) return activePlaylistId;
-  if (!isPlaylistId(id) || !playlists.some(playlist => playlist.id === id)) return null;
-  return id;
+  return playlists.find(source => source.id === (id ?? activePlaylistId));
 }
 
 registerTrustedHandle('load-cache', async (event, playlistId) => {
   try {
-    const id = resolveCachePlaylistId(playlistId);
-    return id ? await dataStore.getCache(id) : null;
+    const source = resolveCacheSource(playlistId);
+    return source ? await dataStore.getCache(source.id, secretStorage.decrypt) : null;
   } catch (err) {
-    console.error('Failed to load cache:', err);
+    console.error('Failed to load cache.');
     return null;
   }
 });
 
 registerTrustedHandle('save-cache', async (event, snapshot, playlistId) => {
   try {
-    const id = resolveCachePlaylistId(playlistId);
-    if (!id) return false;
+    const source = resolveCacheSource(playlistId);
+    if (!source) return false;
     assertPlainObject(snapshot, 'Cache snapshot');
     assertPayloadSize(snapshot, MAX_CACHE_PAYLOAD_BYTES, 'Cache snapshot');
-    await dataStore.setCache(snapshot, id);
+    if (source.type !== 'xtream' && snapshot.channels?.some(channel => channel.streamId)) return false;
+    await dataStore.setCache(snapshot, source.id, secretStorage.encrypt);
     return true;
   } catch (err) {
-    console.error('Failed to save cache:', err);
+    console.error('Failed to save cache.');
     return false;
   }
 });
@@ -551,7 +496,7 @@ registerTrustedHandle('load-history', async () => {
 
     return cleaned;
   } catch (err) {
-    console.error('Failed to load watch history:', err);
+    console.error('Failed to load watch history.');
     return [];
   }
 });
@@ -563,7 +508,7 @@ registerTrustedHandle('save-history', async (event, sessions) => {
     await dataStore.saveHistory(normalizeHistoryList(sessions).cleaned);
     return true;
   } catch (err) {
-    console.error('Failed to save watch history:', err);
+    console.error('Failed to save watch history.');
     return false;
   }
 });
@@ -577,7 +522,7 @@ registerTrustedHandle('append-history', async (event, session) => {
     await dataStore.appendHistory(normalized[0]);
     return true;
   } catch (err) {
-    console.error('Failed to append watch history:', err);
+    console.error('Failed to append watch history.');
     return false;
   }
 });
@@ -703,7 +648,7 @@ function validateSettingsPayload(settings) {
   if (settings.volume !== undefined && (!Number.isFinite(settings.volume) || settings.volume < 0 || settings.volume > 100)) {
     throw new TypeError('Volume must be between 0 and 100.');
   }
-  for (const key of ['liveTimeshiftEnabled', 'discordRpcEnabled', 'discordShowChannel', 'discordShowProgram', 'discordShowArtwork', 'telemetryEnabled', 'crashReportsEnabled']) {
+  for (const key of ['autoQuality', 'smartEngine', 'autoReconnect', 'normalizeVolume', 'liveTimeshiftEnabled', 'discordRpcEnabled', 'discordShowChannel', 'discordShowProgram', 'discordShowArtwork', 'telemetryEnabled', 'crashReportsEnabled']) {
     if (settings[key] !== undefined && typeof settings[key] !== 'boolean') {
       throw new TypeError(`${key} must be a boolean.`);
     }
@@ -809,7 +754,7 @@ async function shouldBlockRendererNetworkRequest(details) {
     await resolveNetworkTarget(parsed.hostname, false);
     return false;
   } catch (error) {
-    console.warn('Blocked renderer network request:', redactUrlForLogs(details.url), error.message || error);
+    console.warn('Blocked renderer network request.');
     return true;
   }
 }
@@ -1268,7 +1213,7 @@ function registerTrustedOn(channel, handler) {
 
 registerTrustedHandle('get-storage-info', async () => {
   const settingsInfo = getFileStorageInfo(SETTINGS_FILE);
-  const cacheInfo = getFileStorageInfo(CACHE_FILE);
+  const cacheInfo = await dataStore.cacheInfo().catch(() => getFileStorageInfo(CACHE_FILE));
   const historyInfo = getFileStorageInfo(HISTORY_FILE);
   const databaseInfo = getFileStorageInfo(DATABASE_FILE);
   let databaseHealth = null;
@@ -1277,7 +1222,7 @@ registerTrustedHandle('get-storage-info', async () => {
   return {
     dataDir: DATA_DIR,
     settingsFile: SETTINGS_FILE,
-    cacheFile: CACHE_FILE,
+    cacheFile: DATABASE_FILE,
     historyFile: HISTORY_FILE,
     settingsBytes: settingsInfo.bytes,
     cacheBytes: cacheInfo.bytes,
@@ -1296,7 +1241,7 @@ registerTrustedHandle('clear-cache', async () => {
     await dataStore.clearCache();
     return true;
   } catch (err) {
-    console.error('Failed to clear cache:', err);
+    console.error('Failed to clear cache.');
     return false;
   }
 });
@@ -1306,33 +1251,44 @@ registerTrustedHandle('clear-history', async () => {
     await dataStore.clearHistory();
     return true;
   } catch (err) {
-    console.error('Failed to clear watch history:', err);
+    console.error('Failed to clear watch history.');
     return false;
   }
 });
 
-const reminderTimers = new Map();
-const MAX_REMINDER_TIMEOUT_MS = 0x7fffffff;
+const { createReminderScheduler } = require('./electron/reminderScheduler.cjs');
+const reminderScheduler = createReminderScheduler(dataStore, dispatchReminder);
 
 function validateReminder(reminder) {
   assertPlainObject(reminder, 'Reminder');
-  assertBoundedString(reminder.id, 'Reminder id', 160);
+  assertBoundedString(reminder.id, 'Reminder id', 1090);
   assertBoundedString(reminder.channelId, 'Reminder channel id', 1024);
   assertBoundedString(reminder.programmeStartUtc, 'Reminder programme start', 64);
   assertBoundedString(reminder.programmeTitle, 'Reminder programme title', 512, true);
+  if (reminder.notifiedAtUtc !== undefined) {
+    assertBoundedString(reminder.notifiedAtUtc, 'Reminder notification time', 64);
+    if (!Number.isFinite(Date.parse(reminder.notifiedAtUtc))) throw new TypeError('Invalid reminder notification time.');
+  }
   if (![0, 5, 10, 15, 30].includes(reminder.leadMinutes)) throw new TypeError('Invalid reminder lead time.');
   if (!Number.isFinite(new Date(reminder.programmeStartUtc).getTime())) throw new TypeError('Invalid reminder programme start.');
 }
 
 function dispatchReminder(reminder) {
-  const title = 'Freaky IPTV reminder';
-  const body = reminder.programmeTitle || 'A scheduled programme is about to start.';
+  const start = new Date(reminder.programmeStartUtc).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  const title = 'Freaky IPTV · ' + start;
+  const body = reminder.programmeTitle || start;
+  // Also notify inside the app. A successful show() can still be suppressed by OS policy.
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('reminder-notification', { ...reminder, title, body });
+  }
+  if (process.env?.FREAKYIPTV_E2E === '1' && process.env?.FREAKYIPTV_E2E_VISIBLE !== '1') {
+    return;
+  }
   let fallbackShown = false;
   const showFallback = () => {
     if (fallbackShown) return;
     fallbackShown = true;
     if (mainWindow && !mainWindow.isDestroyed()) {
-      mainWindow.webContents.send('reminder-notification', { ...reminder, title, body });
       if (process.platform === 'darwin') app.dock?.bounce('informational');
       else mainWindow.flashFrame(true);
     }
@@ -1355,45 +1311,12 @@ function dispatchReminder(reminder) {
   showFallback();
 }
 
-function scheduleReminders(reminders) {
-  for (const timer of reminderTimers.values()) clearTimeout(timer);
-  reminderTimers.clear();
-
-  for (const reminder of reminders) {
-    const programmeStart = new Date(reminder.programmeStartUtc).getTime();
-    const leadMinutes = Number(reminder.leadMinutes);
-    const dueAt = programmeStart - leadMinutes * 60_000;
-    if (!Number.isFinite(programmeStart) || ![0, 5, 10, 15, 30].includes(leadMinutes) || !Number.isFinite(dueAt) || dueAt <= Date.now()) {
-      continue;
-    }
-
-    const armReminderTimer = () => {
-      const remaining = dueAt - Date.now();
-      if (remaining <= 0) {
-        reminderTimers.delete(reminder.id);
-        dispatchReminder(reminder);
-        return;
-      }
-
-      reminderTimers.set(reminder.id, setTimeout(armReminderTimer, Math.min(remaining, MAX_REMINDER_TIMEOUT_MS)));
-    };
-
-    armReminderTimer();
-  }
-}
-
-registerTrustedHandle('load-reminders', async () => {
-  const reminders = await dataStore.loadReminders();
-  scheduleReminders(reminders);
-  return reminders;
-});
+registerTrustedHandle('load-reminders', () => reminderScheduler.load());
 
 registerTrustedHandle('save-reminders', async (event, reminders) => {
   if (!Array.isArray(reminders) || reminders.length > 10000) throw new TypeError('Invalid reminders collection.');
   for (const reminder of reminders) validateReminder(reminder);
-  await dataStore.saveReminders(reminders);
-  scheduleReminders(reminders);
-  return true;
+  return reminderScheduler.save(reminders);
 });
 
 function createSafetySnapshot() {
@@ -1500,8 +1423,8 @@ registerTrustedHandle('export-backup', async (event, password) => {
     writeJsonAtomic(result.filePath, envelope);
     void telemetryController.recordFeatureEvent('backup-export');
     return { ok: true, path: result.filePath };
-  } catch (error) {
-    return { ok: false, error: error instanceof Error ? error.message : 'Backup export failed.' };
+  } catch {
+    return { ok: false, error: 'Backup export failed.' };
   }
 });
 
@@ -1521,7 +1444,7 @@ registerTrustedHandle('import-backup', async (event, password) => {
     const envelope = JSON.parse(fs.readFileSync(result.filePaths[0], 'utf8'));
     const imported = await decryptBackup(envelope, password);
     if (![1, 2].includes(imported.schemaVersion) || !imported.settings || !Array.isArray(imported.history)) throw new Error('Backup could not be opened.');
-    const current = { settings: loadSettingsFromFile(), history: await dataStore.loadHistory() };
+    const current = { settings: loadSettingsForRecovery(), history: await dataStore.loadHistory() };
     const merged = mergeImportedData(current, imported);
     delete merged.settings.preferredStreamMode;
     merged.settings.recordingMode = 'source-mkv';
@@ -1541,8 +1464,7 @@ registerTrustedHandle('import-backup', async (event, password) => {
     await dataStore.saveHistory(normalizeHistoryList(merged.history).cleaned);
     if (Array.isArray(merged.reminders)) {
       for (const reminder of merged.reminders) validateReminder(reminder);
-      await dataStore.saveReminders(merged.reminders);
-      scheduleReminders(merged.reminders);
+      await reminderScheduler.save(merged.reminders);
     }
     await dataStore.clearCache();
     applyDiscordSettings(
@@ -1636,9 +1558,6 @@ let recordingProcess = null;
 let recordingStopPromise = null;
 let recordingRelayId = null;
 let recordingState = { status: 'idle', mode: null, path: null, startedAtUtc: null, bytes: 0, error: null };
-const recordingIndex = new Map();
-const recordingThumbnailTasks = new Map();
-let recordingPlaybackServer = null;
 
 function publicRecordingState() {
   const { path: _path, ...safeState } = recordingState;
@@ -1725,13 +1644,13 @@ registerTrustedHandle('start-source-recording', async (event, request) => {
   const proc = spawn(resolveFfmpegPath(), args, { windowsHide: true, stdio: ['pipe', 'ignore', 'pipe'] });
   recordingProcess = proc;
   recordingRelayId = relay ? relay.id : null;
-  let errorText = '';
-  proc.stderr.on('data', chunk => { errorText = `${errorText}${chunk}`.slice(-4096); });
-  proc.once('error', error => {
+  // FFmpeg can echo the entire authenticated input URL on any error.
+  proc.stderr.resume();
+  proc.once('error', () => {
     if (recordingProcess === proc) recordingProcess = null;
     recordingStopPromise = null;
     recordingRelayId = null;
-    emitRecordingState({ status: 'failed', error: error.message, path: outputPath });
+    emitRecordingState({ status: 'failed', error: 'Recording could not start.', path: outputPath });
   });
   proc.once('exit', code => {
     if (recordingProcess === proc) recordingProcess = null;
@@ -1742,7 +1661,7 @@ registerTrustedHandle('start-source-recording', async (event, request) => {
       emitRecordingState({ status: 'completed', error: null });
     } else {
       void telemetryController.recordFeatureEvent('recording-failed');
-      emitRecordingState({ status: 'failed', error: errorText || `FFmpeg exited with code ${code}.` });
+      emitRecordingState({ status: 'failed', error: `FFmpeg exited with code ${code}.` });
     }
   });
   emitRecordingState({ status: 'recording', mode: 'source-mkv', path: outputPath, startedAtUtc: new Date().toISOString(), bytes: 0, error: null });
@@ -1753,255 +1672,46 @@ registerTrustedHandle('stop-source-recording', () => stopSourceRecording());
 
 registerTrustedHandle('get-recording-state', () => emitRecordingState());
 
-async function scanRecordings() {
-  const root = assertWritableDirectory(loadSettingsFromFile().recordingDirectory || DEFAULT_RECORDING_DIR);
-  const results = [];
-  const visit = async directory => {
-    const entries = await fs.promises.readdir(directory, { withFileTypes: true });
-    for (const entry of entries) {
-      const absolutePath = path.join(directory, entry.name);
-      if (entry.isDirectory()) {
-        await visit(absolutePath);
-      } else if (entry.isFile() && entry.name.toLowerCase().endsWith('.mkv')) {
-        const stats = await fs.promises.stat(absolutePath);
-        const relativePath = path.relative(root, absolutePath);
-        const id = crypto.createHash('sha256').update(relativePath).digest('hex').slice(0, 32);
-        recordingIndex.set(id, {
-          id,
-          root,
-          absolutePath,
-          relativePath,
-          bytes: stats.size,
-          modifiedAtUtc: stats.mtime.toISOString()
-        });
-        results.push({ id, name: entry.name, bytes: stats.size, modifiedAtUtc: stats.mtime.toISOString(), status: 'ready' });
-      }
-    }
-  };
-  recordingIndex.clear();
-  await visit(root);
-  results.sort((a, b) => b.modifiedAtUtc.localeCompare(a.modifiedAtUtc));
-  await dataStore.setRecordings(results);
-  return results;
-}
+const recordingLibrary = createRecordingLibrary({
+  getDirectory: () => loadSettingsFromFile().recordingDirectory || DEFAULT_RECORDING_DIR,
+  thumbnailDirectory: RECORDING_THUMBNAIL_DIR,
+  resolveFfmpegPath,
+  dataStore,
+  trashItem: file => shell.trashItem(file)
+});
+const recordingPlayback = createRecordingPlayback({
+  resolveFfmpegPath, getPreferredAacEncoder, writeCorsHeaders, localMediaTokenMatches,
+  registerTrustedLocalMediaUrl, unregisterTrustedLocalMediaUrl, token: LOCAL_MEDIA_TOKEN
+});
 
-function resolveRecordingId(id) {
-  assertBoundedString(id, 'Recording id', 64);
-  const entry = recordingIndex.get(id);
-  if (!entry || !fs.existsSync(entry.absolutePath)) throw new Error('Recording was not found. Scan the library again.');
-  return entry;
-}
-
-function recordingThumbnailCachePath(entry) {
-  const cacheKey = crypto.createHash('sha256')
-    .update(`${entry.id}:${entry.bytes}:${entry.modifiedAtUtc}`)
-    .digest('hex');
-  return path.join(RECORDING_THUMBNAIL_DIR, `${cacheKey}.jpg`);
-}
-
-function extractRecordingThumbnail(entry) {
-  const run = (seekSeconds) => new Promise((resolve, reject) => {
-    const process = spawn(resolveFfmpegPath(), [
-      '-hide_banner', '-loglevel', 'error', '-filter_threads', '1', '-threads', '1', '-ss', seekSeconds, '-i', entry.absolutePath,
-      '-map', '0:v:0?', '-frames:v', '1', '-vf', 'scale=320:-2', '-q:v', '5',
-      '-an', '-sn', '-dn', '-threads', '1', '-f', 'image2pipe', '-vcodec', 'mjpeg', 'pipe:1'
-    ], { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'], timeout: 15_000, killSignal: 'SIGKILL' });
-    const chunks = [];
-    let totalBytes = 0;
-    let settled = false;
-    const fail = error => {
-      if (settled) return;
-      settled = true;
-      reject(error);
-    };
-
-    process.stdout.on('data', chunk => {
-      totalBytes += chunk.length;
-      if (totalBytes > MAX_RECORDING_THUMBNAIL_BYTES) {
-        try { process.kill(); } catch {}
-        fail(new Error('Recording thumbnail exceeded its size limit.'));
-        return;
-      }
-      chunks.push(chunk);
-    });
-    process.once('error', fail);
-    process.once('close', code => {
-      if (settled) return;
-      if (code !== 0) {
-        fail(new Error('FFmpeg could not extract a recording thumbnail.'));
-        return;
-      }
-      const image = Buffer.concat(chunks);
-      if (image.length === 0) {
-        fail(new Error('Recording does not contain a decodable video frame.'));
-        return;
-      }
-      settled = true;
-      resolve(image);
-    });
-  });
-
-  return (async () => {
-    let lastError = null;
-    for (const seekSeconds of ['2', '0']) {
-      try {
-        return await run(seekSeconds);
-      } catch (error) {
-        lastError = error;
-      }
-    }
-    throw lastError || new Error('FFmpeg could not extract a recording thumbnail.');
-  })();
-}
-
-async function loadRecordingThumbnail(entry) {
-  const cachePath = recordingThumbnailCachePath(entry);
-  try {
-    const cached = await fs.promises.readFile(cachePath);
-    if (cached.length > 0 && cached.length <= MAX_RECORDING_THUMBNAIL_BYTES) return cached;
-  } catch {}
-
-  let task = recordingThumbnailTasks.get(cachePath);
-  if (!task) {
-    task = queueThumbnail(async () => {
-      const image = await extractRecordingThumbnail(entry);
-      await fs.promises.writeFile(cachePath, image, { flag: 'w' });
-      return image;
-    });
-    recordingThumbnailTasks.set(cachePath, task);
-    const clearTask = () => {
-      if (recordingThumbnailTasks.get(cachePath) === task) recordingThumbnailTasks.delete(cachePath);
-    };
-    task.then(clearTask, clearTask);
-  }
-  return task;
-}
-
-registerTrustedHandle('list-recordings', () => scanRecordings());
+registerTrustedHandle('list-recordings', () => recordingLibrary.scanRecordings());
 registerTrustedHandle('get-recording-playback-url', async (event, id) => {
-  // Refresh the index if the library page has not scanned during this process.
-  if (!recordingIndex.has(id)) await scanRecordings();
-  resolveRecordingId(id);
+  await recordingLibrary.lookup(id);
   return { ok: true, url: `freaky-recording://${encodeURIComponent(id)}` };
 });
 registerTrustedHandle('get-recording-thumbnail', async (event, id) => {
   try {
-    if (!recordingIndex.has(id)) await scanRecordings();
-    const entry = resolveRecordingId(id);
-    const image = await loadRecordingThumbnail(entry);
+    const entry = await recordingLibrary.lookup(id);
+    const image = await recordingLibrary.loadRecordingThumbnail(entry);
     return { ok: true, dataUrl: `data:image/jpeg;base64,${image.toString('base64')}` };
-  } catch (error) {
-    console.warn('Failed to generate recording thumbnail:', error?.message || error);
+  } catch {
     return { ok: false, error: 'Unable to generate a preview for this recording.' };
   }
 });
-
-function stopRecordingPlaybackProxy() {
-  if (!recordingPlaybackServer) return;
-  const server = recordingPlaybackServer;
-  recordingPlaybackServer = null;
-  if (server.freakyIptvTrustedUrl) unregisterTrustedLocalMediaUrl(server.freakyIptvTrustedUrl);
-  for (const proc of server.freakyIptvTranscodes || []) {
-    try { if (!proc.killed) proc.kill(); } catch {}
-  }
-  server.freakyIptvTranscodes = null;
-  try { server.close(); } catch {}
-  try { server.closeAllConnections(); } catch {}
-}
-
-async function startRecordingPlaybackProxy(entry) {
-  stopRecordingPlaybackProxy();
-  const preferredAacEncoder = await getPreferredAacEncoder();
-  return new Promise((resolve, reject) => {
-    const server = http.createServer((request, response) => {
-      if (request.method === 'OPTIONS') {
-        writeCorsHeaders(response, { statusCode: 204 });
-        response.end();
-        return;
-      }
-      if (request.method !== 'GET') {
-        writeCorsHeaders(response, { statusCode: 405 });
-        response.end();
-        return;
-      }
-      if (!localMediaTokenMatches(request)) {
-        response.writeHead(404);
-        response.end();
-        return;
-      }
-
-      // Chromium cannot decode every MKV codec. Transcode only this local
-      // playback request to fragmented MP4, preserving safe renderer isolation.
-      const process = spawn(resolveFfmpegPath(), [
-        '-hide_banner', '-loglevel', 'warning', '-i', entry.absolutePath,
-        '-map', '0:v:0?', '-map', '0:a:0?', '-c:v', 'libx264', '-preset', 'veryfast',
-        '-pix_fmt', 'yuv420p', '-c:a', preferredAacEncoder, '-movflags',
-        '+frag_keyframe+empty_moov+default_base_moof', '-f', 'mp4', 'pipe:1'
-      ], { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
-      (server.freakyIptvTranscodes ||= new Set()).add(process);
-      process.once('exit', () => server.freakyIptvTranscodes?.delete(process));
-      let headersSent = false;
-      const beginResponse = () => {
-        if (headersSent) return;
-        headersSent = true;
-        writeCorsHeaders(response, { headers: { 'Content-Type': 'video/mp4', 'Cache-Control': 'no-store' } });
-      };
-      process.stdout.on('data', chunk => {
-        beginResponse();
-        if (!response.write(chunk)) process.stdout.pause(), response.once('drain', () => process.stdout.resume());
-      });
-      process.once('error', () => {
-        if (!headersSent) writeCorsHeaders(response, { statusCode: 500 });
-        response.end();
-      });
-      process.once('exit', () => { if (!response.writableEnded) response.end(); });
-      request.once('close', () => { if (!process.killed) process.kill(); });
-    });
-    server.once('error', reject);
-    server.listen(0, '127.0.0.1', () => {
-      const address = server.address();
-      if (!address || typeof address === 'string') {
-        server.close();
-        reject(new Error('Could not start the recording playback service.'));
-        return;
-      }
-      recordingPlaybackServer = server;
-      const url = `http://127.0.0.1:${address.port}/recording.mp4?token=${LOCAL_MEDIA_TOKEN}`;
-      server.freakyIptvTrustedUrl = url;
-      registerTrustedLocalMediaUrl(url);
-      resolve(url);
-    });
-  });
-}
-
-registerTrustedHandle('start-recording-playback', async (event, id) => {
+registerTrustedHandle('start-recording-playback', async (event, id, position) => {
   try {
-    if (!recordingIndex.has(id)) await scanRecordings();
-    const entry = resolveRecordingId(id);
-    return { ok: true, url: await startRecordingPlaybackProxy(entry) };
-  } catch (error) {
-    return { ok: false, error: error instanceof Error ? error.message : 'Could not transcode recording for playback.' };
+    const entry = await recordingLibrary.lookup(id);
+    return { ok: true, url: await recordingPlayback.start(entry, position) };
+  } catch {
+    return { ok: false, error: 'Could not transcode recording for playback.' };
   }
 });
 registerTrustedHandle('rename-recording', async (event, request) => {
   assertPlainObject(request, 'Recording rename request');
-  const entry = resolveRecordingId(request.id);
   assertBoundedString(request.name, 'Recording name', 256);
-  const requested = request.name.trim().replace(/\.mkv$/i, '');
-  const destination = path.join(path.dirname(entry.absolutePath), `${sanitizeFilePart(requested)}.mkv`);
-  if (destination === entry.absolutePath) return { ok: true };
-  if (fs.existsSync(destination)) return { ok: false, error: 'A recording with that name already exists.' };
-  const relativeDestination = path.relative(entry.root, destination);
-  if (relativeDestination.startsWith('..') || path.isAbsolute(relativeDestination)) throw new Error('Invalid recording destination.');
-  await fs.promises.rename(entry.absolutePath, destination);
-  return { ok: true };
+  return recordingLibrary.rename(request.id, request.name);
 });
-registerTrustedHandle('delete-recording', async (event, id) => {
-  const entry = resolveRecordingId(id);
-  await shell.trashItem(entry.absolutePath);
-  recordingIndex.delete(id);
-  return { ok: true };
-});
+registerTrustedHandle('delete-recording', (event, id) => recordingLibrary.remove(id));
 
 function getDiagnosticReport() {
   return {
@@ -2224,15 +1934,6 @@ function createGuardedLookup(allowPrivateNetwork) {
   };
 }
 
-function redactUrlForLogs(urlText) {
-  try {
-    const parsed = new URL(urlText);
-    return `${parsed.protocol}//${parsed.host}/…`;
-  } catch {
-    return '[redacted-url]';
-  }
-}
-
 function requestRawUrl(urlText, redirectCount = 0) {
   return new Promise((resolve, reject) => {
     let parsedUrl;
@@ -2418,7 +2119,7 @@ async function requestHttpUrl(urlText) {
   const response = await openStreamingHttpRequest(urlText, {
     allowPrivateNetwork: false,
     maxRedirects: MAX_REDIRECTS,
-    resolveTarget: resolveNetworkTarget,
+    resolveTarget: resolvePlaybackTarget,
     timeoutMs: 60_000,
     userAgent: 'FreakyIPTV/1.0'
   });
@@ -2533,14 +2234,68 @@ registerTrustedHandle('fetch-media-artwork', async (_event, url) => {
   return fetchMediaArtwork(trimmed);
 });
 
-registerTrustedHandle('download-url-text', async (event, url) => {
-  assertBoundedString(url, 'Download URL', MAX_URL_LENGTH);
-  return downloadUrlText(url);
+registerTrustedHandle('test-xtream', async (_event, source) => {
+  try {
+    assertPlainObject(source, 'Source');
+    assertPayloadSize(source, MAX_SETTINGS_PAYLOAD_BYTES, 'Source');
+    return await testXtream(source, downloadUrlText);
+  } catch {
+    throw new Error('Xtream connection failed.');
+  }
 });
 
-let vlcProxyProcess = null;
-let upstreamRelayServer = null;
-let vlcOutputRelayServer = null;
+function savedXtreamSource(id) {
+  if (!isPlaylistId(id)) throw new Error('Invalid source.');
+  const source = resolveCacheSource(id);
+  if (source?.type !== 'xtream') throw new Error('Invalid source.');
+  return source;
+}
+
+registerTrustedHandle('load-xtream', async (_event, id) => {
+  try {
+    const source = savedXtreamSource(id);
+    const result = await loadXtream(source, downloadUrlText);
+    // Merge account limits and provider timezone into the latest settings,
+    // preserving edits and discarding a stale request after a source switch.
+    const settings = loadSettingsFromFile();
+    const current = settings.playlists.find(item => item.id === id);
+    if (settings.activePlaylistId !== id || current?.playlistUrl !== source.playlistUrl) throw new Error();
+    current.account = result.account;
+    saveSettingsToFile(settings);
+    return result;
+  } catch {
+    throw new Error('Xtream channel refresh failed.');
+  }
+});
+
+registerTrustedHandle('xtream-archive-url', (_event, id, streamId, startUtc, durationMinutes) => {
+  try {
+    return archiveUrl(savedXtreamSource(id), streamId, startUtc, durationMinutes);
+  } catch {
+    throw new Error('Archive unavailable.');
+  }
+});
+
+registerTrustedHandle('download-url-text', async (event, url) => {
+  assertBoundedString(url, 'Download URL', MAX_URL_LENGTH);
+  try {
+    return await downloadUrlText(url);
+  } catch {
+    throw new Error('Source download failed.');
+  }
+});
+
+let currentProxy = null;
+
+function isPlaybackFixture(parsed) {
+  return !app.isPackaged && process.env.FREAKYIPTV_E2E === '1' &&
+    parsed.protocol === 'http:' && parsed.hostname === '127.0.0.1' &&
+    parsed.origin === process.env.FREAKYIPTV_E2E_STREAM_ORIGIN;
+}
+
+function resolvePlaybackTarget(hostname, _allowPrivate, parsed) {
+  return resolveNetworkTarget(hostname, isPlaybackFixture(parsed));
+}
 let proxyBytesDownloaded = 0;
 let playbackRelaySequence = 0;
 const playbackRelays = new Map();
@@ -2686,8 +2441,12 @@ function schedulePlaybackRelayReconnect(relay) {
     schedulePlaybackRelayIdleCheck(relay);
     return;
   }
-  // Exponential backoff so a dead provider is not hammered four times per
-  // second forever. Reset on any successful upstream connection.
+  // The player owns the next engine/quality once transport recovery is exhausted.
+  // Never terminate a recording just because the viewer changed a preference.
+  if (recordingRelayId !== relay.id && (!relay.autoReconnect || relay.reconnectFailures >= 4)) {
+    endPlaybackRelayClients(relay);
+    return;
+  }
   const delay = Math.min(PLAYBACK_RELAY_RECONNECT_DELAY_MS * 2 ** relay.reconnectFailures, 30_000);
   relay.reconnectTimer = setTimeout(() => {
     relay.reconnectTimer = null;
@@ -2701,7 +2460,7 @@ function startPlaybackRelayUpstream(relay, currentUrl = relay.sourceUrl) {
   openStreamingHttpRequest(currentUrl, {
     allowPrivateNetwork: false,
     maxRedirects: MAX_REDIRECTS,
-    resolveTarget: resolveNetworkTarget,
+    resolveTarget: resolvePlaybackTarget,
     // FFmpeg gives up on the local stream after ten seconds. Reconnect the
     // remote source first so consumers never need to restart that local URL.
     timeoutMs: PLAYBACK_RELAY_UPSTREAM_TIMEOUT_MS
@@ -2716,7 +2475,7 @@ function startPlaybackRelayUpstream(relay, currentUrl = relay.sourceUrl) {
     relay.headersReady = true;
     relay.connecting = false;
     relay.lastError = null;
-    relay.reconnectFailures = 0;
+    const connectedAt = Date.now();
     for (const client of relay.clients) sendPlaybackRelayHeaders(relay, client);
 
     let settled = false;
@@ -2725,9 +2484,10 @@ function startPlaybackRelayUpstream(relay, currentUrl = relay.sourceUrl) {
       settled = true;
       if (relay.upstreamResponse === response) relay.upstreamResponse = null;
       relay.connecting = false;
+      // An empty 200 or an early EOF is not proof of a healthy stream.
+      relay.reconnectFailures += 1;
       if (error) {
-        relay.lastError = error.message || String(error);
-        relay.reconnectFailures += 1;
+        relay.lastError = 'Upstream stream interrupted.';
         console.warn('Playback relay upstream interrupted:', relay.lastError);
       }
       // A new connection can start at a different transport-stream boundary.
@@ -2738,6 +2498,7 @@ function startPlaybackRelayUpstream(relay, currentUrl = relay.sourceUrl) {
     };
 
     response.on('data', chunk => {
+      if (Date.now() - connectedAt >= 10_000) relay.reconnectFailures = 0;
       relay.bytesDownloaded += chunk.length;
       proxyBytesDownloaded = relay.bytesDownloaded;
       appendPlaybackRelayReplay(relay, chunk);
@@ -2747,7 +2508,7 @@ function startPlaybackRelayUpstream(relay, currentUrl = relay.sourceUrl) {
     response.once('end', () => reconnect(null));
     response.once('close', () => reconnect(null));
   }).catch(error => {
-    relay.lastError = error instanceof Error ? error.message : String(error);
+    relay.lastError = 'Upstream stream unavailable.';
     relay.connecting = false;
     relay.reconnectFailures += 1;
     console.warn('Playback relay could not open upstream:', relay.lastError);
@@ -2881,212 +2642,53 @@ async function getPreferredAacEncoder() {
 
 function findLibVlcProxyHelperPath() {
   const executableName = process.platform === 'win32' ? 'LibVlcProxyHelper.exe' : 'LibVlcProxyHelper';
-  const candidates = [
-    getNativeRuntimePath('libvlc-proxy', executableName),
-    path.join(__dirname, 'libvlc-proxy-helper', 'bin', 'Release', 'net8.0-windows10.0.17763.0', 'win-x64', 'publish', 'LibVlcProxyHelper.exe'),
-    path.join(__dirname, 'libvlc-proxy-helper', 'bin', 'Release', 'net8.0-windows10.0.17763.0', 'LibVlcProxyHelper.exe'),
-    path.join(__dirname, 'libvlc-proxy-helper', 'bin', 'Debug', 'net8.0-windows10.0.17763.0', 'LibVlcProxyHelper.exe')
-  ];
-
-  for (const candidate of candidates) {
-    if (fs.existsSync(candidate)) {
-      return candidate;
-    }
-  }
-
-  return null;
+  if (!(process.platform === 'win32' && process.arch === 'x64') &&
+      !(process.platform === 'darwin' && ['arm64', 'x64'].includes(process.arch))) return null;
+  const helper = getNativeRuntimePath('libvlc-proxy', executableName);
+  return fs.existsSync(helper) ? helper : null;
 }
 
-function stopVlcProxyProcess() {
-  if (vlcOutputRelayServer) {
-    const server = vlcOutputRelayServer;
-    vlcOutputRelayServer = null;
+function getPlaybackEngines() {
+  const engines = ['direct'];
+  if (fs.existsSync(resolveFfmpegPath())) engines.push('ffmpeg');
+  if (findLibVlcProxyHelperPath()) engines.push('libvlc');
+  return engines;
+}
+
+function stopVlcProxyProcess(id) {
+  const proxy = currentProxy;
+  if (!proxy || (id !== undefined && id !== proxy.id)) return;
+  currentProxy = null;
+  proxy.controller.abort();
+  for (const server of proxy.servers) {
     if (server.freakyIptvTrustedUrl) unregisterTrustedLocalMediaUrl(server.freakyIptvTrustedUrl);
-    try {
-      server.close();
-    } catch (e) {
-      console.warn('Failed to stop VLC output relay:', e);
-    }
+    server.close();
+    server.closeAllConnections();
   }
-
-  if (upstreamRelayServer) {
-    const server = upstreamRelayServer;
-    upstreamRelayServer = null;
-    if (server.freakyIptvTrustedUrl) unregisterTrustedLocalMediaUrl(server.freakyIptvTrustedUrl);
-    try {
-      server.close();
-    } catch (e) {
-      console.warn('Failed to stop upstream stream relay:', e);
-    }
-  }
-
-  if (!vlcProxyProcess) return;
-
-  const proc = vlcProxyProcess;
-  vlcProxyProcess = null;
-
-  try {
-    if (!proc.killed) {
-      proc.kill();
-    }
-  } catch (e) {
-    console.warn('Failed to stop VLC proxy:', e);
+  for (const child of proxy.children) {
+    child.stdin?.end();
+    child.kill();
   }
 }
 
-function startUpstreamRelay(sourceUrl) {
-  proxyBytesDownloaded = 0;
-  return new Promise((resolve, reject) => {
-    const server = http.createServer((clientReq, clientRes) => {
-      if (!localMediaTokenMatches(clientReq)) {
-        clientRes.writeHead(404);
-        clientRes.end();
-        return;
-      }
-      const pipeUrl = (currentUrl, redirectCount = 0) => {
-        let upstreamUrl;
-        try {
-          upstreamUrl = new URL(currentUrl);
-        } catch (e) {
-          clientRes.writeHead(500);
-          clientRes.end('Invalid upstream URL');
-          return;
-        }
+async function listenForProxy(proxy, server) {
+  const { signal } = proxy.controller;
+  signal.throwIfAborted();
+  const ready = require('node:events').once(server, 'listening', { signal });
+  proxy.servers.add(server);
+  server.listen({ port: 0, host: '127.0.0.1', signal });
+  await ready;
+  signal.throwIfAborted();
+  return server.address().port;
+}
 
-        if (upstreamUrl.protocol !== 'http:' && upstreamUrl.protocol !== 'https:') {
-          clientRes.writeHead(502);
-          clientRes.end('Unsupported upstream URL protocol');
-          return;
-        }
-
-        const allowPrivateNetwork = false;
-        let networkHostname;
-        try {
-          networkHostname = assertAllowedNetworkTarget(upstreamUrl.hostname, allowPrivateNetwork);
-        } catch (error) {
-          clientRes.writeHead(502);
-          clientRes.end(error.message);
-          return;
-        }
-
-        const isHttps = upstreamUrl.protocol === 'https:';
-        const port = Number(upstreamUrl.port || (isHttps ? 443 : 80));
-        const requestPath = `${upstreamUrl.pathname || '/'}${upstreamUrl.search || ''}`;
-        const hostHeader = upstreamUrl.port ? `${upstreamUrl.hostname}:${upstreamUrl.port}` : upstreamUrl.hostname;
-        const connectionOptions = {
-          host: networkHostname,
-          port,
-          lookup: createGuardedLookup(allowPrivateNetwork)
-        };
-        const upstreamSocket = isHttps
-          ? tls.connect({
-            ...connectionOptions,
-            servername: net.isIP(networkHostname) ? undefined : networkHostname
-          })
-          : net.createConnection(connectionOptions);
-
-        let headerBuffer = Buffer.alloc(0);
-        let headersSent = false;
-
-        const closeUpstream = () => {
-          upstreamSocket.destroy();
-        };
-
-        const sendUpstreamRequest = () => {
-          upstreamSocket.write(
-            `GET ${requestPath} HTTP/1.1\r\n` +
-            `Host: ${hostHeader}\r\n` +
-            `User-Agent: VLC/3.0.18 LibVLC/3.0.18\r\n` +
-            `Connection: close\r\n\r\n`
-          );
-        };
-
-        clientRes.once('close', closeUpstream);
-        upstreamSocket.once(isHttps ? 'secureConnect' : 'connect', sendUpstreamRequest);
-
-        upstreamSocket.on('data', (chunk) => {
-          proxyBytesDownloaded += chunk.length;
-          if (headersSent) {
-            if (!clientRes.write(chunk)) {
-              upstreamSocket.pause();
-              clientRes.once('drain', () => upstreamSocket.resume());
-            }
-            return;
-          }
-
-          headerBuffer = Buffer.concat([headerBuffer, chunk]);
-          const headerEnd = headerBuffer.indexOf('\r\n\r\n');
-          if (headerEnd < 0) {
-            if (headerBuffer.length > 64 * 1024) {
-              upstreamSocket.destroy(new Error('Upstream response headers are too large.'));
-            }
-            return;
-          }
-
-          const headerText = headerBuffer.subarray(0, headerEnd).toString('latin1');
-          const responseMeta = parseRawHttpHeaders(headerText);
-          const location = firstHeaderValue(responseMeta.headers, 'location');
-          if (responseMeta.statusCode >= 300 && responseMeta.statusCode < 400 && location) {
-            if (redirectCount >= MAX_REDIRECTS) {
-              clientRes.writeHead(502);
-              clientRes.end('Too many upstream redirects');
-              return;
-            }
-
-            clientRes.removeListener('close', closeUpstream);
-            upstreamSocket.destroy();
-            pipeUrl(new URL(location, upstreamUrl).toString(), redirectCount + 1);
-            return;
-          }
-
-          headersSent = true;
-          clientRes.writeHead(responseMeta.statusCode >= 200 && responseMeta.statusCode < 400 ? 200 : responseMeta.statusCode, {
-            'Content-Type': 'video/MP2T'
-          });
-
-          const body = headerBuffer.subarray(headerEnd + 4);
-          if (body.length > 0) {
-            if (!clientRes.write(body)) {
-              upstreamSocket.pause();
-              clientRes.once('drain', () => upstreamSocket.resume());
-            }
-          }
-        });
-
-        upstreamSocket.on('error', (err) => {
-          console.error('Upstream relay failed:', err.message || err);
-          clientRes.removeListener('close', closeUpstream);
-          if (!clientRes.headersSent) {
-            clientRes.writeHead(502);
-          }
-          clientRes.end();
-        });
-
-        upstreamSocket.on('end', () => {
-          clientRes.removeListener('close', closeUpstream);
-          clientRes.end();
-        });
-      };
-
-      pipeUrl(sourceUrl);
-    });
-
-    server.on('error', reject);
-    server.listen(0, '127.0.0.1', () => {
-      const address = server.address();
-      if (typeof address !== 'object' || !address) {
-        server.close();
-        reject(new Error('Could not start upstream stream relay.'));
-        return;
-      }
-
-      upstreamRelayServer = server;
-      const relayUrl = `http://127.0.0.1:${address.port}/source?token=${LOCAL_MEDIA_TOKEN}`;
-      server.freakyIptvTrustedUrl = relayUrl;
-      registerTrustedLocalMediaUrl(relayUrl);
-      resolve(relayUrl);
-    });
-  });
+async function publishProxyServer(proxy, server) {
+  const port = await listenForProxy(proxy, server);
+  proxy.controller.signal.throwIfAborted();
+  const trustedUrl = `http://127.0.0.1:${port}/stream?token=${LOCAL_MEDIA_TOKEN}`;
+  server.freakyIptvTrustedUrl = trustedUrl;
+  registerTrustedLocalMediaUrl(trustedUrl);
+  return { ok: true, url: trustedUrl, proxyId: proxy.id };
 }
 
 function writeCorsHeaders(response, extraHeaders = {}) {
@@ -3099,71 +2701,55 @@ function writeCorsHeaders(response, extraHeaders = {}) {
   });
 }
 
-function startVlcOutputRelay(vlcOutputUrl) {
-  return new Promise((resolve, reject) => {
-    const server = http.createServer((clientReq, clientRes) => {
-      if (clientReq.method === 'OPTIONS') {
-        writeCorsHeaders(clientRes, { statusCode: 204 });
-        clientRes.end();
-        return;
-      }
+function startVlcOutputRelay(proxy, vlcOutputUrl) {
+  const server = http.createServer((clientReq, clientRes) => {
+    if (clientReq.method === 'OPTIONS') {
+      writeCorsHeaders(clientRes, { statusCode: 204 });
+      clientRes.end();
+      return;
+    }
 
-      if (clientReq.method !== 'GET') {
-        writeCorsHeaders(clientRes, { statusCode: 405 });
-        clientRes.end('Method not allowed');
-        return;
-      }
-      if (!localMediaTokenMatches(clientReq)) {
-        clientRes.writeHead(404);
-        clientRes.end();
-        return;
-      }
+    if (clientReq.method !== 'GET') {
+      writeCorsHeaders(clientRes, { statusCode: 405 });
+      clientRes.end('Method not allowed');
+      return;
+    }
+    if (!localMediaTokenMatches(clientReq)) {
+      clientRes.writeHead(404);
+      clientRes.end();
+      return;
+    }
 
-      const upstreamReq = http.get(vlcOutputUrl, {
+    const upstreamReq = http.get(vlcOutputUrl, {
+      headers: {
+        'User-Agent': 'FreakyIPTV/1.0'
+      }
+    }, (upstreamRes) => {
+      writeCorsHeaders(clientRes, {
+        statusCode: upstreamRes.statusCode || 200,
         headers: {
-          'User-Agent': 'FreakyIPTV/1.0'
+          'Content-Type': upstreamRes.headers['content-type'] || 'video/MP2T',
+          'Cache-Control': 'no-cache'
         }
-      }, (upstreamRes) => {
-        writeCorsHeaders(clientRes, {
-          statusCode: upstreamRes.statusCode || 200,
-          headers: {
-            'Content-Type': upstreamRes.headers['content-type'] || 'video/MP2T',
-            'Cache-Control': 'no-cache'
-          }
-        });
-
-        upstreamRes.pipe(clientRes);
       });
 
-      upstreamReq.on('error', (err) => {
-        console.error('VLC output relay failed:', err.message || err);
-        if (!clientRes.headersSent) {
-          writeCorsHeaders(clientRes, { statusCode: 502 });
-        }
-        clientRes.end();
-      });
-
-      clientRes.on('close', () => {
-        upstreamReq.destroy();
-      });
+      upstreamRes.pipe(clientRes);
     });
 
-    server.on('error', reject);
-    server.listen(0, '127.0.0.1', () => {
-      const address = server.address();
-      if (typeof address !== 'object' || !address) {
-        server.close();
-        reject(new Error('Could not start VLC output relay.'));
-        return;
+    upstreamReq.on('error', () => {
+      console.warn('VLC output relay unavailable.');
+      if (!clientRes.headersSent) {
+        writeCorsHeaders(clientRes, { statusCode: 502 });
       }
+      clientRes.end();
+    });
 
-      vlcOutputRelayServer = server;
-      const relayUrl = `http://127.0.0.1:${address.port}/stream?token=${LOCAL_MEDIA_TOKEN}`;
-      server.freakyIptvTrustedUrl = relayUrl;
-      registerTrustedLocalMediaUrl(relayUrl);
-      resolve(relayUrl);
+    clientRes.on('close', () => {
+      upstreamReq.destroy();
     });
   });
+
+  return publishProxyServer(proxy, server);
 }
 
 function getFreePort() {
@@ -3185,12 +2771,13 @@ function getFreePort() {
   });
 }
 
-function waitForTcpPort(port, timeoutMs = 7000) {
+// macOS may validate each newly installed LibVLC plugin on its first load.
+function waitForTcpPort(port, proxy, child, timeoutMs = process.platform === 'darwin' ? 60000 : 7000) {
   const deadline = Date.now() + timeoutMs;
 
   return new Promise((resolve, reject) => {
     const tryConnect = () => {
-      if (!vlcProxyProcess || vlcProxyProcess.exitCode !== null) {
+      if (currentProxy !== proxy || child.exitCode !== null || child.signalCode || !child.pid) {
         reject(new Error('VLC proxy exited before opening its HTTP endpoint.'));
         return;
       }
@@ -3227,17 +2814,18 @@ function waitForTcpPort(port, timeoutMs = 7000) {
   });
 }
 
-registerTrustedHandle('start-playback-relay', async (event, url) => {
+registerTrustedHandle('start-playback-relay', async (event, url, autoReconnect = true) => {
   try {
     assertBoundedString(url, 'Stream URL', MAX_URL_LENGTH);
     assertHttpUrlText(url, 'Stream URL');
     const parsed = new URL(url);
-    assertAllowedNetworkTarget(parsed.hostname, false);
+    assertAllowedNetworkTarget(parsed.hostname, isPlaybackFixture(parsed));
     const relay = await startPlaybackRelayServer(url);
+    relay.autoReconnect = autoReconnect === true;
     relay.playbackReleased = false;
     return { ok: true, relayId: relay.id, url: relay.url };
   } catch (e) {
-    console.error('Failed to start playback relay:', e);
+    console.warn('Failed to start playback relay.');
     return {
       ok: false,
       errorCode: 'network',
@@ -3258,33 +2846,58 @@ registerTrustedHandle('get-playback-relay-traffic', (event, id) => {
   return playbackRelays.get(id)?.bytesDownloaded || 0;
 });
 
+registerTrustedHandle('get-playback-engines', () => getPlaybackEngines());
+
 registerTrustedHandle('start-vlc-proxy', async (event, url, options = {}) => {
   stopVlcProxyProcess();
-  
+  const proxy = { id: crypto.randomUUID(), controller: new AbortController(), servers: new Set(), children: new Set() };
+  currentProxy = proxy;
   try {
     assertBoundedString(url, 'Stream URL', MAX_URL_LENGTH);
+    assertHttpUrlText(url, 'Stream URL');
+    const parsed = new URL(url);
+    assertAllowedNetworkTarget(parsed.hostname, isPlaybackFixture(parsed));
     assertPlainObject(options, 'Proxy options');
-    if (options.mode !== undefined && options.mode !== 'copy' && options.mode !== 'hardware') {
-      throw new TypeError('Proxy mode must be copy or hardware.');
+    if (options.mode !== undefined && !['copy', 'hardware', 'libvlc'].includes(options.mode)) {
+      throw new TypeError('Invalid proxy mode.');
     }
     if (options.relayId !== undefined) assertBoundedString(options.relayId, 'Playback relay id', 64, true);
     const sharedRelay = options.relayId ? playbackRelays.get(options.relayId) : null;
-    if (options.relayId && !sharedRelay) {
-      throw new Error('The requested playback relay is no longer active.');
+    if (options.relayId && (!sharedRelay || sharedRelay.sourceUrl !== url)) {
+      throw new Error('The playback relay is no longer available.');
     }
-    // Use the same decoded HTTP relay even when the renderer did not already
-    // create one (for example, a native-player fallback). This prevents the
-    // compatibility engine from ever receiving raw chunked HTTP framing.
-    const relay = sharedRelay || await startPlaybackRelayServer(url);
-    if (!sharedRelay) relay.playbackReleased = true;
-    const relayUrl = relay.url;
-    const { spawn } = require('child_process');
+    if (!sharedRelay) proxyBytesDownloaded = 0;
+    const relayUrl = sharedRelay?.url || await startNativeProxyInput(url, {
+      listen: server => listenForProxy(proxy, server),
+      resolveTarget: resolvePlaybackTarget,
+      signal: proxy.controller.signal,
+      onBytes: count => { if (currentProxy === proxy) proxyBytesDownloaded += count; }
+    });
+    proxy.controller.signal.throwIfAborted();
+    if (options.mode === 'libvlc') {
+      const helper = findLibVlcProxyHelperPath();
+      if (!helper) throw new Error('LibVLC unavailable.');
+      const port = await getFreePort();
+      proxy.controller.signal.throwIfAborted();
+      const outputKey = crypto.randomBytes(24).toString('hex');
+      const child = spawn(helper, [], {
+        env: { ...process.env, IPTV_PROXY_SOURCE_URL: relayUrl, IPTV_PROXY_PORT: String(port), IPTV_PROXY_OUTPUT_KEY: outputKey },
+        windowsHide: true,
+        stdio: ['pipe', 'ignore', 'ignore']
+      });
+      proxy.children.add(child);
+      child.on('error', () => {});
+      child.once('close', () => proxy.children.delete(child));
+      await waitForTcpPort(port, proxy, child);
+      return await startVlcOutputRelay(proxy, `http://127.0.0.1:${port}/${outputKey}/stream`);
+    }
     const requestedMode = options && options.mode === 'hardware'
       ? (process.platform === 'darwin' ? 'hardware-videotoolbox' : 'hardware-d3d11')
       : 'copy';
     const audioEncoder = await getPreferredAacEncoder();
 
-    vlcOutputRelayServer = http.createServer((req, res) => {
+    proxy.controller.signal.throwIfAborted();
+    const outputServer = http.createServer((req, res) => {
       if (req.method === 'OPTIONS') {
         writeCorsHeaders(res, { statusCode: 204 });
         res.end();
@@ -3296,7 +2909,10 @@ registerTrustedHandle('start-vlc-proxy', async (event, url, options = {}) => {
         return;
       }
 
-      console.log(`[FFmpeg proxy] Starting low CPU relay for ${redactUrlForLogs(url)}`);
+      if (req.method !== 'GET' || currentProxy !== proxy) {
+        res.writeHead(405).end();
+        return;
+      }
 
       let responseSent = false;
       let activeProcess = null;
@@ -3304,7 +2920,7 @@ registerTrustedHandle('start-vlc-proxy', async (event, url, options = {}) => {
       let nextProgressLogBytes = 25 * 1024 * 1024;
 
       const runFfmpeg = (mode) => {
-        if (req.socket.destroyed) {
+        if (req.socket.destroyed || currentProxy !== proxy) {
           console.log('[FFmpeg proxy] Request socket already destroyed, aborting spawn');
           return;
         }
@@ -3323,10 +2939,8 @@ registerTrustedHandle('start-vlc-proxy', async (event, url, options = {}) => {
           '-fflags', '+genpts',
           ...probeArgs,
           '-user_agent', 'VLC/3.0.18 LibVLC/3.0.18',
-          '-reconnect', '1',
-          '-reconnect_at_eof', '1',
-          '-reconnect_streamed', '1',
-          '-reconnect_delay_max', '4',
+          // The local relay and player own bounded retries. Let EOF drain the
+          // decoder instead of making FFmpeg loop a finite input indefinitely.
           '-rw_timeout', '10000000',
           ...(selectedMode.inputArgs || []),
           '-i', relayUrl,
@@ -3340,7 +2954,8 @@ registerTrustedHandle('start-vlc-proxy', async (event, url, options = {}) => {
         ], { windowsHide: true });
 
         activeProcess = proc;
-        vlcProxyProcess = proc;
+        proxy.children.add(proc);
+        proc.once('close', () => proxy.children.delete(proc));
 
         proc.stdout.on('data', (chunk) => {
           if (!responseSent) {
@@ -3364,14 +2979,12 @@ registerTrustedHandle('start-vlc-proxy', async (event, url, options = {}) => {
           }
         });
 
-        proc.stderr.on('data', (data) => {
-          const msg = data.toString().trim();
-          if (msg) console.log(`[FFmpeg] ${msg}`);
-        });
+        // Native diagnostics may contain provider credentials or the private relay token.
+        proc.stderr.resume();
 
         proc.on('exit', (code) => {
           console.log(`[FFmpeg proxy] Process (${selectedMode.label}) exited with code ${code}`);
-          if (!responseSent && code !== 0 && code !== null && !req.socket.destroyed) {
+          if (!responseSent && code !== 0 && code !== null && !req.socket.destroyed && currentProxy === proxy) {
             const nextMode = getNextFfmpegProxyMode(process.platform, mode);
             if (nextMode) {
               console.warn(`[FFmpeg proxy] ${selectedMode.label} failed before output, retrying ${nextMode}.`);
@@ -3385,9 +2998,9 @@ registerTrustedHandle('start-vlc-proxy', async (event, url, options = {}) => {
           }
         });
 
-        proc.on('error', (err) => {
-          console.error(`[FFmpeg proxy] Process (${selectedMode.label}) error:`, err);
-          if (!responseSent && !req.socket.destroyed) {
+        proc.on('error', () => {
+          console.warn(`[FFmpeg proxy] ${selectedMode.label} could not start.`);
+          if (!responseSent && !req.socket.destroyed && currentProxy === proxy) {
             const nextMode = getNextFfmpegProxyMode(process.platform, mode);
             if (nextMode) {
               console.warn(`[FFmpeg proxy] ${selectedMode.label} errored, retrying ${nextMode}.`);
@@ -3402,7 +3015,7 @@ registerTrustedHandle('start-vlc-proxy', async (event, url, options = {}) => {
         });
       };
 
-      req.on('close', () => {
+      res.on('close', () => {
         console.log(`[FFmpeg proxy] Client closed connection, killing active ffmpeg process`);
         if (activeProcess) {
           activeProcess.kill();
@@ -3412,30 +3025,15 @@ registerTrustedHandle('start-vlc-proxy', async (event, url, options = {}) => {
       runFfmpeg(requestedMode);
     });
 
-    return new Promise((resolve, reject) => {
-      vlcOutputRelayServer.on('error', reject);
-      vlcOutputRelayServer.listen(0, '127.0.0.1', () => {
-        const address = vlcOutputRelayServer.address();
-        const trustedUrl = `http://127.0.0.1:${address.port}/stream?token=${LOCAL_MEDIA_TOKEN}`;
-        vlcOutputRelayServer.freakyIptvTrustedUrl = trustedUrl;
-        registerTrustedLocalMediaUrl(trustedUrl);
-        console.log(`[FFmpeg proxy] Relay server listening on local port: ${address.port}`);
-        resolve({ ok: true, url: trustedUrl });
-      });
-    });
-  } catch (e) {
-    console.error('Failed to start FFmpeg proxy:', e);
-    stopVlcProxyProcess();
-    return {
-      ok: false,
-      errorCode: /ffmpeg/i.test(String(e?.message || e)) ? 'proxy' : 'network',
-      error: 'The compatibility video engine could not start.'
-    };
+    return await publishProxyServer(proxy, outputServer);
+  } catch {
+    stopVlcProxyProcess(proxy.id);
+    return { ok: false, errorCode: 'proxy', error: 'The compatibility video engine could not start.' };
   }
 });
 
-registerTrustedHandle('stop-vlc-proxy', () => {
-  stopVlcProxyProcess();
+registerTrustedHandle('stop-vlc-proxy', (event, proxyId) => {
+  stopVlcProxyProcess(proxyId);
   return true;
 });
 
@@ -3516,12 +3114,14 @@ registerTrustedHandle('set-playback-active', (event, active) => {
 registerTrustedHandle('set-window-fullscreen', (event, active) => {
   if (typeof active !== 'boolean') throw new TypeError('Fullscreen state must be a boolean.');
   if (!mainWindow || mainWindow.isDestroyed()) return false;
+  if (IS_HIDDEN_E2E) return false;
   mainWindow.setFullScreen(active);
   return active;
 });
 
 registerTrustedHandle('focus-app-window', () => {
   if (!mainWindow || mainWindow.isDestroyed()) return false;
+  if (IS_HIDDEN_E2E) return false;
   if (mainWindow.isMinimized()) mainWindow.restore();
   if (!mainWindow.isVisible()) mainWindow.show();
   mainWindow.focus();
@@ -3541,6 +3141,9 @@ function createWindow() {
     height: 720,
     minWidth: 1024,
     minHeight: 600,
+    show: !IS_HIDDEN_E2E,
+    skipTaskbar: IS_HIDDEN_E2E,
+    paintWhenInitiallyHidden: true,
     title: 'Freaky IPTV',
     icon: iconPath,
     autoHideMenuBar: true,
@@ -3560,6 +3163,10 @@ function createWindow() {
     }
   });
 
+  if (IS_HIDDEN_E2E) {
+    mainWindow.webContents.setBackgroundThrottling(false);
+  }
+
   mainWindow.setMenu(null);
   mainWindow.setMenuBarVisibility(false);
   mainWindow.setBackgroundColor('#101721');
@@ -3573,7 +3180,7 @@ function createWindow() {
 
   if (!app.isPackaged) {
     mainWindow.webContents.on('console-message', (details) => {
-      console.log(`[Renderer] [${details.level}] ${details.message}`);
+      console.log(`[Renderer] [${details.level}] ${sanitizeCrashText(details.message)}`);
     });
   }
 
@@ -3623,20 +3230,28 @@ function createWindow() {
 }
 
 app.whenReady().then(async () => {
+  if (process.platform === 'win32') app.setAppUserModelId('com.guiro.freakyiptv');
   initializeInstalledReleaseNotes();
   try {
     const initResult = await dataStore.init();
     dataRecoveryNotice = initResult?.recoveryNotice || null;
-    scheduleReminders(await dataStore.loadReminders());
+    try {
+      await dataStore.migrateCaches(() => loadSettingsFromFile().playlists, secretStorage.encrypt);
+    } catch {
+      console.warn('Could not protect legacy playlist caches. Migration will retry on next launch.');
+    }
+    // The renderer requests load-reminders once it has installed the in-app
+    // notification listener. Do not mark overdue reminders delivered before then.
+    require('electron').powerMonitor.on('resume', reminderScheduler.resume);
     await pruneSafetySnapshots();
   } catch (error) {
-    console.error('Failed to initialize the local data store:', error);
+    console.error('Failed to initialize the local data store.');
   }
   const { session } = require('electron');
   protocol.handle('freaky-recording', request => {
     try {
       const id = decodeURIComponent(new URL(request.url).hostname);
-      const entry = resolveRecordingId(id);
+      const entry = recordingLibrary.resolveRecordingId(id);
       return electronNet.fetch(pathToFileURL(entry.absolutePath).toString());
     } catch {
       return new Response('Recording not found.', { status: 404 });
@@ -3648,7 +3263,7 @@ app.whenReady().then(async () => {
     shouldBlockRendererNetworkRequest(details)
       .then(cancel => callback({ cancel }))
       .catch((error) => {
-        console.warn('Failed to evaluate renderer network request:', error.message || error);
+        console.warn('Failed to evaluate renderer network request.');
         callback({ cancel: true });
       });
   });
@@ -3732,7 +3347,7 @@ app.whenReady().then(async () => {
   }
 
   // Initialize Discord RPC and anonymous opt-in telemetry settings
-  const settings = loadSettingsFromFile();
+  const settings = loadSettingsForRecovery();
   applyDiscordSettings(
     settings.discordRpcEnabled,
     settings.discordShowChannel,
@@ -3789,7 +3404,7 @@ app.on('will-quit', () => {
   cleanupDiscordSocket();
   setPlaybackAwake(false);
   stopVlcProxyProcess();
-  stopRecordingPlaybackProxy();
+  recordingPlayback.stop();
   // FFmpeg children survive parent exit on Windows; stop any active recording
   // immediately so it does not keep downloading after the app closes.
   if (recordingProcess && !recordingProcess.killed) {
@@ -3950,16 +3565,15 @@ function processDiscordBuffer() {
         }
       } else if (op === 1 && msg.evt === 'ERROR') {
         const code = msg.data?.code ?? 'unknown';
-        const message = msg.data?.message || 'Discord rejected the RPC command.';
-        console.error(`[Discord RPC] Command failed (${code}): ${message}`);
+        console.error(`[Discord RPC] Command failed (${Number(code) || 'unknown'})`);
       } else if (op === 2) {
-        console.error('[Discord RPC] Discord closed the IPC connection:', msg.message || body);
+        console.error('[Discord RPC] Discord closed the IPC connection.');
         cleanupDiscordSocket();
         scheduleDiscordReconnect();
         return;
       }
     } catch (e) {
-      console.error('[Discord RPC] Failed to parse packet:', e.message);
+      console.error('[Discord RPC] Failed to parse packet.');
     }
   }
 }
