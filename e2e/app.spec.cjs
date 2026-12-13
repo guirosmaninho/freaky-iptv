@@ -18,6 +18,7 @@ let fixtureRoot;
 let mediaDirectory;
 let server;
 let baseUrl;
+let paceRecordingStream = false;
 
 function startFixtureServer(videoPath) {
   return new Promise((resolve) => {
@@ -37,7 +38,7 @@ function startFixtureServer(videoPath) {
         });
         const stream = fs.createReadStream(videoPath, { start, end, highWaterMark: 64 * 1024 });
         response.once('close', () => stream.destroy());
-        if (String(request.headers['user-agent'] || '').startsWith('VLC/')) {
+        if (paceRecordingStream) {
           stream.on('data', chunk => {
             stream.pause();
             const chunkDurationMs = fixtureDurationSeconds * 1000 * chunk.length / stat.size;
@@ -523,12 +524,16 @@ test('does not pause live playback when the video is clicked or activated from t
 });
 
 test('builds a reserve after separate playback interruptions', async () => {
-  const video = page.locator('video');
-  if (await video.count() === 0) {
-    await page.getByRole('button', { name: 'Live TV', exact: true }).click();
-    await page.getByRole('button', { name: 'Play News One', exact: true }).click();
+  if (await page.locator('.player-shell').count()) {
+    await clickHud(page.getByRole('button', { name: 'Stop playback', exact: true }));
+    await expect(page.locator('.player-shell')).toHaveCount(0);
   }
-  await expect.poll(() => video.evaluate(element => element.currentTime)).toBeGreaterThan(0.1);
+  await page.getByRole('button', { name: 'Live TV', exact: true }).click();
+  await page.locator('.live-page').getByRole('button', { name: 'Play Cinema Three', exact: true }).click();
+  await page.getByRole('button', { name: 'Expand Cinema Three player', exact: true }).click();
+  const video = page.getByLabel('Cinema Three live video', { exact: true });
+  await expect.poll(() => video.evaluate(element => !element.paused && element.currentTime > 0.1 &&
+    element.buffered.length > 0 && element.buffered.end(0) - element.currentTime >= 4)).toBe(true);
 
   // Simulate a buffer underrun while Chromium continues to handle pause and play.
   await video.evaluate(element => {
@@ -564,11 +569,16 @@ test('builds a reserve after separate playback interruptions', async () => {
 test('records and gracefully finalizes a source MKV', async () => {
   const more = page.getByRole('button', { name: 'More options' });
   await clickHud(more);
-  await page.getByRole('button', { name: 'Start recording' }).click();
-  await expect(more.locator('.player-record-dot')).toBeVisible();
-  await expect.poll(() => page.evaluate(async () => (await window.electron.getRecordingState()).bytes), {
-    timeout: 15_000
-  }).toBeGreaterThan(1024);
+  paceRecordingStream = true;
+  try {
+    await page.getByRole('button', { name: 'Start recording' }).click();
+    await expect(more.locator('.player-record-dot')).toBeVisible();
+    await expect.poll(() => page.evaluate(async () => (await window.electron.getRecordingState()).bytes), {
+      timeout: 15_000
+    }).toBeGreaterThan(1024);
+  } finally {
+    paceRecordingStream = false;
+  }
   await clickHud(more);
   await page.getByRole('button', { name: 'Stop recording' }).click();
   await expect(more.locator('.player-record-dot')).toBeHidden({ timeout: 8000 });

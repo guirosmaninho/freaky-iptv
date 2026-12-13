@@ -67,6 +67,11 @@ async function seedChannels(now = Date.now()) {
 
 test('shows live programme progress between the channel and player buttons', async () => {
   test.setTimeout(90_000);
+  const transportPosition = () => page.locator('.hud-transport').evaluate(transport => {
+    const player = transport.closest('.player-shell').getBoundingClientRect();
+    const rect = transport.getBoundingClientRect();
+    return { left: rect.left - player.left, bottom: player.bottom - rect.bottom, width: rect.width, height: rect.height };
+  });
   const now = await page.evaluate(() => Date.now());
   await page.clock.setFixedTime(now);
   await seedChannels(now);
@@ -104,8 +109,7 @@ test('shows live programme progress between the channel and player buttons', asy
     const more = hud.getByRole('button', { name: en ? 'More options' : 'Mais opções' });
     const pip = hud.getByRole('button', { name: en ? 'Picture-in-Picture' : 'Imagem na imagem' });
     const actions = hud.locator('.player-popover--right');
-    const transport = hud.locator('.hud-transport');
-    const initial = await transport.boundingBox();
+    const initial = await transportPosition();
     await expect(pip).toBeVisible();
     await expect(actions).toBeHidden();
     await clickHud(more);
@@ -139,10 +143,9 @@ test('shows live programme progress between the channel and player buttons', asy
     await expect(volume).toHaveCSS('opacity', '1');
     await volume.locator('input').hover();
     await expect(volume).toHaveCSS('opacity', '1');
-    expect(await transport.boundingBox()).toEqual(initial);
+    expect(await transportPosition()).toEqual(initial);
   }
-  const buttons = page.locator('.hud-transport');
-  const initialPosition = await buttons.boundingBox();
+  const initialPosition = await transportPosition();
   await page.clock.setSystemTime(now);
   await page.clock.fastForward(29 * 60_000);
   await expect(page.locator('.hud-programme span')).toHaveText('60 min · 1 min left');
@@ -150,7 +153,7 @@ test('shows live programme progress between the channel and player buttons', asy
   await expect(page.locator('.hud-programme strong')).toHaveText(/^Next Channel/);
   await page.clock.fastForward(60 * 60_000);
   await expect(page.locator('.hud-programme')).toHaveCount(0);
-  expect(await buttons.boundingBox()).toEqual(initialPosition);
+  expect(await transportPosition()).toEqual(initialPosition);
 });
 
 test('animates both sidebar icons when the active section changes', async () => {
