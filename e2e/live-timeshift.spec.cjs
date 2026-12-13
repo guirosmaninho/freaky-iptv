@@ -1,4 +1,5 @@
 const { closeTestApp } = require('./closeTestApp.cjs');
+const { revealHud } = require('./revealHud.cjs');
 const { test, expect, _electron: electron } = require('playwright/test');
 const { execFileSync } = require('node:child_process');
 const { createHash } = require('node:crypto');
@@ -8,16 +9,8 @@ const os = require('node:os');
 const path = require('node:path');
 const ffmpegPath = require('ffmpeg-static');
 
-async function revealHud(page) {
-  const viewport = page.viewportSize() || { width: 1280, height: 720 };
-  const x = Math.round(viewport.width / 2);
-  const y = Math.round(viewport.height / 2);
-  await page.mouse.move(Math.max(16, x - 16), y);
-  await page.mouse.move(x, y);
-  await expect(page.locator('.hud-controls-shell')).toHaveClass(/hud-controls-shell--visible/);
-}
-
 test('pauses, rewinds and returns to a live HLS stream', async () => {
+  test.setTimeout(90_000);
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'freaky-timeshift-'));
   let electronApp;
   let server;

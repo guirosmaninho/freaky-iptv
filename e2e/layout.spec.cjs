@@ -1,5 +1,6 @@
 const { test, expect, _electron: electron } = require('playwright/test');
 const { closeTestApp } = require('./closeTestApp.cjs');
+const { revealHud } = require('./revealHud.cjs');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -8,15 +9,6 @@ const { createHash } = require('node:crypto');
 let app, page, dataDir;
 const sizes = [[1024, 600], [1440, 900], [1728, 1000]];
 const settings = {playlistUrl:'',epgUrl:'',favoriteChannelIds:[],recentlyViewedChannelIds:[],autoplayLastChannel:false,autoRefreshHours:0,historyRetentionDays:3650,discordRpcEnabled:false,appearance:'light',language:'en',openedReviewIds:[],dismissedReviewIds:[]};
-
-async function revealHud() {
-  const { width, height } = await page.evaluate(() => ({ width: window.innerWidth, height: window.innerHeight }));
-  const x = Math.round(width / 2);
-  const y = Math.round(height / 2);
-  await page.mouse.move(Math.max(16, x - 16), y);
-  await page.mouse.move(x, y);
-  await expect(page.locator('.hud-controls-shell')).toHaveClass(/hud-controls-shell--visible/);
-}
 
 async function resizeNative(width, height) {
   const actual = await app.evaluate(({BrowserWindow},size)=>{const win=BrowserWindow.getAllWindows()[0];win.setContentSize(...size);return win.getContentSize();},[width,height]);
@@ -76,6 +68,7 @@ async function seedChannels(now = Date.now()) {
 test('shows live programme progress between the channel and player buttons', async () => {
   test.setTimeout(90_000);
   const now = await page.evaluate(() => Date.now());
+  await page.clock.setFixedTime(now);
   await seedChannels(now);
   for (const [language, appearance] of [['pt-PT', 'light'], ['en', 'dark']]) {
     const en = language === 'en';
@@ -94,7 +87,7 @@ test('shows live programme progress between the channel and player buttons', asy
     await expect(progress).toHaveAttribute('aria-valuetext', `${times.join(' – ')} · ${remaining}`);
     for (const width of [1024, 1201, 1280, 1321, 1440]) {
       await resizeNative(width, 688);
-      await revealHud();
+      await revealHud(page);
       await hud.screenshot({ path: `output/layout/${language}-${width}-hud.png`, animations: 'disabled' });
       const [channel, programme, transport] = await hud.evaluate(el =>
         ['.hud-channel', '.hud-programme', '.hud-transport'].map(selector => {
@@ -115,7 +108,7 @@ test('shows live programme progress between the channel and player buttons', asy
     const initial = await transport.boundingBox();
     await expect(pip).toBeVisible();
     await expect(actions).toBeHidden();
-    await revealHud();
+    await revealHud(page);
     await more.click();
     await expect(actions).toBeInViewport();
     await expect(actions.getByRole('button')).toHaveCount(4);
@@ -126,11 +119,11 @@ test('shows live programme progress between the channel and player buttons', asy
     await page.keyboard.press('Escape');
     await expect(actions).toBeHidden();
     await expect(more).toBeFocused();
-    await revealHud();
+    await revealHud(page);
     await more.click();
     await more.click();
     await expect(actions).toBeHidden();
-    await revealHud();
+    await revealHud(page);
     await more.click();
     await actions.getByRole('button', { name: en ? 'Playback statistics' : 'Estatísticas de reprodução' }).click();
     await expect(actions).toBeHidden();
@@ -138,14 +131,14 @@ test('shows live programme progress between the channel and player buttons', asy
     await page.locator('.player-stats-panel button').first().click();
     const engine = hud.getByRole('combobox');
     await expect(engine).toBeHidden();
-    await revealHud();
+    await revealHud(page);
     await hud.locator('.player-quality-button').click();
     await expect(engine).toBeInViewport();
     await page.keyboard.press('Escape');
     await expect(engine).toBeHidden();
     const volume = hud.locator('.hud-volume-slider');
     await expect(volume).toHaveCSS('opacity', '0');
-    await revealHud();
+    await revealHud(page);
     await hud.locator('.player-volume button').hover();
     await expect(volume).toHaveCSS('opacity', '1');
     await volume.locator('input').hover();
@@ -154,6 +147,7 @@ test('shows live programme progress between the channel and player buttons', asy
   }
   const buttons = page.locator('.hud-transport');
   const initialPosition = await buttons.boundingBox();
+  await page.clock.setSystemTime(now);
   await page.clock.fastForward(29 * 60_000);
   await expect(page.locator('.hud-programme span')).toHaveText('60 min · 1 min left');
   await page.clock.fastForward(60_000);

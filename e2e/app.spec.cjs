@@ -1,4 +1,5 @@
 const { closeTestApp } = require('./closeTestApp.cjs');
+const { revealHud } = require('./revealHud.cjs');
 const { test, expect, _electron: electron } = require('playwright/test');
 const { createHash } = require('node:crypto');
 const { execFileSync } = require('node:child_process');
@@ -7,6 +8,7 @@ const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
 const ffmpegPath = require('ffmpeg-static');
+const fixtureDurationSeconds = 30;
 
 test.describe.configure({ mode: 'serial' });
 
@@ -16,15 +18,6 @@ let fixtureRoot;
 let mediaDirectory;
 let server;
 let baseUrl;
-
-async function revealHud(targetPage) {
-  const viewport = targetPage.viewportSize() || { width: 1280, height: 720 };
-  const x = Math.round(viewport.width / 2);
-  const y = Math.round(viewport.height / 2);
-  await targetPage.mouse.move(Math.max(16, x - 16), y);
-  await targetPage.mouse.move(x, y);
-  await expect(targetPage.locator('.hud-controls-shell')).toHaveClass(/hud-controls-shell--visible/);
-}
 
 function startFixtureServer(videoPath) {
   return new Promise((resolve) => {
@@ -47,7 +40,8 @@ function startFixtureServer(videoPath) {
         if (String(request.headers['user-agent'] || '').startsWith('VLC/')) {
           stream.on('data', chunk => {
             stream.pause();
-            response.write(chunk, () => setTimeout(() => stream.resume(), 50));
+            const chunkDurationMs = fixtureDurationSeconds * 1000 * chunk.length / stat.size;
+            response.write(chunk, () => setTimeout(() => stream.resume(), chunkDurationMs));
           });
           stream.on('end', () => response.end());
           stream.on('error', () => response.destroy());
@@ -130,7 +124,7 @@ test.beforeAll(async () => {
     '-hide_banner', '-loglevel', 'error', '-y',
     '-f', 'lavfi', '-i', 'testsrc2=size=640x360:rate=25',
     '-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=48000',
-    '-t', '30', '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p',
+    '-t', String(fixtureDurationSeconds), '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p',
     '-c:a', 'aac', '-movflags', '+faststart', videoPath
   ]);
   server = await startFixtureServer(videoPath);
@@ -282,8 +276,7 @@ test('zaps with arrow keys, wraps channels, and preserves full app mode', async 
 
   for (const viewportWidth of [1920, 1500, 1366, 1280, 1200, 1024]) {
     await page.setViewportSize({ width: viewportWidth, height: 720 });
-    await page.mouse.move(viewportWidth / 2, 360);
-    await expect(page.locator('.hud-controls-shell')).toHaveClass(/hud-controls-shell--visible/);
+    await revealHud(page);
 
     const layoutErrors = await page.locator('.hud-controls-inner').evaluate((hud) => {
       const isVisible = (element) => {
@@ -509,6 +502,7 @@ test('captures the video frame to disk and clipboard', async () => {
   await page.getByRole('button', { name: /Expand News One player/ }).click();
   await expect(page.locator('.player-shell')).toHaveClass(/player-shell--expanded/);
 
+  await expect.poll(() => page.locator('video').evaluate(video => video.videoWidth > 0 && video.currentTime > 0)).toBe(true);
   await revealHud(page);
   await page.getByRole('button', { name: 'More options' }).click();
   await page.getByRole('button', { name: 'Take screenshot' }).click();
@@ -578,7 +572,9 @@ test('records and gracefully finalizes a source MKV', async () => {
   await more.click();
   await page.getByRole('button', { name: 'Start recording' }).click();
   await expect(more.locator('.player-record-dot')).toBeVisible();
-  await page.waitForTimeout(1500);
+  await expect.poll(() => page.evaluate(async () => (await window.electron.getRecordingState()).bytes), {
+    timeout: 15_000
+  }).toBeGreaterThan(1024);
   await revealHud(page);
   await more.click();
   await page.getByRole('button', { name: 'Stop recording' }).click();
