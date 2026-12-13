@@ -1,6 +1,6 @@
 const { test, expect, _electron: electron } = require('playwright/test');
 const { closeTestApp } = require('./closeTestApp.cjs');
-const { revealHud } = require('./revealHud.cjs');
+const { revealHud, clickHud } = require('./revealHud.cjs');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -88,7 +88,7 @@ test('shows live programme progress between the channel and player buttons', asy
     for (const width of [1024, 1201, 1280, 1321, 1440]) {
       await resizeNative(width, 688);
       await revealHud(page);
-      await hud.screenshot({ path: `output/layout/${language}-${width}-hud.png`, animations: 'disabled' });
+      if (!process.env.CI) await hud.screenshot({ path: `output/layout/${language}-${width}-hud.png`, animations: 'disabled' });
       const [channel, programme, transport] = await hud.evaluate(el =>
         ['.hud-channel', '.hud-programme', '.hud-transport'].map(selector => {
           const node = el.querySelector(selector);
@@ -108,31 +108,27 @@ test('shows live programme progress between the channel and player buttons', asy
     const initial = await transport.boundingBox();
     await expect(pip).toBeVisible();
     await expect(actions).toBeHidden();
-    await revealHud(page);
-    await more.click();
+    await clickHud(more);
     await expect(actions).toBeInViewport();
     await expect(actions.getByRole('button')).toHaveCount(4);
     await expect(actions.getByRole('button').first()).toBeFocused();
     await page.keyboard.press('ArrowDown');
     await expect(actions.getByRole('button').nth(1)).toBeFocused();
-    await actions.screenshot({ path: `output/layout/${language}-more.png` });
+    if (!process.env.CI) await actions.screenshot({ path: `output/layout/${language}-more.png` });
     await page.keyboard.press('Escape');
     await expect(actions).toBeHidden();
     await expect(more).toBeFocused();
-    await revealHud(page);
-    await more.click();
-    await more.click();
+    await clickHud(more);
+    await clickHud(more);
     await expect(actions).toBeHidden();
-    await revealHud(page);
-    await more.click();
+    await clickHud(more);
     await actions.getByRole('button', { name: en ? 'Playback statistics' : 'Estatísticas de reprodução' }).click();
     await expect(actions).toBeHidden();
     await expect(page.locator('.player-stats-panel')).toBeVisible();
     await page.locator('.player-stats-panel button').first().click();
     const engine = hud.getByRole('combobox');
     await expect(engine).toBeHidden();
-    await revealHud(page);
-    await hud.locator('.player-quality-button').click();
+    await clickHud(hud.locator('.player-quality-button'));
     await expect(engine).toBeInViewport();
     await page.keyboard.press('Escape');
     await expect(engine).toBeHidden();

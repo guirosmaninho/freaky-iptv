@@ -15,4 +15,15 @@ async function revealHud(page) {
   }, { message: 'Moving the pointer over the player should reveal interactive controls' }).toBe(true);
 }
 
-module.exports = { revealHud };
+async function clickHud(button) {
+  const page = button.page();
+  const hiddenHud = page.locator('.hud-controls-shell--hidden');
+  await page.addLocatorHandler(hiddenHud, () => revealHud(page));
+  try {
+    await button.click();
+  } finally {
+    await page.removeLocatorHandler(hiddenHud);
+  }
+}
+
+module.exports = { revealHud, clickHud };

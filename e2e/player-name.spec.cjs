@@ -1,5 +1,5 @@
 const { closeTestApp } = require('./closeTestApp.cjs');
-const { revealHud } = require('./revealHud.cjs');
+const { clickHud } = require('./revealHud.cjs');
 const { test, expect, _electron: electron } = require('playwright/test');
 const { createHash } = require('node:crypto');
 const fs = require('node:fs');
@@ -74,8 +74,7 @@ test('shows the channel name in the player while keeping the selected quality', 
     await expect(page.locator('.compact-channel')).toHaveText('Sport TV 1');
     await page.getByRole('button', { name: 'Expand Player' }).click();
     await expect(page.locator('.hud-title')).toHaveText('Sport TV 1');
-    await revealHud(page);
-    await page.getByRole('button', { name: 'Choose stream quality. Current quality: HD' }).click();
+    await clickHud(page.getByRole('button', { name: 'Choose stream quality. Current quality: HD' }));
     await expect(page.getByRole('combobox', { name: 'Channel playback engine' })).toBeVisible();
     await page.getByRole('menuitemradio', { name: 'FHD', exact: true }).click();
     await expect(page.locator('.hud-channel .player-quality-current')).toHaveText('FHD');

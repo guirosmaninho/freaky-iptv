@@ -1,5 +1,5 @@
 const { closeTestApp } = require('./closeTestApp.cjs');
-const { revealHud } = require('./revealHud.cjs');
+const { revealHud, clickHud } = require('./revealHud.cjs');
 const { test, expect, _electron: electron } = require('playwright/test');
 const { createHash } = require('node:crypto');
 const { execFileSync } = require('node:child_process');
@@ -358,8 +358,7 @@ test('zaps with arrow keys, wraps channels, and preserves full app mode', async 
 test('enters native fullscreen and returns without losing playback', async () => {
   test.skip(process.env.FREAKYIPTV_E2E_VISIBLE !== '1', 'Native fullscreen tests require FREAKYIPTV_E2E_VISIBLE=1.');
   await page.setViewportSize({ width: 1280, height: 720 });
-  await revealHud(page);
-  await page.locator('button[title="Fullscreen"]').click();
+  await clickHud(page.locator('button[title="Fullscreen"]'));
   await expect.poll(() => electronApp.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].isFullScreen())).toBe(true);
   // The macOS window flag changes before the renderer receives enter-full-screen.
   // Wait for that event to restart the HUD timer, then move away from the menu bar.
@@ -372,7 +371,7 @@ test('enters native fullscreen and returns without losing playback', async () =>
   await page.mouse.move(640, 360);
   await expect(page.locator('.player-shell')).not.toHaveClass(/player-shell--controls-hidden/);
   await expect(page.locator('.player-video--immersive')).toHaveCSS('cursor', 'default');
-  await page.locator('button[title="Exit fullscreen"]').click();
+  await clickHud(page.locator('button[title="Exit fullscreen"]'));
   await expect.poll(() => electronApp.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].isFullScreen())).toBe(false);
   await expect(page.locator('.player-shell')).toBeVisible();
 });
@@ -386,13 +385,11 @@ test('stopping playback exits native fullscreen before removing the player', asy
   await page.getByRole('button', { name: /Expand News One player/ }).click();
   await expect(page.locator('.player-shell')).toHaveClass(/player-shell--expanded/);
 
-  await revealHud(page);
-  await page.locator('button[title="Fullscreen"]').click();
+  await clickHud(page.locator('button[title="Fullscreen"]'));
   await expect(page.locator('.player-shell')).toHaveClass(/player-shell--fullscreen/);
   await expect.poll(() => electronApp.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].isFullScreen())).toBe(true);
 
-  await revealHud(page);
-  await page.locator('button[title="Stop playback"]').click();
+  await clickHud(page.locator('button[title="Stop playback"]'));
 
   await expect.poll(() => electronApp.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].isFullScreen())).toBe(false);
   await expect(page.locator('.player-shell')).toHaveCount(0);
@@ -409,12 +406,11 @@ test('collapses native fullscreen straight to the playback bar from either entry
   await expect.poll(() => video.evaluate(element => element.currentTime)).toBeGreaterThan(0.1);
   for (const expanded of [false, true]) {
     if (expanded) await page.getByRole('button', { name: 'Expand News One player' }).click();
-    await page.locator('button[title="Fullscreen"]').click();
+    await clickHud(page.locator('button[title="Fullscreen"]'));
     await expect(shell).toHaveClass(/player-shell--fullscreen/);
     await expect.poll(nativeFullscreen).toBe(true);
-    await revealHud(page);
     const position = await video.evaluate(element => element.currentTime);
-    await page.locator('button[title="Collapse player"]').click();
+    await clickHud(page.locator('button[title="Collapse player"]'));
     await expect.poll(nativeFullscreen).toBe(false);
     await expect(shell).toHaveClass(/player-shell--compact/);
     await expect(page.locator('.compact-details')).toBeVisible();
@@ -486,12 +482,12 @@ test('keeps the red stop button centered and the expanded utilities in the compa
   expect(await titles(hud, '.hud-utilities > button, .player-volume > button'))
     .toEqual([...compactUtilities.slice(0, -1), 'Collapse player']);
   await expect(hud.getByRole('button', { name: 'Pause', exact: true })).toBeEnabled();
-  await revealHud(page);
-  await hud.getByRole('button', { name: 'More options' }).click();
+  await page.clock.fastForward(2700);
+  await expect(hud).toHaveClass(/hud-controls-shell--hidden/);
+  await clickHud(hud.getByRole('button', { name: 'More options' }));
   await expect(hud.getByRole('group', { name: 'More options' }).getByRole('button')).toHaveText(actions);
   await page.keyboard.press('Escape');
-  await revealHud(page);
-  await hud.locator('button[title="Stop playback"]').click();
+  await clickHud(hud.locator('button[title="Stop playback"]'));
 });
 
 test('captures the video frame to disk and clipboard', async () => {
@@ -503,8 +499,7 @@ test('captures the video frame to disk and clipboard', async () => {
   await expect(page.locator('.player-shell')).toHaveClass(/player-shell--expanded/);
 
   await expect.poll(() => page.locator('video').evaluate(video => video.videoWidth > 0 && video.currentTime > 0)).toBe(true);
-  await revealHud(page);
-  await page.getByRole('button', { name: 'More options' }).click();
+  await clickHud(page.getByRole('button', { name: 'More options' }));
   await page.getByRole('button', { name: 'Take screenshot' }).click();
   await expect(page.locator('.player-media-notice')).toContainText('Screenshot');
   await expect.poll(() => fs.readdirSync(mediaDirectory).filter((name) => name.endsWith('.png')).length).toBe(1);
@@ -567,16 +562,14 @@ test('builds a reserve after separate playback interruptions', async () => {
 });
 
 test('records and gracefully finalizes a source MKV', async () => {
-  await revealHud(page);
   const more = page.getByRole('button', { name: 'More options' });
-  await more.click();
+  await clickHud(more);
   await page.getByRole('button', { name: 'Start recording' }).click();
   await expect(more.locator('.player-record-dot')).toBeVisible();
   await expect.poll(() => page.evaluate(async () => (await window.electron.getRecordingState()).bytes), {
     timeout: 15_000
   }).toBeGreaterThan(1024);
-  await revealHud(page);
-  await more.click();
+  await clickHud(more);
   await page.getByRole('button', { name: 'Stop recording' }).click();
   await expect(more.locator('.player-record-dot')).toBeHidden({ timeout: 8000 });
   await expect.poll(() => fs.readdirSync(mediaDirectory).filter((name) => name.endsWith('.mkv')).length).toBe(1);

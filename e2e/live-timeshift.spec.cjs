@@ -1,5 +1,5 @@
 const { closeTestApp } = require('./closeTestApp.cjs');
-const { revealHud } = require('./revealHud.cjs');
+const { revealHud, clickHud } = require('./revealHud.cjs');
 const { test, expect, _electron: electron } = require('playwright/test');
 const { execFileSync } = require('node:child_process');
 const { createHash } = require('node:crypto');
@@ -112,9 +112,8 @@ test('pauses, rewinds and returns to a live HLS stream', async () => {
     expect(Math.round(liveHud.y)).toBe(Math.round(initialHud.y));
 
     // Rewinding 10s expands the HUD upward with CSS animations while keeping transport controls anchored.
-    await revealHud(page);
     const liveTimeBeforeRewind = await readTime();
-    await rewind.click();
+    await clickHud(rewind);
     await expect.poll(readTime).toBeLessThan(liveTimeBeforeRewind - 0.5);
     await expect(hud).toHaveClass(/hud-controls-shell--timeshift/);
     await expect(controls).toBeVisible();
@@ -152,9 +151,8 @@ test('pauses, rewinds and returns to a live HLS stream', async () => {
     await expect(timeline).toBeEnabled();
 
     // Clicking Go live returns to live playback and collapses the timeshift bar back to the compact pill.
-    await revealHud(page);
     const rewoundAt = await readTime();
-    await goLiveButton.click();
+    await clickHud(goLiveButton);
     await expect(hud).not.toHaveClass(/hud-controls-shell--timeshift/);
     await expect.poll(() => video.evaluate(element => element.paused)).toBe(false);
     await expect.poll(readTime).toBeGreaterThan(rewoundAt + 1);
@@ -168,16 +166,14 @@ test('pauses, rewinds and returns to a live HLS stream', async () => {
     expect((await readControlPositions()).slice(0, 2)).toEqual(initialButtons);
 
     // Pausing a live stream expands the timeshift bar; rewinding while paused keeps playback paused.
-    await revealHud(page);
-    await pause.click();
+    await clickHud(pause);
     await expect.poll(() => video.evaluate(element => element.paused)).toBe(true);
     await expect(hud).toHaveClass(/hud-controls-shell--timeshift/);
     await expect(controls).toBeVisible();
     await expect.poll(async () => tray.evaluate(element => element.getAnimations().length)).toBe(0);
     await expect(rewind).toBeEnabled({ timeout: 15_000 });
-    await revealHud(page);
     const pausedAt = await readTime();
-    await rewind.click();
+    await clickHud(rewind);
     await expect.poll(readTime).toBeLessThan(pausedAt - 0.5);
     expect(await video.evaluate(element => element.paused)).toBe(true);
     await expect(timeline).toHaveAttribute('aria-valuetext', /behind live/);
@@ -244,8 +240,7 @@ test('pauses, rewinds and returns to a live HLS stream', async () => {
     await page.getByRole('button', { name: 'Expandir leitor de Live fixture', exact: true }).click();
     const rewindPt = hud.getByRole('button', { name: 'Recuar 10 segundos' });
     await expect(rewindPt).toBeEnabled({ timeout: 15_000 });
-    await revealHud(page);
-    await rewindPt.click();
+    await clickHud(rewindPt);
     const goLivePt = hud.getByRole('button', { name: 'Voltar ao direto', exact: true });
     await expect(goLivePt).toBeVisible();
     await expect.poll(async () => tray.evaluate(element => element.getAnimations().length)).toBe(0);
@@ -261,8 +256,7 @@ test('pauses, rewinds and returns to a live HLS stream', async () => {
     expect(bounds).toBe(true);
 
     // Turning off live rewind in Settings persists across reload and removes rewind controls and shortcuts.
-    await revealHud(page);
-    await hud.getByRole('button', { name: 'Parar reprodução' }).click();
+    await clickHud(hud.getByRole('button', { name: 'Parar reprodução' }));
     await page.setViewportSize({ width: 1280, height: 720 });
     await page.getByRole('button', { name: 'Definições', exact: true }).click();
     await page.getByRole('button', { name: 'Reprodução', exact: true }).click();
@@ -292,12 +286,10 @@ test('pauses, rewinds and returns to a live HLS stream', async () => {
     expect(await readTime()).toBeGreaterThanOrEqual(beforeDisabledArrow - 0.1);
     await expect(hud).not.toHaveClass(/hud-controls-shell--timeshift/);
 
-    await revealHud(page);
-    await hud.getByRole('button', { name: 'Pausar', exact: true }).click();
+    await clickHud(hud.getByRole('button', { name: 'Pausar', exact: true }));
     await expect.poll(() => video.evaluate(element => element.paused)).toBe(true);
     await expect(hud).not.toHaveClass(/hud-controls-shell--timeshift/);
-    await revealHud(page);
-    await hud.getByRole('button', { name: 'Reproduzir', exact: true }).click();
+    await clickHud(hud.getByRole('button', { name: 'Reproduzir', exact: true }));
     await expect.poll(() => video.evaluate(element => element.paused)).toBe(false);
   } finally {
     await closeTestApp(electronApp);

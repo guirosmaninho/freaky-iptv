@@ -7,7 +7,7 @@ const os = require('node:os');
 const path = require('node:path');
 const ffmpeg = require('ffmpeg-static');
 const { closeTestApp } = require('./closeTestApp.cjs');
-const { revealHud } = require('./revealHud.cjs');
+const { clickHud } = require('./revealHud.cjs');
 
 const xmlTime = timestamp => new Date(timestamp).toISOString().slice(0, 19).replace(/\D/g, '') + ' +0000';
 const archiveTime = timestamp => new Date(timestamp).toISOString().slice(0, 16).replace(':', '-').replace('T', ':');
@@ -130,19 +130,16 @@ test('adds an Xtream source, restores its guide offline and plays, pauses and se
     await expect(hud.getByText('Archive', { exact: true })).toBeVisible();
     const seek = hud.getByRole('slider', { name: 'Archive position' });
     await expect(seek).toHaveAttribute('max', '120');
-    await revealHud(page);
-    await hud.getByRole('button', { name: 'Pause', exact: true }).click();
+    await clickHud(hud.getByRole('button', { name: 'Pause', exact: true }));
     await expect.poll(() => video.evaluate(v => v.paused)).toBe(true);
     await seek.fill('8');
     await expect.poll(() => video.evaluate(v => v.currentTime)).toBeGreaterThan(6);
-    await revealHud(page);
-    await hud.getByRole('button', { name: 'Play', exact: true }).click();
+    await clickHud(hud.getByRole('button', { name: 'Play', exact: true }));
     await expect.poll(() => video.evaluate(v => v.paused)).toBe(false);
     await seek.fill('65');
     await expect.poll(() => archiveRequests.includes(1)).toBe(true);
     await expect.poll(async () => Number(await seek.inputValue())).toBeGreaterThan(65);
-    await revealHud(page);
-    await hud.getByRole('button', { name: 'Stop playback' }).click();
+    await clickHud(hud.getByRole('button', { name: 'Stop playback' }));
     await expect(page.locator('.player-shell')).toHaveCount(0);
 
     const previousRequests = archiveRequests.length;
