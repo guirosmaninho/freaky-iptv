@@ -1,10 +1,13 @@
-import React, { memo, useCallback, useDeferredValue, useMemo } from 'react';
+import React, { memo, useCallback, useDeferredValue, useMemo, useState } from 'react';
 import type { Channel, EPGProgram } from '../types';
 import { ChannelCard } from './ChannelCard';
 import { useI18n } from '../hooks/useI18n';
 import { useNavigationState } from '../hooks/useNavigationState';
 import { useVirtualCollection } from '../hooks/useVirtualCollection';
-import { normalizeSearchText } from '../services/searchText';
+import { filterChannelsByQuery, normalizeSearchText, programmeMatchesQuery } from '../services/searchText';
+import { groupDisplayName, type GroupEntry } from '../services/channelVisibility';
+import { plural } from '../services/plural';
+import { ManageGroupsDialog, type ChannelVisibilityPatch } from './ManageGroupsDialog';
 import '../navigation.css';
 
 interface LiveGridProps {
@@ -19,6 +22,17 @@ interface LiveGridProps {
   initialCategory?: string;
   showFavoritesOnly?: boolean;
   qualityMappings?: Record<string, string>;
+  /** Groups of the active playlist in user order; enables "Manage groups". */
+  groupEntries?: GroupEntry[];
+  showHiddenChannels?: boolean;
+  /** App asks for the parental PIN first when the lock is on and show is true. */
+  onShowHiddenChannelsChange?: (show: boolean) => Promise<void>;
+  onUpdateChannelVisibility?: (patch: ChannelVisibilityPatch) => void;
+  onHideChannel?: (channel: Channel) => void;
+  parentalLockEnabled?: boolean;
+  /** Marks hidden channels that are listed because hidden channels are shown. */
+  isChannelHidden?: (channel: Channel) => boolean;
+  onUnhideChannel?: (channel: Channel) => void;
 }
 
 const LiveGridComponent: React.FC<LiveGridProps> = ({
@@ -32,7 +46,15 @@ const LiveGridComponent: React.FC<LiveGridProps> = ({
   getChannelEpgInfo,
   initialCategory = 'All channels',
   showFavoritesOnly = false,
-  qualityMappings
+  qualityMappings,
+  groupEntries,
+  showHiddenChannels = false,
+  onShowHiddenChannelsChange,
+  onUpdateChannelVisibility,
+  onHideChannel,
+  parentalLockEnabled,
+  isChannelHidden,
+  onUnhideChannel
 }) => {
   const { t, locale } = useI18n();
   const { state, updateState, saveScrollTop, initialScrollTop, density, setDensity } = useNavigationState(showFavoritesOnly ? 'favorites' : 'live', initialCategory);
@@ -52,38 +74,28 @@ const LiveGridComponent: React.FC<LiveGridProps> = ({
     return (channel.variants || []).some(variant => favoriteChannelIds.has(variant.id));
   }, [favoriteChannelIds]);
 
+  const scopedChannels = useMemo(() => {
+    if (showFavoritesOnly) return channels.filter(isChannelFavorite);
+    return effectiveSelectedCategory === 'All channels' ? channels : channels.filter(channel => channel.groupTitle === effectiveSelectedCategory);
+  }, [channels, effectiveSelectedCategory, isChannelFavorite, showFavoritesOnly]);
+
   const filteredChannels = useMemo(() => {
     const hasSearch = normalizedSearchText.length > 0;
 
     if (!showFavoritesOnly && effectiveSelectedCategory === 'All channels' && !hasSearch) {
       return channels;
     }
+    if (!hasSearch) return scopedChannels;
+    return filterChannelsByQuery(scopedChannels, deferredSearchText, undefined, {
+      scope: showFavoritesOnly ? 'favorites' : 'live',
+      key: getChannelEpgInfo,
+      alsoMatch: (channel, query) => programmeMatchesQuery(getChannelEpgInfo(channel).program, query)
+    }).channels;
+  }, [channels, scopedChannels, deferredSearchText, effectiveSelectedCategory, getChannelEpgInfo, normalizedSearchText, showFavoritesOnly]);
 
-    const result: Channel[] = [];
-
-    for (const channel of channels) {
-      if (showFavoritesOnly && !isChannelFavorite(channel)) {
-        continue;
-      }
-
-      if (!showFavoritesOnly && effectiveSelectedCategory !== 'All channels' && channel.groupTitle !== effectiveSelectedCategory) {
-        continue;
-      }
-
-      if (hasSearch) {
-        const channelMatch = normalizeSearchText(channel.name).includes(normalizedSearchText);
-        if (!channelMatch) {
-          const epg = getChannelEpgInfo(channel);
-          const programMatch = epg.program?.title ? normalizeSearchText(epg.program.title).includes(normalizedSearchText) : false;
-          if (!programMatch) continue;
-        }
-      }
-
-      result.push(channel);
-    }
-
-    return result;
-  }, [channels, effectiveSelectedCategory, getChannelEpgInfo, isChannelFavorite, normalizedSearchText, showFavoritesOnly]);
+  const [managingGroups, setManagingGroups] = useState(false);
+  const canManageGroups = !showFavoritesOnly && Boolean(groupEntries && onUpdateChannelVisibility && onShowHiddenChannelsChange);
+  const countLabel = plural(locale, filteredChannels.length, { one: t('{count} channel available'), other: t('{count} channels available') });
 
   const { scrollContainerRef, handleScroll, resetScroll, handleFocusCapture, handleBlurCapture, columns, virtualized, window: virtualWindow } = useVirtualCollection({
     itemCount: filteredChannels.length,
@@ -123,6 +135,9 @@ const LiveGridComponent: React.FC<LiveGridProps> = ({
           currentProgress={progress}
           activeChannelId={activeChannel?.id}
           qualityMappings={qualityMappings}
+          onHide={onHideChannel}
+          isHidden={showHiddenChannels && (isChannelHidden?.(channel) ?? false)}
+          onUnhide={onUnhideChannel}
         />
       </div>
     );
@@ -140,7 +155,7 @@ const LiveGridComponent: React.FC<LiveGridProps> = ({
     >
       <header className="page-header live-page-header">
         <div>
-          <h2>{t(showFavoritesOnly ? 'Favorites' : 'Live TV')} <span className="page-result-count" role="status" aria-live="polite" aria-label={t('{count} channels available', { count: filteredChannels.length.toLocaleString(locale) })}>{filteredChannels.length.toLocaleString(locale)}</span></h2>
+          <h2>{t(showFavoritesOnly ? 'Favourites' : 'Live TV')} <span className="page-result-count" role="status" aria-label={countLabel}>{filteredChannels.length.toLocaleString(locale)}</span></h2>
         </div>
       </header>
 
@@ -166,7 +181,7 @@ const LiveGridComponent: React.FC<LiveGridProps> = ({
             >
               {categories.map((cat, idx) => (
                 <option key={idx} value={cat} style={{ background: 'var(--bg-deep)', color: 'var(--text-primary)' }}>
-                  {cat === 'All channels' ? t('All channels') : cat}
+                  {cat === 'All channels' ? t('All channels') : groupDisplayName(cat, t)}
                 </option>
               ))}
             </select>
@@ -180,7 +195,7 @@ const LiveGridComponent: React.FC<LiveGridProps> = ({
               type="search"
               aria-label={t('Search channels or programmes')}
               className="text-input"
-              placeholder={t('Search channels or programmes...')}
+              placeholder={t('Search channels or programmes…')}
               value={searchText}
               onChange={(e) => {
                 const nextValue = e.target.value;
@@ -198,6 +213,11 @@ const LiveGridComponent: React.FC<LiveGridProps> = ({
               </svg>
             </div>
           </div>
+          {canManageGroups && (
+            <button type="button" className="btn-secondary live-manage-groups" aria-haspopup="dialog" onClick={() => setManagingGroups(true)}>
+              {t('Manage groups')}
+            </button>
+          )}
           <div className="segmented-control density-control" role="group" aria-label={t('Channel card density')}>
             {(['compact', 'comfortable', 'large'] as const).map(option => (
               <button
@@ -258,7 +278,7 @@ const LiveGridComponent: React.FC<LiveGridProps> = ({
           >
             <strong>{t(normalizedSearchText || effectiveSelectedCategory !== 'All channels'
               ? 'No matching channels found.'
-              : showFavoritesOnly ? 'No favorite channels yet.' : 'No channels available.')}</strong>
+              : showFavoritesOnly ? 'No favourite channels yet.' : 'No channels available.')}</strong>
             <button type="button" className="btn-secondary" onClick={() => {
               if (normalizedSearchText || effectiveSelectedCategory !== 'All channels') {
                 resetScroll();
@@ -268,6 +288,17 @@ const LiveGridComponent: React.FC<LiveGridProps> = ({
           </div>
         )}
       </div>
+      {canManageGroups && groupEntries && onUpdateChannelVisibility && onShowHiddenChannelsChange && (
+        <ManageGroupsDialog
+          open={managingGroups}
+          groupEntries={groupEntries}
+          showHiddenChannels={showHiddenChannels}
+          parentalLockEnabled={parentalLockEnabled}
+          onShowHiddenChannelsChange={onShowHiddenChannelsChange}
+          onUpdateChannelVisibility={onUpdateChannelVisibility}
+          onClose={() => setManagingGroups(false)}
+        />
+      )}
     </div>
   );
 };

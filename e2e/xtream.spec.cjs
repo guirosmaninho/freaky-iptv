@@ -98,9 +98,9 @@ test('adds an Xtream source, restores its guide offline and plays, pauses and se
       await expect(field(name)).toBeChecked();
       await field(name).uncheck();
     }
-    await field('Volume normalization').check();
+    await field('Volume normalisation').check();
     await button('Sources').click();
-    await button('Synchronize now').click();
+    await button('Synchronise now').click();
     await expect(button('Play Fixture News')).toBeVisible();
 
     // Restoring cached metadata must not require a second successful API call.

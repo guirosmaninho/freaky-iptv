@@ -1,0 +1,3 @@
+/* The status line stays mounted so screen readers announce later messages. */
+.recordings-message:empty { margin: 0; }
+.recording-play-icon svg { display: block; }

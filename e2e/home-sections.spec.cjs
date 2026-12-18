@@ -32,7 +32,7 @@ test('customizes Home, manages reminders and resumes a recording across reloads'
     };
     app = await electron.launch({
       args: ['.', '--disable-gpu', '--mute-audio'], cwd: path.resolve(__dirname, '..'),
-      env: { ...process.env, FREAKYIPTV_E2E: '1', FREAKYIPTV_DATA_DIR: root }
+      env: { ...process.env, FREAKYIPTV_E2E: '1', FREAKYIPTV_DATA_DIR: root, FREAKYIPTV_RECORDINGS_DIR: recordingDirectory }
     });
     const page = await app.firstWindow();
     await page.evaluate(async ({ playlistUrl, recordingDirectory, cache }) => {
@@ -44,14 +44,14 @@ test('customizes Home, manages reminders and resumes a recording across reloads'
     await page.reload();
     const button = name => page.getByRole('button', { name, exact: true });
     const headings = page.locator('.home-page .section-heading h3');
-    await expect(headings).toHaveText(['Starting soon', 'Favorites', 'Up next in favorites', 'Recently viewed']);
+    await expect(headings).toHaveText(['Starting soon', 'Favourites', 'Up next in favourites', 'Recently viewed']);
     await button('Set reminder for Sports programme').click();
     await expect(button('Remove reminder for Sports programme')).toBeVisible();
     await page.locator('.home-customizer summary').click();
-    await button('Move Favorites up').click();
+    await button('Move Favourites up').click();
     await page.getByRole('checkbox', { name: 'Recently viewed' }).uncheck();
     await page.reload();
-    await expect(headings).toHaveText(['Favorites', 'Starting soon', 'Up next in favorites']);
+    await expect(headings).toHaveText(['Favourites', 'Starting soon', 'Up next in favourites']);
     await button('Remove reminder for Sports programme').click();
     await expect(button('Set reminder for Sports programme')).toBeVisible();
     await button('Recordings').click();

@@ -45,8 +45,8 @@ test('filters playback quality by source, channel and local date and clears fail
 
     await button('Settings').click();
     await button('Privacy').click();
-    page.once('dialog', dialog => dialog.accept());
     await button('Clear history').click();
+    await page.getByRole('dialog', { name: 'Clear all viewing history' }).getByRole('button', { name: 'Clear history', exact: true }).click();
     await expect.poll(() => page.evaluate(() => localStorage.getItem('freaky-short-failures-v1'))).toBeNull();
     await button('Statistics').click();
     await expect(quality).toContainText('No playback attempts in this period.');

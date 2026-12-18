@@ -6,11 +6,17 @@ import type { Channel, EPGProgram, Reminder } from '../types';
 import { useI18n } from '../hooks/useI18n';
 import { useNavigationState } from '../hooks/useNavigationState';
 import { useVirtualCollection } from '../hooks/useVirtualCollection';
-import { normalizeSearchText } from '../services/searchText';
+import { channelMatchesQuery, filterChannelsByQuery, normalizeSearchText, programmeMatchesQuery } from '../services/searchText';
+import { displayProgrammeTitle } from '../services/epgShared';
+import { ProgrammeDetailDialog } from './ProgrammeDetailDialog';
 import { getChannelBaseNamePreserveCase } from '../services/utils';
 import { getChannelInitials, isUsableChannelLogo } from '../services/channelArtwork';
+import { groupDisplayName } from '../services/channelVisibility';
 import '../navigation.css';
 import './archiveGuide.css';
+
+// Keep in sync with .navigation-guide .tv-guide-row in navigation.css.
+const GUIDE_ROW_HEIGHT = 112;
 
 interface TvGuideTabProps {
   notice: string;
@@ -40,6 +46,7 @@ interface TvGuideRowProps {
   ambiguous?: boolean;
   reminders: Reminder[];
   onToggleReminder: (channel: Channel, programme: EPGProgram) => void;
+  onOpenProgramme: (channel: Channel, programme: EPGProgram) => void;
 }
 
 const TvGuideRowComponent: React.FC<TvGuideRowProps> = ({
@@ -53,7 +60,8 @@ const TvGuideRowComponent: React.FC<TvGuideRowProps> = ({
   upcoming,
   ambiguous,
   reminders,
-  onToggleReminder
+  onToggleReminder,
+  onOpenProgramme
 }) => {
   const { t, locale } = useI18n();
   const displayName = getChannelBaseNamePreserveCase(channel.name, qualityMappings) || channel.name;
@@ -67,7 +75,7 @@ const TvGuideRowComponent: React.FC<TvGuideRowProps> = ({
         className={`player-ghost-button tv-guide-reminder-button${isReminderSet ? ' is-active' : ''}`}
         onClick={(event) => { event.stopPropagation(); onToggleReminder(channel, programme); }}
         aria-pressed={isReminderSet}
-        aria-label={t(isReminderSet ? 'Remove reminder for {programme}' : 'Set reminder for {programme}', { programme: programme.title })}
+        aria-label={t(isReminderSet ? 'Remove reminder for {programme}' : 'Set reminder for {programme}', { programme: displayProgrammeTitle(programme.title, t) })}
       >
         {t(isReminderSet ? 'Reminder set' : 'Remind me')}
       </button>
@@ -78,13 +86,16 @@ const TvGuideRowComponent: React.FC<TvGuideRowProps> = ({
     <div className={`tv-guide-cell tv-guide-upcoming ${className}`}>
       {upcomingProgram ? (
         <>
-          <span className="sr-only">{label}</span>
-          <span className="tv-guide-program-title" title={upcomingProgram.title}>
-            {upcomingProgram.title}
-          </span>
-          <span className="tv-guide-program-time">
-            {formatTime(upcomingProgram.startUtc, locale)} - {formatTime(upcomingProgram.stopUtc, locale)}
-          </span>
+          <button type="button" className="tv-guide-programme-button" aria-haspopup="dialog"
+            onClick={(event) => { event.stopPropagation(); onOpenProgramme(channel, upcomingProgram); }}>
+            <span className="sr-only">{label}</span>
+            <span className="tv-guide-program-title" title={displayProgrammeTitle(upcomingProgram.title, t)}>
+              {displayProgrammeTitle(upcomingProgram.title, t)}
+            </span>
+            <span className="tv-guide-program-time">
+              {formatTime(upcomingProgram.startUtc, locale)} – {formatTime(upcomingProgram.stopUtc, locale)}
+            </span>
+          </button>
           {overlaps && <span className="tv-guide-overlap" title={t('The source provides overlapping programme times.')}>
             {t('Schedule overlap')}
           </span>}
@@ -130,24 +141,26 @@ const TvGuideRowComponent: React.FC<TvGuideRowProps> = ({
 
       <div className="tv-guide-cell tv-guide-current">
         {program ? (
-          <>
-            <span className="tv-guide-program-title tv-guide-program-title--current" title={program.title}>
-              {program.title}
+          <button type="button" className="tv-guide-programme-button" aria-haspopup="dialog"
+            onClick={(event) => { event.stopPropagation(); onOpenProgramme(channel, program); }}>
+            <span className="sr-only">{t('Now airing')}</span>
+            <span className="tv-guide-program-title tv-guide-program-title--current" title={displayProgrammeTitle(program.title, t)}>
+              {displayProgrammeTitle(program.title, t)}
             </span>
             <span className="tv-guide-progress" aria-hidden="true">
               <span style={{ width: `${progress}%` }} />
             </span>
             <span className="tv-guide-program-time">
-              {formatTime(program.startUtc, locale)} - {formatTime(program.stopUtc, locale)}
+              {formatTime(program.startUtc, locale)} – {formatTime(program.stopUtc, locale)}
             </span>
-          </>
+          </button>
         ) : (
           <span className={`tv-guide-empty${ambiguous ? ' tv-guide-empty--ambiguous' : ''}`}>{t(ambiguous ? 'Schedule unavailable: ambiguous channel identifier' : 'No schedule available')}</span>
         )}
       </div>
 
       {renderUpcomingCell(upcoming[0], t('Next'), overlapFlags[0])}
-      {renderUpcomingCell(upcoming[1], t('Later'), overlapFlags[1], 'tv-guide-later-2')}
+      {renderUpcomingCell(upcoming[1], t('After that'), overlapFlags[1], 'tv-guide-later-2')}
       {renderUpcomingCell(upcoming[2], t('Later'), overlapFlags[2], 'tv-guide-later-3')}
     </div>
   );
@@ -176,6 +189,7 @@ const TvGuideRow = memo(TvGuideRowComponent, (prevProps, nextProps) => {
     prevProps.onPlayChannel === nextProps.onPlayChannel &&
     prevProps.onLogoError === nextProps.onLogoError &&
     prevProps.onToggleReminder === nextProps.onToggleReminder &&
+    prevProps.onOpenProgramme === nextProps.onOpenProgramme &&
     areUpcomingEqual(prevProps.upcoming, nextProps.upcoming)
   );
 });
@@ -203,6 +217,8 @@ const TvGuideTabComponent: React.FC<TvGuideTabProps> = ({
   const browsingArchive = showArchive && hasArchive;
   const archiveDate = useMemo(() => new Intl.DateTimeFormat(locale, { day: 'numeric', month: 'short' }), [locale]);
   const [logoFailedMap, setLogoFailedMap] = useState<Record<string, boolean>>({});
+  const [detail, setDetail] = useState<{ channel: Channel; programme: EPGProgram } | null>(null);
+  const handleOpenProgramme = useCallback((channel: Channel, programme: EPGProgram) => setDetail({ channel, programme }), []);
   const categories = useMemo(() => [...new Set(['All channels', ...channels.map(channel => channel.groupTitle).filter(Boolean)])], [channels]);
   const effectiveSelectedCategory = categories.includes(selectedCategory) ? selectedCategory : 'All channels';
   const deferredSearchText = useDeferredValue(searchText);
@@ -220,36 +236,30 @@ const TvGuideTabComponent: React.FC<TvGuideTabProps> = ({
     [onToggleReminder, reminderLeadMinutes]
   );
 
+  const categoryChannels = useMemo(() => effectiveSelectedCategory === 'All channels'
+    ? channels : channels.filter(channel => channel.groupTitle === effectiveSelectedCategory), [channels, effectiveSelectedCategory]);
   const filteredChannels = useMemo(() => {
     if (browsingArchive) return [];
-    if (!normalizedSearchText && effectiveSelectedCategory === 'All channels') {
-      return channels;
-    }
-
-    return channels.filter(channel => {
-      if (effectiveSelectedCategory !== 'All channels' && channel.groupTitle !== effectiveSelectedCategory) return false;
-      if (!normalizedSearchText) return true;
-      const nameMatch = normalizeSearchText(channel.name).includes(normalizedSearchText);
-      if (nameMatch) return true;
-
-      const epg = getChannelEpgInfo(channel);
-      const activeMatch = epg.program?.title ? normalizeSearchText(epg.program.title).includes(normalizedSearchText) : false;
-      const upcomingMatch = epg.upcoming?.some(prog => normalizeSearchText(prog.title).includes(normalizedSearchText)) || false;
-      return activeMatch || upcomingMatch;
-    });
-  }, [channels, getChannelEpgInfo, normalizedSearchText, effectiveSelectedCategory, browsingArchive]);
+    if (!normalizedSearchText) return categoryChannels;
+    return filterChannelsByQuery(categoryChannels, deferredSearchText, undefined, {
+      scope: 'guide', key: getChannelEpgInfo,
+      alsoMatch: (channel, query) => {
+        const epg = getChannelEpgInfo(channel);
+        return programmeMatchesQuery(epg.program, query) || (epg.upcoming?.some(item => programmeMatchesQuery(item, query)) ?? false);
+      }
+    }).channels;
+  }, [browsingArchive, categoryChannels, deferredSearchText, getChannelEpgInfo, normalizedSearchText]);
 
   const listings = useMemo(() => browsingArchive ? archiveListings(channels, schedules, nowMs) : [],
     [browsingArchive, channels, schedules, nowMs]);
   const filteredListings = useMemo(() => listings.filter(({ channel, programme }) =>
     (effectiveSelectedCategory === 'All channels' || channel.groupTitle === effectiveSelectedCategory) &&
-    (!normalizedSearchText || normalizeSearchText(channel.name).includes(normalizedSearchText) ||
-      normalizeSearchText(programme.title).includes(normalizedSearchText))
+    (!normalizedSearchText || channelMatchesQuery(channel, normalizedSearchText) || programmeMatchesQuery(programme, normalizedSearchText))
   ), [listings, effectiveSelectedCategory, normalizedSearchText]);
 
   const { scrollContainerRef, handleScroll, resetScroll, handleFocusCapture, handleBlurCapture, virtualized, window: virtualWindow } = useVirtualCollection({
     itemCount: browsingArchive ? filteredListings.length : filteredChannels.length,
-    itemHeight: browsingArchive ? 82 : 148,
+    itemHeight: browsingArchive ? 82 : GUIDE_ROW_HEIGHT,
     gap: 8,
     leadingHeight: browsingArchive ? 0 : 42,
     initialScrollTop,
@@ -264,12 +274,12 @@ const TvGuideTabComponent: React.FC<TvGuideTabProps> = ({
         className={virtualized ? 'navigation-virtual-guide-row' : undefined}
         style={top === undefined ? undefined : { top }}>
         <button type="button" className="archive-guide-row"
-          aria-label={t('Play archive: {programme}', { programme: programme.title })}
+          aria-label={t('Play archive: {programme}', { programme: displayProgrammeTitle(programme.title, t) })}
           aria-describedby={`archive-channel-${index} archive-time-${index}`}
           onClick={() => onPlayArchive(channel, programme)}>
           <span id={`archive-channel-${index}`} className="tv-guide-channel-name" title={channel.name}>{channel.name}</span>
           <span className="archive-guide-details">
-            <span className="tv-guide-program-title" title={programme.title}>{programme.title}</span>
+            <span className="tv-guide-program-title" title={displayProgrammeTitle(programme.title, t)}>{displayProgrammeTitle(programme.title, t)}</span>
             <span id={`archive-time-${index}`} className="tv-guide-program-time">
               {archiveDate.format(start)} · {formatTime(programme.startUtc, locale)} – {formatTime(programme.stopUtc, locale)}
             </span>
@@ -309,6 +319,7 @@ const TvGuideTabComponent: React.FC<TvGuideTabProps> = ({
           ambiguous={ambiguous}
           reminders={reminders}
           onToggleReminder={handleRowToggleReminder}
+          onOpenProgramme={handleOpenProgramme}
         />
       </div>
     );
@@ -326,7 +337,7 @@ const TvGuideTabComponent: React.FC<TvGuideTabProps> = ({
             type="search"
             aria-label={t('Search TV guide channels or programmes')}
             className="text-input"
-            placeholder={t('Search channels or programmes...')}
+            placeholder={t('Search channels or programmes…')}
             value={searchText}
             onChange={(event) => {
               const nextValue = event.target.value;
@@ -361,7 +372,7 @@ const TvGuideTabComponent: React.FC<TvGuideTabProps> = ({
       <div className="navigation-guide-filters">
         <label htmlFor="guide-category" className="field-label">{t('Category')}</label>
         <select id="guide-category" className="text-input" value={effectiveSelectedCategory} onChange={(event) => { resetScroll(); updateState({ selectedCategory: event.target.value, scrollTop: 0 }); }}>
-          {categories.map(category => <option key={category} value={category}>{category === 'All channels' ? t('All channels') : category}</option>)}
+          {categories.map(category => <option key={category} value={category}>{category === 'All channels' ? t('All channels') : groupDisplayName(category, t)}</option>)}
         </select>
         {hasArchive && (
           <button type="button" className="btn-secondary archive-toggle" aria-pressed={browsingArchive}
@@ -387,7 +398,7 @@ const TvGuideTabComponent: React.FC<TvGuideTabProps> = ({
               <span>{t('Channel')}</span>
               <span>{t('Now airing')}</span>
               <span>{t('Next')}</span>
-              <span className="tv-guide-later-2">{t('Later')}</span>
+              <span className="tv-guide-later-2">{t('After that')}</span>
               <span className="tv-guide-later-3">{t('Later')}</span>
             </div>
 
@@ -409,6 +420,14 @@ const TvGuideTabComponent: React.FC<TvGuideTabProps> = ({
           </div>
         )}
       </div>
+      {detail && (
+        <ProgrammeDetailDialog
+          programme={detail.programme}
+          channelName={getChannelBaseNamePreserveCase(detail.channel.name, qualityMappings) || detail.channel.name}
+          onPlayChannel={() => onPlayChannel(detail.channel)}
+          onClose={() => setDetail(null)}
+        />
+      )}
     </div>
   );
 };

@@ -15,36 +15,43 @@ const fallbackBlob = 'fallback:000102030405060708090a0b0c0d0e0f:AAECAwQFBgcICQoL
 function mockSafeStorage() {
   const values = new Map();
   return {
-    isEncryptionAvailable: () => true,
-    encryptString(value) {
+    isAsyncEncryptionAvailable: async () => true,
+    // Synchronous calls are deprecated in Electron 45 and removed in 46.
+    isEncryptionAvailable: () => assert.fail('synchronous safeStorage API used'),
+    encryptString: () => assert.fail('synchronous safeStorage API used'),
+    decryptString: () => assert.fail('synchronous safeStorage API used'),
+    encryptSync(value) {
       const token = randomBytes(24);
       values.set(token.toString('hex'), value);
       return token;
     },
-    decryptString(token) {
+    async encryptStringAsync(value) {
+      return this.encryptSync(value);
+    },
+    async decryptStringAsync(token) {
       const key = token.toString('hex');
       if (!values.has(key)) throw new Error('Unknown machine key');
-      return values.get(key);
+      return { result: values.get(key), shouldReEncrypt: false };
     }
   };
 }
 
 for (const platform of ['darwin', 'win32']) {
-  it(`round-trips versioned credentials through safeStorage on ${platform}`, () => {
+  it(`round-trips versioned credentials through safeStorage on ${platform}`, async () => {
     const storage = createSecretStorage({ platform, safeStorage: mockSafeStorage() });
-    const cipher = storage.encrypt(playlist);
+    const cipher = await storage.encrypt(playlist);
     assert.match(cipher, versionPrefix);
-    assert.equal(storage.decrypt(cipher), playlist);
-    assert.equal(storage.encrypt(''), '');
-    assert.equal(storage.decrypt(''), '');
+    assert.equal(await storage.decrypt(cipher), playlist);
+    assert.equal(await storage.encrypt(''), '');
+    assert.equal(await storage.decrypt(''), '');
     const disk = { PlaylistUrl: cipher, EpgUrl: '' };
-    assert.equal(storage.migrateSettings(disk), disk);
+    assert.equal(await storage.migrateSettings(disk), disk);
   });
 }
 
-it('migrates active and inactive legacy values while preserving unrelated settings and the input', () => {
+it('migrates active and inactive legacy values while preserving unrelated settings and the input', async () => {
   const safeStorage = mockSafeStorage();
-  const oldSafeStorage = 'safeStorage:' + safeStorage.encryptString(guide).toString('base64');
+  const oldSafeStorage = 'safeStorage:' + safeStorage.encryptSync(guide).toString('base64');
   const storage = createSecretStorage({
     platform: 'win32',
     safeStorage,
@@ -65,7 +72,7 @@ it('migrates active and inactive legacy values while preserving unrelated settin
     ]
   };
   const oldCopy = structuredClone(old);
-  const next = storage.migrateSettings(old);
+  const next = await storage.migrateSettings(old);
   assert.deepEqual(old, oldCopy);
   assert.equal(next.Theme, 'dark');
   assert.equal(next.ActivePlaylistId, 'news');
@@ -73,13 +80,13 @@ it('migrates active and inactive legacy values while preserving unrelated settin
   for (const entry of [next, ...next.Playlists]) {
     assert.match(entry.PlaylistUrl, versionPrefix);
     assert.match(entry.EpgUrl, versionPrefix);
-    assert.equal(storage.decrypt(entry.PlaylistUrl), playlist);
-    assert.equal(storage.decrypt(entry.EpgUrl), guide);
+    assert.equal(await storage.decrypt(entry.PlaylistUrl), playlist);
+    assert.equal(await storage.decrypt(entry.EpgUrl), guide);
   }
-  assert.equal(storage.migrateSettings(next), next);
+  assert.equal(await storage.migrateSettings(next), next);
 });
 
-it('reads tagged v1 DPAPI on Windows and never calls its reader on macOS', () => {
+it('reads tagged v1 DPAPI on Windows and never calls its reader on macOS', async () => {
   const legacy = { PlaylistUrl: 'v1:dpapi:' + dpapiBlob };
   let reads = 0;
   const unprotectDpapi = value => {
@@ -89,23 +96,23 @@ it('reads tagged v1 DPAPI on Windows and never calls its reader on macOS', () =>
   };
   const windows = createSecretStorage({ platform: 'win32', safeStorage: mockSafeStorage(), unprotectDpapi });
   const mac = createSecretStorage({ platform: 'darwin', safeStorage: mockSafeStorage(), unprotectDpapi });
-  const migrated = windows.migrateSettings(legacy);
+  const migrated = await windows.migrateSettings(legacy);
   assert.match(migrated.PlaylistUrl, versionPrefix);
-  assert.equal(windows.decrypt(migrated.PlaylistUrl), playlist);
-  assert.throws(() => mac.migrateSettings(legacy));
+  assert.equal(await windows.decrypt(migrated.PlaylistUrl), playlist);
+  await assert.rejects(mac.migrateSettings(legacy));
   assert.equal(reads, 1);
 });
 
-it('migrates lower-case URLs written before playlist profiles existed', () => {
+it('migrates lower-case URLs written before playlist profiles existed', async () => {
   const storage = createSecretStorage({ platform: 'darwin', safeStorage: mockSafeStorage() });
-  const next = storage.migrateSettings({ playlistUrl: playlist, epgUrl: guide });
-  const decoded = decodePlaylistSettings(next, storage.decrypt);
+  const next = await storage.migrateSettings({ playlistUrl: playlist, epgUrl: guide });
+  const decoded = await decodePlaylistSettings(next, storage.decrypt);
   assert.equal(decoded.playlistUrl, playlist);
   assert.equal(decoded.epgUrl, guide);
   assert.doesNotMatch(JSON.stringify(next), /provider\.invalid|fixture-only/);
 });
 
-it('preserves every original value and redacts native errors when any profile migration fails', () => {
+it('preserves every original value and redacts native errors when any profile migration fails', async () => {
   const storage = createSecretStorage({
     platform: 'win32',
     safeStorage: mockSafeStorage(),
@@ -116,7 +123,7 @@ it('preserves every original value and redacts native errors when any profile mi
     { Id: 'last', Name: 'Last', PlaylistUrl: dpapiBlob, EpgUrl: '' }
   ] };
   const before = structuredClone(disk);
-  assert.throws(() => storage.migrateSettings(disk), error => {
+  await assert.rejects(storage.migrateSettings(disk), error => {
     assert.doesNotMatch(String(error.stack), /provider\.invalid|fixture-only/);
     assert.ok(!String(error.message).includes(dpapiBlob));
     return true;
@@ -124,24 +131,24 @@ it('preserves every original value and redacts native errors when any profile mi
   assert.deepEqual(disk, before);
 });
 
-it('rejects unknown ciphertext versions without passing them to a legacy helper', () => {
+it('rejects unknown ciphertext versions without passing them to a legacy helper', async () => {
   let calls = 0;
   const storage = createSecretStorage({
     platform: 'win32', safeStorage: mockSafeStorage(),
     unprotectDpapi() { calls += 1; return playlist; }
   });
-  assert.throws(() => storage.decrypt('v99:unsupported:fixture-only'), error => {
+  await assert.rejects(storage.decrypt('v99:unsupported:fixture-only'), error => {
     assert.doesNotMatch(String(error), /fixture-only/);
     return true;
   });
   assert.equal(calls, 0);
 });
 
-it('keeps new secrets off disk when OS encryption is unavailable', () => {
+it('keeps new secrets off disk when OS encryption is unavailable', async () => {
   const safeStorage = mockSafeStorage();
-  safeStorage.isEncryptionAvailable = () => false;
+  safeStorage.isAsyncEncryptionAvailable = async () => false;
   const storage = createSecretStorage({ platform: 'darwin', safeStorage });
-  assert.throws(() => storage.encrypt(playlist), error => {
+  await assert.rejects(storage.encrypt(playlist), error => {
     assert.doesNotMatch(String(error), /provider\.invalid|fixture-only/);
     return true;
   });
@@ -152,16 +159,26 @@ it('restores a password-encrypted backup under an independent machine key after 
     platform: 'win32', safeStorage: mockSafeStorage(), unprotectDpapi: () => playlist
   });
   const target = createSecretStorage({ platform: 'darwin', safeStorage: mockSafeStorage() });
-  const migrated = origin.migrateSettings({ PlaylistUrl: dpapiBlob, EpgUrl: guide });
-  assert.throws(() => target.decrypt(migrated.PlaylistUrl));
-  const recovered = decodePlaylistSettings(migrated, origin.decrypt);
+  const migrated = await origin.migrateSettings({ PlaylistUrl: dpapiBlob, EpgUrl: guide });
+  await assert.rejects(target.decrypt(migrated.PlaylistUrl));
+  const recovered = await decodePlaylistSettings(migrated, origin.decrypt);
   const payload = { schemaVersion: 2, settings: recovered, history: [], reminders: [] };
   const envelope = await encryptBackup(payload, 'portable fixture password');
   assert.doesNotMatch(JSON.stringify(envelope), /provider\.invalid|fixture-only|safeStorage/);
   const imported = await decryptBackup(envelope, 'portable fixture password');
   const { settings } = mergeImportedData({ settings: {}, history: [] }, imported);
-  const targetDisk = encodePlaylistSettings(settings, target.encrypt);
+  const targetDisk = await encodePlaylistSettings(settings, target.encrypt);
   assert.match(targetDisk.PlaylistUrl, versionPrefix);
-  assert.throws(() => origin.decrypt(targetDisk.PlaylistUrl));
-  assert.deepEqual(decodePlaylistSettings(targetDisk, target.decrypt), recovered);
+  await assert.rejects(origin.decrypt(targetDisk.PlaylistUrl));
+  assert.deepEqual(await decodePlaylistSettings(targetDisk, target.decrypt), recovered);
+});
+
+it('reports keys that the OS asks to re-encrypt', async () => {
+  let reEncrypt = 0;
+  const safeStorage = mockSafeStorage();
+  const decryptStringAsync = safeStorage.decryptStringAsync.bind(safeStorage);
+  safeStorage.decryptStringAsync = async token => ({ ...(await decryptStringAsync(token)), shouldReEncrypt: true });
+  const storage = createSecretStorage({ platform: 'darwin', safeStorage, onShouldReEncrypt: () => { reEncrypt += 1; } });
+  assert.equal(await storage.decrypt(await storage.encrypt(playlist)), playlist);
+  assert.equal(reEncrypt, 1);
 });

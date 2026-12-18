@@ -16,19 +16,19 @@ const secondary = {
   id: 'sports', name: 'Sports', playlistUrl: 'https://second.test/playlist', epgUrl: 'https://second.test/guide?token=guide-secret'
 };
 
-it('retains the original playlist and guide when reading older settings', () => {
-  const selection = decodePlaylistSettings({ PlaylistUrl: original.playlistUrl, EpgUrl: secondary.epgUrl }, reveal);
+it('retains the original playlist and guide when reading older settings', async () => {
+  const selection = await decodePlaylistSettings({ PlaylistUrl: original.playlistUrl, EpgUrl: secondary.epgUrl }, reveal);
   assert.equal(selection.activePlaylistId, 'legacy');
   assert.equal(selection.playlists.length, 1);
   assert.equal(selection.playlistUrl, original.playlistUrl);
   assert.equal(selection.epgUrl, secondary.epgUrl);
 });
 
-it('encrypts each saved URL and restores the selected playlist separately from inactive ones', () => {
+it('encrypts each saved URL and restores the selected playlist separately from inactive ones', async () => {
   const settings = { playlists: [original, secondary], activePlaylistId: secondary.id };
-  const encoded = encodePlaylistSettings(settings, obfuscate);
+  const encoded = await encodePlaylistSettings(settings, obfuscate);
   assert.doesNotMatch(JSON.stringify(encoded), /provider\.test|second\.test|main-secret|guide-secret/);
-  assert.deepEqual(decodePlaylistSettings(encoded, decode), {
+  assert.deepEqual(await decodePlaylistSettings(encoded, decode), {
     ...settings, playlistUrl: secondary.playlistUrl, epgUrl: secondary.epgUrl
   });
 });
@@ -37,6 +37,15 @@ it('rejects duplicate IDs, unsafe URLs and a missing active playlist', () => {
   assert.throws(() => validatePlaylistSettings({ playlists: [original, { ...secondary, id: original.id }], activePlaylistId: 'legacy' }));
   assert.throws(() => validatePlaylistSettings({ playlists: [{ ...original, playlistUrl: 'file:///secret' }], activePlaylistId: 'legacy' }));
   assert.throws(() => validatePlaylistSettings({ playlists: [original], activePlaylistId: 'missing' }));
+});
+
+it('accepts a local file source only when the host approved that exact file', () => {
+  const local = { ...original, playlistUrl: 'file:///Users/viewer/Lists/main.m3u', epgUrl: 'file:///Users/viewer/Lists/guide.xml.gz' };
+  const settings = { playlists: [local], activePlaylistId: 'legacy' };
+  assert.throws(() => validatePlaylistSettings(settings));
+  assert.throws(() => validatePlaylistSettings(settings, { isApprovedLocalUrl: url => url === local.playlistUrl }));
+  const approved = new Set([local.playlistUrl, local.epgUrl]);
+  validatePlaylistSettings(settings, { isApprovedLocalUrl: url => approved.has(url) });
 });
 
 it('preserves edits from a caller that changes the previous top-level URLs', () => {

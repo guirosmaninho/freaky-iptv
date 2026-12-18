@@ -1,10 +1,18 @@
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { join } from 'node:path';
+import { gzipSync } from 'node:zlib';
 import { describe, it } from 'node:test';
 
 const readProjectFile = (fileName: string) => readFileSync(join(process.cwd(), fileName), 'utf8');
+const requireFromProject = createRequire(join(process.cwd(), 'package.json'));
+// main.cjs composes factories from electron/*.cjs; source-level guarantees
+// that moved there are checked across the whole host.
+const readHostSource = () => [readProjectFile('main.cjs'), ...readdirSync(join(process.cwd(), 'electron'))
+  .filter(file => file.endsWith('.cjs'))
+  .map(file => readProjectFile(join('electron', file)))].join('\n');
 
 function loadDispatchReminder(env: Record<string, string> = {}) {
   const source = readProjectFile('main.cjs');
@@ -32,12 +40,14 @@ function loadDispatchReminder(env: Record<string, string> = {}) {
     'mainWindow',
     'app',
     'process',
+    'hostI18n',
     `${functionSource}; return dispatchReminder;`
   ) as (
     Notification: typeof FakeNotification,
     mainWindow: { isDestroyed: () => boolean; webContents: { send: (channel: string, payload: Record<string, unknown>) => void }; flashFrame: (flash: boolean) => void },
     app: { dock?: { bounce: (type: string) => void } },
-    process: { platform: string; env?: Record<string, string> }
+    process: { platform: string; env?: Record<string, string> },
+    hostI18n: { t: (text: string, params?: Record<string, string>) => string; formatTime: (date: Date) => string }
   ) => (reminder: Record<string, unknown>) => void;
 
   return {
@@ -49,39 +59,12 @@ function loadDispatchReminder(env: Record<string, string> = {}) {
         flashFrame: () => { flashed += 1; }
       },
       { dock: { bounce: () => { bounced += 1; } } },
-      { platform: 'win32', env }
+      { platform: 'win32', env },
+      requireFromProject('./electron/hostI18n.cjs').createHostI18n()
     ),
     sent,
     counts: () => ({ nativeNotificationShown, flashed, bounced })
   };
-}
-
-type LookupResult = { address: string; family: number };
-type LookupCallback = (
-  error: Error | null,
-  addressOrAddresses?: string | LookupResult[],
-  family?: number
-) => void;
-
-function loadCreateGuardedLookup(
-  resolveNetworkTarget: (hostname: string, allowPrivateNetwork: boolean) => Promise<LookupResult>
-) {
-  const source = readProjectFile('main.cjs');
-  const functionSource = source.match(/function createGuardedLookup\(allowPrivateNetwork\) \{[\s\S]*?\n\}/)?.[0];
-  assert.ok(functionSource, 'createGuardedLookup implementation not found');
-
-  const loadFunction = new Function(
-    'resolveNetworkTarget',
-    `${functionSource}; return createGuardedLookup;`
-  ) as (
-    resolveNetworkTarget: (hostname: string, allowPrivateNetwork: boolean) => Promise<LookupResult>
-  ) => (allowPrivateNetwork: boolean) => (
-    hostname: string,
-    options: { all?: boolean },
-    callback: LookupCallback
-  ) => void;
-
-  return loadFunction(resolveNetworkTarget);
 }
 
 describe('Electron security contract', () => {
@@ -149,72 +132,53 @@ describe('Electron security contract', () => {
     assert.deepEqual(directHandles, []);
     assert.deepEqual(directListeners, []);
     assert.match(source, /assertPayloadSize\(settings,\s*MAX_SETTINGS_PAYLOAD_BYTES/);
-    assert.match(source, /assertPayloadSize\(snapshot,\s*MAX_CACHE_PAYLOAD_BYTES/);
+    assert.match(source, /bytes\.byteLength > MAX_CACHE_PAYLOAD_BYTES/);
     assert.match(source, /assertPayloadSize\(sessions,\s*MAX_HISTORY_PAYLOAD_BYTES/);
   });
 
-  it('blocks private network targets and rechecks redirects', () => {
+  it('blocks private network targets before any request and rechecks resolved addresses', async () => {
     const source = readProjectFile('main.cjs');
+    const { assertAllowedNetworkTarget, createNetworkGuard } = requireFromProject('./electron/networkGuard.cjs');
+    for (const host of ['127.0.0.1', 'localhost', '10.0.0.4', '192.168.1.1', '169.254.169.254', '[::1]', '::ffff:127.0.0.1', 'fd00::1']) {
+      assert.throws(() => assertAllowedNetworkTarget(host, false), /private|local/i, host);
+    }
+    assert.doesNotThrow(() => assertAllowedNetworkTarget('203.0.113.10', false));
+    const guard = createNetworkGuard({ lookup: async () => [{ address: '10.1.2.3', family: 4 }] });
+    await assert.rejects(guard.resolveNetworkTarget('rebind.invalid', false));
+    const publicGuard = createNetworkGuard({ lookup: async () => [{ address: '203.0.113.10', family: 4 }] });
+    assert.equal((await publicGuard.resolveNetworkTarget('example.invalid', false)).address, '203.0.113.10');
 
-    assert.match(source, /function isPrivateNetworkAddress\(/);
-    assert.match(source, /async function resolveNetworkTarget\(/);
-    assert.match(source, /async function shouldBlockRendererNetworkRequest\(/);
     assert.match(source, /webRequest\.onBeforeRequest\(\{\s*urls:\s*\['http:\/\/\*\/\*', 'https:\/\/\*\/\*'\]\s*\}/);
-    assert.match(source, /await resolveNetworkTarget\(parsed\.hostname,\s*false\)/);
-    assert.match(source, /!app\.isPackaged && process\.env\.FREAKYIPTV_E2E === '1' && isLoopbackHostname\(parsed\.hostname\)/);
-    assert.match(source, /TRUSTED_LOCAL_MEDIA_URLS/);
-    assert.match(source, /registerTrustedLocalMediaUrl\(relay\.url\)/);
-    assert.match(source, /unregisterTrustedLocalMediaUrl\(relay\.url\)/);
-    assert.match(source, /server\.freakyIptvTrustedUrl = trustedUrl/);
-    assert.match(source, /registerTrustedLocalMediaUrl\(trustedUrl\)/);
-    assert.match(source, /const allowPrivateNetwork = false/);
-    assert.match(source, /requestRawUrl\(new URL\(location, parsedUrl\)\.toString\(\), redirectCount \+ 1/);
-    assert.match(source, /openStreamingHttpRequest\(currentUrl, \{\s*allowPrivateNetwork: false,\s*maxRedirects: MAX_REDIRECTS,\s*resolveTarget: resolvePlaybackTarget/);
+    assert.match(source, /await resolveNetworkTarget\(parsed\.hostname, false\)/);
+    assert.match(source, /!IS_PACKAGED_BUILD && process\.env\.FREAKYIPTV_E2E === '1' && isLoopbackHostname\(parsed\.hostname\)/);
+    assert.match(source, /localMedia\.isTrusted\(details\.url\)/);
     assert.doesNotMatch(source, /options\.allowPrivateNetwork/);
     assert.match(source, /registerTrustedHandle\('start-playback-relay'/);
   });
 
-  it('returns an address list when Node requests lookup options.all', async () => {
-    const createGuardedLookup = loadCreateGuardedLookup(async () => ({ address: '203.0.113.10', family: 4 }));
-    const lookup = createGuardedLookup(false);
-
-    await new Promise<void>((resolve, reject) => {
-      lookup('example.com', { all: true }, (error, addresses, family) => {
-        try {
-          assert.ifError(error);
-          assert.deepEqual(addresses, [{ address: '203.0.113.10', family: 4 }]);
-          assert.equal(family, undefined);
-          resolve();
-        } catch (assertionError) {
-          reject(assertionError);
-        }
-      });
-    });
-  });
-
-  it('caps decompressed playlist and EPG bodies', () => {
-    const source = readProjectFile('main.cjs');
-
-    assert.match(source, /MAX_DECOMPRESSED_TEXT_BYTES/);
-    assert.match(source, /maxOutputLength:\s*MAX_DECOMPRESSED_TEXT_BYTES/);
+  it('caps decompressed playlist and EPG bodies', async () => {
+    const { decodeTextBody } = requireFromProject('./electron/textDownload.cjs');
+    const bomb = gzipSync(Buffer.alloc(4 * 1024 * 1024, 0x41));
+    await assert.rejects(decodeTextBody(bomb, 'gzip', 1024 * 1024), (error: { code?: string }) => error.code === 'too-large');
+    assert.equal((await decodeTextBody(gzipSync(Buffer.from('#EXTM3U')), '')).toString('utf8'), '#EXTM3U');
   });
 
   it('redacts stream URLs before logging and enables the complete Discord presence by default', () => {
-    const mainSource = readProjectFile('main.cjs');
-    const appSource = readProjectFile('src/App.tsx');
+    const mainSource = readHostSource();
+    const settingsStoreSource = readProjectFile('src/hooks/useSettingsStore.ts');
     const playerSource = readProjectFile('src/components/VideoPlayer.tsx');
 
     assert.doesNotMatch(mainSource, /console\.\w+\([^\n]*details\.url/);
-    assert.doesNotMatch(mainSource, /emitRecordingState\([^\n]*(?:errorText|error\.message)/);
+    assert.doesNotMatch(mainSource, /console\.\w+\([^\n]*(?:sourceUrl|relayUrl|inputUrl|playlistUrl)/);
     assert.doesNotMatch(mainSource, /Starting low CPU relay for:\s*\$\{url\}/);
-    assert.match(mainSource, /enabled:\s*true,\s*showChannel/);
+    assert.match(mainSource, /enabled:\s*appSettings\?\.discordRpcEnabled \?\? true,\s*showChannel/);
     assert.doesNotMatch(playerSource, /proxy for URL/);
     assert.match(mainSource, /discordRpcEnabled: true/);
     assert.match(mainSource, /discordShowProgram: true/);
-    assert.match(appSource, /discordShowProgram, setDiscordShowProgram\] = useState\(true\)/);
+    assert.match(settingsStoreSource, /discordShowProgram, setDiscordShowProgram\] = useState\(true\)/);
     assert.match(mainSource, /DiscordArtworkPreferenceVersion/);
     assert.match(mainSource, /discordShowArtwork:\s*true/);
-    assert.match(appSource, /discordShowArtwork, setDiscordShowArtwork\] = useState\(true\)/);
+    assert.match(settingsStoreSource, /discordShowArtwork, setDiscordShowArtwork\] = useState\(true\)/);
   });
 
   it('uses OS-backed settings encryption and only blocks suspension during playback', () => {
@@ -222,10 +186,12 @@ describe('Electron security contract', () => {
     const playerSource = readProjectFile('src/components/VideoPlayer.tsx');
     const secretSource = readProjectFile('electron/secretStorage.cjs');
 
-    assert.match(secretSource, /safeStorage\.encryptString/);
-    assert.match(secretSource, /safeStorage\.decryptString/);
+    assert.match(secretSource, /safeStorage\.encryptStringAsync/);
+    assert.match(secretSource, /safeStorage\.decryptStringAsync/);
+    assert.doesNotMatch(secretSource, /safeStorage\.(?:encryptString|decryptString)\(/);
     assert.match(mainSource, /createSecretStorage\(\{/);
-    assert.match(mainSource, /encodePlaylistSettings\(settings, secretStorage\.encrypt\)/);
+    assert.match(mainSource, /createSettingsStore\(\{[\s\S]*?secretStorage,/);
+    assert.match(readProjectFile('electron/settingsStore.cjs'), /encodePlaylistSettings\(settings, encrypt\)/);
     assert.doesNotMatch(readProjectFile('electron/dataWorker.cjs'), /safeStorage|createSecretStorage/);
     assert.match(mainSource, /registerTrustedHandle\('set-playback-active'/);
     assert.match(playerSource, /setPlaybackActive\(true\)/);
@@ -258,8 +224,10 @@ describe('Electron security contract', () => {
       homepage?: string;
     };
 
-    assert.match(mainSource, /https:\/\/github\.com\/guirosmaninho\/freaky-iptv/);
-    assert.match(mainSource, /https:\/\/github\.com\/guirosmaninho\/freaky-iptv\/issues\/new/);
+    const { PROJECT_URL } = requireFromProject('./electron/updateService.cjs');
+    assert.equal(PROJECT_URL, 'https://github.com/guirosmaninho/freaky-iptv');
+    assert.match(mainSource, /const NEW_ISSUE_URL = `\$\{PROJECT_URL\}\/issues\/new`/);
+    assert.match(mainSource, /ALLOWED_EXTERNAL_URLS = new Set\(\[PROJECT_URL, NEW_ISSUE_URL, GITHUB_RELEASES_URL, PRIVACY_POLICY_URL\]\)/);
     assert.doesNotMatch(mainSource, /startsWith\(['"]https:\/\/github\.com\//);
     assert.doesNotMatch(mainSource, /BUG_REPORT_WEBHOOK_URL|submit-bug-report|postDiscordWebhook/);
     assert.doesNotMatch(preloadSource, /submitBugReport/);
@@ -283,6 +251,8 @@ describe('Electron security contract', () => {
     assert.match(html, /object-src 'none'/);
     assert.match(mainSource, /Content-Security-Policy'[\s\S]*frame-ancestors 'none'/);
     assert.match(html, /worker-src 'self' blob:/);
+    assert.doesNotMatch(html, /ws:\/\/localhost/);
+    assert.ok(packageJson.build?.asarUnpack?.includes('electron/dataWorker.cjs'));
     assert.equal(packageJson.build?.asar, true);
     assert.ok(packageJson.build?.asarUnpack?.includes('native-runtime-package/**'));
   });
@@ -306,12 +276,11 @@ describe('Electron security contract', () => {
     assert.match(mainSource, /registerTrustedHandle\('start-playback-relay'/);
     assert.match(mainSource, /registerTrustedHandle\('stop-playback-relay'/);
     assert.match(mainSource, /registerTrustedHandle\('get-playback-relay-traffic'/);
-    assert.match(mainSource, /const recordingInputUrl = relay \? `\$\{relay\.url\}&consumer=recording` : request\.sourceUrl/);
     assert.match(mainSource, /registerTrustedHandle\('copy-statistics-card'/);
     assert.match(mainSource, /registerTrustedHandle\('save-statistics-card'/);
     assert.doesNotMatch(mainSource, /registerTrustedHandle\('begin-playback-recording'/);
     assert.match(mainSource, /registerTrustedHandle\('copy-text'/);
-    assert.match(mainSource, /return \{ ok: true, url: trustedUrl, proxyId: proxy\.id \}/);
+    assert.match(readProjectFile('electron/proxyService.cjs'), /return \{ ok: true, url: trustedUrl, proxyId: proxy\.id \}/);
     assert.match(preloadSource, /exportBackup/);
     assert.match(preloadSource, /capturePlaybackFrame/);
     assert.match(preloadSource, /getRecordingThumbnail/);

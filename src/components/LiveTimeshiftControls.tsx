@@ -1,13 +1,18 @@
-import { useCallback, useEffect, useRef } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useI18n } from '../hooks/useI18n';
-import { isAtLiveEdge } from '../services/liveTimeshift';
+import { isAtLiveEdge, quantizeLiveTimeline, sameLiveTimeline } from '../services/liveTimeshift';
 import type { LiveTimeline } from '../services/liveTimeshift';
+
+const TRAY_POLL_MS = 250;
 
 interface LiveTimeshiftControlsProps {
   open: boolean;
   enabled: boolean;
-  timeline: LiveTimeline | null;
   available: boolean;
+  /** Reads the current timeline from the media element. Polled only while the tray is open. */
+  readTimeline: () => LiveTimeline | null;
+  /** Changes after a seek, so the tray shows the new position at once. */
+  revision: number;
   onSeek: (position: number) => void;
   onGoLive: () => void;
   onScrubStart?: () => void;
@@ -23,8 +28,9 @@ function formatLag(seconds: number) {
 export function LiveTimeshiftControls({
   open,
   enabled,
-  timeline,
   available,
+  readTimeline,
+  revision,
   onSeek,
   onGoLive,
   onScrubStart,
@@ -37,6 +43,29 @@ export function LiveTimeshiftControls({
   const scrubTargetRef = useRef<{ timeline: LiveTimeline; position: number } | null>(null);
   const pointerCleanupRef = useRef<(() => void) | null>(null);
   const triggerGoLiveRef = useRef<() => void>(() => {});
+  // The tray owns its live position: a re-render here does not re-render the player.
+  const [timeline, setTimeline] = useState<LiveTimeline | null>(null);
+
+  const syncTimeline = useCallback(() => {
+    const next = readTimeline();
+    // Some engines briefly report no buffered range after a seek: keep the last one.
+    if (!next) return;
+    const quantized = quantizeLiveTimeline(next);
+    setTimeline(current => sameLiveTimeline(current, quantized) ? current : quantized);
+  }, [readTimeline]);
+
+  useLayoutEffect(() => {
+    // Reads the media element (an external system) before paint, so an opening
+    // tray or a seek never shows a stale position for one frame.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    if (open) syncTimeline();
+  }, [open, revision, syncTimeline]);
+
+  useEffect(() => {
+    if (!open) return;
+    const timer = window.setInterval(syncTimeline, TRAY_POLL_MS);
+    return () => window.clearInterval(timer);
+  }, [open, syncTimeline]);
 
   const clearPointerScrub = useCallback(() => {
     pointerCleanupRef.current?.();

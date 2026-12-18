@@ -56,3 +56,27 @@ test('rewrites nested native HLS playlists, keys and segments through guarded op
   assert.ok(proxiedBytes > 8);
   assert.equal((await fetch(new URL('/unregistered', local))).status, 404);
 });
+
+test('refuses DASH and other non-HLS manifests instead of passing remote segment URLs through', async t => {
+  const server = http.createServer((req, res) => {
+    if (req.url === '/live.mpd') return res.writeHead(200, { 'content-type': 'application/dash+xml' }).end('<MPD><BaseURL>http://cdn.invalid/</BaseURL></MPD>');
+    return res.writeHead(200, { 'content-type': 'application/octet-stream' }).end('<?xml version="1.0"?><manifest/>');
+  });
+  const port = await listen(server);
+  t.after(() => { server.close(); server.closeAllConnections(); });
+  const controller = new AbortController();
+  for (const path of ['/live.mpd', '/opaque']) {
+    const local = await startNativeProxyInput(`http://127.0.0.1:${port}${path}`, {
+      listen: async proxy => {
+        t.after(() => { controller.abort(); proxy.close(); proxy.closeAllConnections(); });
+        return listen(proxy);
+      },
+      resolveTarget: () => ({ address: '127.0.0.1', family: 4 }),
+      signal: controller.signal,
+      onBytes() {}
+    });
+    const response = await fetch(local);
+    assert.equal(response.status, 415, path);
+    assert.doesNotMatch(await response.text(), /cdn\.invalid/);
+  }
+});

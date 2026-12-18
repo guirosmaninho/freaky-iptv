@@ -51,3 +51,21 @@ test('commits a system locale only when its translations are ready', async () =>
     await setAppLanguage('en');
   }
 });
+
+test('every catalogue entry has a translation with the same placeholders', async () => {
+  const { ptPtCatalogue } = await import('../src/services/i18nCatalogue');
+  const placeholders = (text: string) => (text.match(/\{\w+\}/g) ?? []).sort();
+  for (const [english, portuguese] of Object.entries(ptPtCatalogue) as Array<[string, string]>) {
+    assert.ok(portuguese.trim(), `${english} has no translation`);
+    assert.deepEqual(placeholders(portuguese), placeholders(english), english);
+    assert.doesNotMatch(english, /\.\.\./, `${english} should use the ellipsis character`);
+  }
+});
+
+test('leaves unknown text and already-formatted values unchanged', async () => {
+  await setAppLanguage('pt-PT');
+  assert.equal(translate('Week of {start}', undefined, { start: '4 mar.' }), 'Semana de 4 mar.');
+  assert.equal(translate('ENOENT: no such file'), 'ENOENT: no such file');
+  assert.equal(translate('Backup exported to C:/x.freakyiptv-backup.'), 'Backup exported to C:/x.freakyiptv-backup.');
+  await setAppLanguage('en');
+});

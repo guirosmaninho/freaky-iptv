@@ -41,11 +41,6 @@
   font-weight: 600;
 }
 
-@media (max-width: 920px) {
-  .archive-guide-row { padding-inline: 10px; gap: 8px; }
-  .navigation-guide-filters:has(.archive-toggle) select { min-width: 0; }
-}
-
 .navigation-guide .guide-refresh-notice {
   display: flex;
   align-items: center;

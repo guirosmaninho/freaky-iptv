@@ -66,15 +66,28 @@ function archiveUrl(source, streamId, startUtc, durationMinutes) {
   return `${streamPath(source, 'timeshift')}/${durationMinutes}/${year}-${month}-${day}:${hour}-${minute}/${streamId}.ts`;
 }
 
-async function request(source, downloadText, action) {
-  const url = apiUrl(source, 'player_api.php', action);
+function parseXtreamJson(text) {
   try {
-    return JSON.parse((await downloadText(url)).trim());
+    return JSON.parse(String(text).trim());
   } catch {
-    // Network errors and JSON syntax errors can include the complete request
-    // or a fragment of the response, which often echoes both credentials.
+    // JSON syntax errors can include a fragment of the response, which often
+    // echoes both credentials.
     throw new Error('Could not read Xtream data.');
   }
+}
+
+async function requestText(source, downloadText, action) {
+  const url = apiUrl(source, 'player_api.php', action);
+  try {
+    return await downloadText(url);
+  } catch {
+    // Network errors can include the complete request URL.
+    throw new Error('Could not read Xtream data.');
+  }
+}
+
+async function request(source, downloadText, action) {
+  return parseXtreamJson(await requestText(source, downloadText, action));
 }
 
 function count(value) {
@@ -111,13 +124,11 @@ function safeMetadata(source, value, artwork = false) {
   return url && ['http:', 'https:'].includes(url.protocol) && !url.username && !url.password ? url.href : '';
 }
 
-async function loadXtream(source, downloadText) {
-  const account = await testXtream(source, downloadText);
-  if (account.status !== 'Active') throw new Error('The Xtream account is inactive.');
-  const [categories, streams] = await Promise.all([
-    request(source, downloadText, 'get_live_categories'),
-    request(source, downloadText, 'get_live_streams')
-  ]);
+// Large providers return tens of megabytes of JSON. The host runs this pure
+// transform in a worker thread (see xtreamWorker.cjs).
+function buildXtreamChannels(source, categoriesText, streamsText) {
+  const categories = parseXtreamJson(categoriesText);
+  const streams = parseXtreamJson(streamsText);
   if (!Array.isArray(categories) || !Array.isArray(streams)) throw new Error(INVALID_RESPONSE);
   const groups = new Map();
   for (const category of categories) {
@@ -133,17 +144,30 @@ async function loadXtream(source, downloadText) {
     const categoryId = numericId(stream.category_id);
     const epgChannelId = safeMetadata(source, stream.epg_channel_id);
     const tvArchive = count(stream.tv_archive) === 1 ? 1 : 0;
+    // The provider's channel number drives numeric zapping, as tvg-chno does for M3U.
+    const channelNumber = count(stream.num);
     channels.push({
       id: `xtream-${streamId}`, streamId, categoryId, epgChannelId, tvgId: epgChannelId,
       name: safeMetadata(source, stream.name) || `#${streamId}`,
       groupTitle: groups.get(categoryId) || '',
       logoUrl: safeMetadata(source, stream.stream_icon, true),
-      duration: -1, attributes: { 'stream-id': streamId },
+      duration: -1, attributes: channelNumber > 0 ? { 'stream-id': streamId, 'tvg-chno': String(channelNumber) } : { 'stream-id': streamId },
       streamUrl: liveUrl(source, streamId), tvArchive,
       tvArchiveDuration: tvArchive ? count(stream.tv_archive_duration) : 0
     });
   }
+  return channels;
+}
+
+async function loadXtream(source, downloadText, { buildChannels = buildXtreamChannels } = {}) {
+  const account = await testXtream(source, downloadText);
+  if (account.status !== 'Active') throw new Error('The Xtream account is inactive.');
+  const [categoriesText, streamsText] = await Promise.all([
+    requestText(source, downloadText, 'get_live_categories'),
+    requestText(source, downloadText, 'get_live_streams')
+  ]);
+  const channels = await buildChannels(source, categoriesText, streamsText);
   return { channels, account };
 }
 
-module.exports = { testXtream, loadXtream, liveUrl, archiveUrl, xmltvUrl, validateXtreamSource };
+module.exports = { testXtream, loadXtream, buildXtreamChannels, liveUrl, archiveUrl, xmltvUrl, validateXtreamSource };

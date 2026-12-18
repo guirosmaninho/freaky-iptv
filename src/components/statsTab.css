@@ -61,14 +61,14 @@
   font-size: 13px;
   color: var(--ui-text-primary);
   background: var(--ui-surface-1);
-  border: 1px solid var(--ui-border);
+  border: 1px solid var(--ui-control-border);
   border-radius: var(--ui-radius-control);
   text-overflow: ellipsis;
   color-scheme: dark;
 }
 
 :root[data-theme="light"] .stats-filters :is(select, input) { color-scheme: light; }
-.stats-filters :is(select, input):hover { border-color: var(--ui-control-border); }
+.stats-filters :is(select, input):hover { border-color: var(--ui-text-tertiary); }
 .stats-filters .btn-secondary:disabled { border-color: var(--ui-border); color: var(--ui-text-tertiary); opacity: 1; background: none; cursor: default; }
 
 .stats-panel, .stats-summary-grid {

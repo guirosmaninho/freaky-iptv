@@ -1,7 +1,7 @@
 .reminder-notification {
   position: fixed;
   inset: 20px 20px auto auto;
-  z-index: 30000;
+  z-index: var(--z-reminders);
   max-width: calc(100vw - 40px);
   display: flex;
   align-items: center;

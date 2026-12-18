@@ -18,7 +18,7 @@
 .home-customizer-item, .home-customizer-item label { display: flex; align-items: center; gap: 6px; }
 .home-customizer-item label { flex: 1; cursor: pointer; }
 .home-customizer-item input { accent-color: var(--ui-accent); }
-.home-page .home-customizer-item .btn-secondary { min-width: 34px; padding: 0; font-size: 17px; }
+.home-page .home-customizer-item .btn-secondary { display: grid; place-items: center; min-width: 34px; padding: 0; }
 .home-programme-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(min(100%, 265px), 1fr));
@@ -63,7 +63,8 @@
   border-radius: 50%;
   color: var(--ui-text-secondary);
 }
-.home-reminder[aria-pressed=true], .home-resume-button > span:first-child { color: var(--ui-accent); }
+.home-reminder[aria-pressed=true], .home-resume-button > svg:first-child { color: var(--ui-accent); }
+.home-resume-button > svg:first-child { flex: 0 0 auto; }
 .home-reminder:hover { background: var(--ui-surface-2); }
 .home-resume-button { overflow: hidden; }
 .home-resume-button progress {
@@ -74,3 +75,7 @@
   height: 3px;
   accent-color: var(--ui-accent);
 }
+
+/* First run: a playlist file can be dropped on the Home hero. */
+.home-greeting-hero.is-drop-target { outline: 2px dashed var(--ui-accent); outline-offset: -6px; }
+.home-drop-error { margin: 8px 0 0; color: var(--ui-danger); font-size: 13px; }

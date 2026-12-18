@@ -1,44 +1,45 @@
+/* Design tokens.
+   - The --ui-* set (src/app-ui.css) is the current app palette, with light-theme values.
+   - The tokens below are the player palette: the compact bar, HUD and overlays draw on
+     dark glass in both themes, so they keep these fixed values. Inside the app pages
+     (.home-page, .live-page, .tv-guide-tab, .stats-page, .settings-page, .about-page,
+     .recordings-library) they are aliased to their --ui-* equivalents. */
 :root {
-  /* macOS reference palette: dark navy window, blue selection, satin liquid glass */
-  --bg-base: #070b14;
   --bg-deep: #090b16;
-  --bg-tint: #101321;
-  --sidebar-bg: rgba(13, 16, 28, 0.58);
-  --surface-panel: rgba(18, 21, 34, 0.62);
-  --surface-panel-alt: rgba(24, 27, 43, 0.64);
-  --surface-glass: rgba(255, 255, 255, 0.052);
-  --surface-glass-hover: rgba(255, 255, 255, 0.095);
   --surface-card: rgba(24, 27, 43, 0.56);
-  --surface-card-hover: rgba(35, 39, 58, 0.66);
-  --surface-rail: rgba(255, 255, 255, 0.08);
-  
+
   --text-primary: #f4f7ff;
   --text-secondary: rgba(226, 232, 247, 0.7);
   --text-tertiary: rgba(226, 232, 247, 0.62);
-  
+
   --accent-primary: #1f7aff;
-  --accent-secondary: #ff7a1a;
-  --accent-tertiary: #20d071;
-  --accent-violet: #20d071;
-  --accent-magenta: #ff7a1a;
-  --accent-cyan: #44b7ff;
   --accent-hover: #58a0ff;
-  --danger-live: #ff4f64;
   --progress-track: rgba(236, 241, 255, 0.14);
-  --glass-border: rgba(255, 255, 255, 0.11);
-  --glass-inner: rgba(255, 255, 255, 0.13);
-  
+
   --accent-gradient: linear-gradient(180deg, #2c8bff 0%, #1268f3 100%);
-  --accent-gradient-horiz: linear-gradient(90deg, #1f7aff 0%, #58a0ff 100%);
-  --aurora-gradient: linear-gradient(135deg, rgba(31, 122, 255, 0.11), rgba(18, 21, 34, 0.08) 58%, rgba(32, 208, 113, 0.045));
-  
+
   --radius-card: 14px;
-  --radius-panel: 18px;
   --radius-control: 8px;
-  
-  /* Transitions */
-  --transition-smooth: all 0.34s cubic-bezier(0.22, 1, 0.36, 1);
-  --transition-fast: all 0.18s cubic-bezier(0.22, 1, 0.36, 1);
+
+  --ease-out-soft: cubic-bezier(0.22, 1, 0.36, 1);
+
+  /* Keyboard focus ring: one colour and width everywhere (overridden on dark player surfaces). */
+  --focus-ring-color: var(--ui-accent);
+  --focus-ring-width: 2px;
+  --focus-ring-offset: 2px;
+
+  /* Stacking order of the app's layered surfaces (lowest first). Local stacking inside a
+     component (cards, player children) keeps small literal values. */
+  --z-player-compact: 5;
+  --z-player-immersive: 6;
+  --z-sidebar: 10;
+  --z-zap-overlay: 40;
+  --z-status-notice: 41;
+  --z-tooltip: 1000;
+  --z-pip-prompt: 9000;
+  --z-player-fullscreen: 9999;
+  --z-startup: 10000;
+  --z-reminders: 30000;
 }
 
 * {
@@ -70,13 +71,14 @@
   font-size: 13px;
 }
 
+/* The translucent red reads as pink on the light canvas; use an opaque tint there. */
+:root[data-theme="light"] .app-status-alert {
+  border-color: #d78a93;
+  background: #fdecee;
+  color: #8a1622;
+}
+
 body {
-  background-color: var(--bg-base);
-  background-image: 
-    radial-gradient(900px 520px at 56% -10%, rgba(76, 142, 208, 0.22), transparent 64%),
-    radial-gradient(780px 480px at 16% 100%, rgba(25, 68, 118, 0.22), transparent 64%),
-    linear-gradient(180deg, #8db3c0 0%, #1c3950 28%, #0a1525 58%, #050813 100%);
-  background-attachment: fixed;
   color: var(--text-primary);
   font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI Variable", "Segoe UI", "Helvetica Neue", sans-serif;
   overflow: hidden;
@@ -86,31 +88,11 @@ body {
   text-rendering: geometricPrecision;
 }
 
-body::before {
-  content: "";
-  position: fixed;
-  inset: 0;
-  z-index: 0;
-  pointer-events: none;
-  opacity: 0.055;
-  background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 160 160' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.95' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='160' height='160' filter='url(%23n)' opacity='0.55'/%3E%3C/svg%3E");
-}
-
 #root {
   position: relative;
   z-index: 1;
   width: 100vw;
   height: 100vh;
-}
-
-.app-main-surface::before {
-  content: "";
-  position: absolute;
-  inset: 18px 18px auto 18px;
-  height: 1px;
-  pointer-events: none;
-  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.16), transparent);
-  opacity: 0.72;
 }
 
 /* Custom Scrollbars */
@@ -132,7 +114,21 @@ body::before {
   background: rgba(255, 255, 255, 0.3);
 }
 
-/* Glassmorphism Panel Utilities */
+:root[data-theme="light"] ::-webkit-scrollbar-thumb {
+  background: rgba(0, 0, 0, 0.26);
+}
+
+:root[data-theme="light"] ::-webkit-scrollbar-thumb:hover {
+  background: rgba(0, 0, 0, 0.42);
+}
+
+/* Player menus and panels stay dark in the light theme. */
+:root[data-theme="light"] :is(.player-popover, .player-stats-panel)::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.22);
+}
+
+/* Glass utilities. The sidebar and guide rows are flattened in app-ui.css, so
+   neither needs a backdrop blur. */
 .glass-panel {
   background:
     linear-gradient(180deg, rgba(255, 255, 255, 0.045), rgba(255, 255, 255, 0.012)),
@@ -141,8 +137,6 @@ body::before {
   box-shadow:
     inset -1px 0 0 rgba(255, 255, 255, 0.055),
     10px 0 34px rgba(0, 0, 0, 0.28);
-  backdrop-filter: blur(34px) saturate(180%);
-  -webkit-backdrop-filter: blur(34px) saturate(180%);
 }
 
 .glass-card {
@@ -156,8 +150,6 @@ body::before {
     border-color 0.2s ease,
     box-shadow 0.2s ease,
     transform 0.2s ease;
-  backdrop-filter: blur(26px) saturate(165%);
-  -webkit-backdrop-filter: blur(26px) saturate(165%);
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.105),
     inset 0 -1px 0 rgba(255, 255, 255, 0.025),
@@ -216,12 +208,6 @@ body::before {
   line-height: 1.2;
 }
 
-.tv-guide-subtitle {
-  color: var(--text-secondary);
-  font-size: 13px;
-  line-height: 1.35;
-}
-
 .tv-guide-search {
   position: relative;
   width: min(360px, 38vw);
@@ -268,8 +254,6 @@ body::before {
   border-radius: 12px;
   background: rgba(13, 17, 31, 0.82);
   border: 1px solid rgba(255, 255, 255, 0.06);
-  backdrop-filter: blur(20px) saturate(150%);
-  -webkit-backdrop-filter: blur(20px) saturate(150%);
   color: var(--text-tertiary);
   font-size: 10px;
   font-weight: 760;
@@ -352,7 +336,6 @@ body::before {
 }
 
 .tv-guide-channel-name,
-.tv-guide-channel-group,
 .tv-guide-program-title,
 .tv-guide-program-time,
 .tv-guide-empty {
@@ -367,11 +350,6 @@ body::before {
   font-weight: 680;
 }
 
-.tv-guide-channel-group {
-  color: var(--text-tertiary);
-  font-size: 11px;
-}
-
 .tv-guide-cell {
   justify-content: center;
   min-height: 48px;
@@ -381,23 +359,6 @@ body::before {
 
 .tv-guide-current {
   padding-right: 18px;
-}
-
-.tv-guide-cell-label,
-.tv-guide-now-label {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-  color: var(--text-tertiary);
-  font-size: 9.5px;
-  font-weight: 760;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-}
-
-.tv-guide-now-label {
-  color: var(--danger-live);
 }
 
 .tv-guide-program-title {
@@ -461,30 +422,9 @@ body::before {
   font-size: 13px;
 }
 
-/* iOS/macOS Style Liquid Glass Panel */
-.liquid-glass {
-  background: rgba(25, 25, 30, 0.45);
-  backdrop-filter: blur(25px) saturate(200%);
-  -webkit-backdrop-filter: blur(25px) saturate(200%);
-  border: 1px solid rgba(255, 255, 255, 0.12);
-  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.35);
-  transition: var(--transition-smooth);
-}
-
 .liquid-sidebar {
   will-change: width, transform;
-  contain: layout paint;
-}
-
-.liquid-sidebar::before {
-  content: "";
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-  background:
-    linear-gradient(120deg, rgba(255, 255, 255, 0.075), transparent 42%),
-    linear-gradient(180deg, rgba(31, 122, 255, 0.065), transparent 46%);
-  opacity: 0.42;
+  contain: layout style;
 }
 
 .sidebar-header {
@@ -499,8 +439,6 @@ body::before {
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.16),
     0 8px 22px rgba(0, 0, 0, 0.18);
-  backdrop-filter: blur(16px) saturate(180%);
-  -webkit-backdrop-filter: blur(16px) saturate(180%);
 }
 
 .sidebar-toggle-button:hover {
@@ -512,78 +450,10 @@ body::before {
   transform: scale(0.96);
 }
 
-.sidebar-toggle-glyph {
-  position: relative;
-  width: 16px;
-  height: 12px;
-  display: block;
-}
-
-.sidebar-toggle-glyph span {
-  position: absolute;
-  left: 0;
-  width: 16px;
-  height: 1.6px;
-  border-radius: 999px;
-  background: currentColor;
-  transition:
-    transform 0.28s cubic-bezier(0.22, 1, 0.36, 1),
-    opacity 0.2s ease,
-    top 0.28s cubic-bezier(0.22, 1, 0.36, 1);
-}
-
-.sidebar-toggle-glyph span:nth-child(1) { top: 0; }
-.sidebar-toggle-glyph span:nth-child(2) { top: 5px; }
-.sidebar-toggle-glyph span:nth-child(3) { top: 10px; }
-
-.sidebar-toggle-button.is-collapsed .sidebar-toggle-glyph span:nth-child(1) {
-  top: 5px;
-  transform: rotate(45deg);
-}
-
-.sidebar-toggle-button.is-collapsed .sidebar-toggle-glyph span:nth-child(2) {
-  opacity: 0;
-  transform: scaleX(0.2);
-}
-
-.sidebar-toggle-button.is-collapsed .sidebar-toggle-glyph span:nth-child(3) {
-  top: 5px;
-  transform: rotate(-45deg);
-}
-
-.sidebar-selection-capsule {
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.18),
-    0 8px 24px rgba(31, 122, 255, 0.24);
-}
-
 /* Animations */
 @keyframes fadeIn {
   from { opacity: 0; transform: translateY(6px); }
   to { opacity: 1; transform: translateY(0); }
-}
-
-@keyframes liquidPageIn {
-  from {
-    opacity: 0;
-    transform: translateY(12px) scale(0.985);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0) scale(1);
-  }
-}
-
-@keyframes glassGlint {
-  from { transform: translateX(-120%) skewX(-18deg); opacity: 0; }
-  28% { opacity: 0.65; }
-  to { transform: translateX(160%) skewX(-18deg); opacity: 0; }
-}
-
-@keyframes pulseLive {
-  0% { transform: scale(0.9); opacity: 0.5; }
-  50% { transform: scale(1.1); opacity: 1; }
-  100% { transform: scale(0.9); opacity: 0.5; }
 }
 
 @keyframes spin {
@@ -591,7 +461,6 @@ body::before {
 }
 
 .animate-fade {
-  animation: liquidPageIn 0.24s cubic-bezier(0.22, 1, 0.36, 1) forwards;
   will-change: opacity, transform;
 }
 
@@ -603,16 +472,6 @@ body::before {
 .channel-card:focus-visible {
   outline: 2px solid rgba(88, 160, 255, 0.95);
   outline-offset: 3px;
-}
-
-.live-indicator {
-  width: 8px;
-  height: 8px;
-  background-color: var(--danger-live);
-  border-radius: 50%;
-  box-shadow: 0 0 8px var(--danger-live);
-  display: inline-block;
-  animation: pulseLive 1.8s infinite ease-in-out;
 }
 
 .animate-spin {
@@ -634,7 +493,14 @@ button {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  transition: var(--transition-fast);
+  transition:
+    background-color 0.18s var(--ease-out-soft),
+    border-color 0.18s var(--ease-out-soft),
+    color 0.18s var(--ease-out-soft),
+    box-shadow 0.18s var(--ease-out-soft),
+    opacity 0.18s var(--ease-out-soft),
+    transform 0.18s var(--ease-out-soft),
+    filter 0.18s var(--ease-out-soft);
 }
 
 button:disabled,
@@ -649,13 +515,6 @@ button:disabled:hover {
   transform: none;
 }
 
-button:focus-visible,
-input:focus-visible,
-select:focus-visible {
-  outline: none;
-  box-shadow: 0 0 0 3px rgba(31, 122, 255, 0.3);
-}
-
 .btn-primary {
   background:
     linear-gradient(180deg, rgba(255, 255, 255, 0.18), rgba(255, 255, 255, 0.02)),
@@ -667,8 +526,6 @@ select:focus-visible {
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.24),
     0 10px 28px rgba(31, 122, 255, 0.25);
-  backdrop-filter: blur(16px) saturate(165%);
-  -webkit-backdrop-filter: blur(16px) saturate(165%);
 }
 
 .btn-primary:hover {
@@ -691,8 +548,6 @@ select:focus-visible {
   padding: 10px 20px;
   font-weight: 500;
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.1);
-  backdrop-filter: blur(18px) saturate(170%);
-  -webkit-backdrop-filter: blur(18px) saturate(170%);
 }
 
 .btn-secondary:hover {
@@ -712,12 +567,14 @@ select:focus-visible {
   border: 1px solid rgba(255, 255, 255, 0.075);
   padding: 12px 16px;
   font-size: 14px;
-  transition: var(--transition-fast);
+  transition:
+    background-color 0.18s var(--ease-out-soft),
+    border-color 0.18s var(--ease-out-soft),
+    color 0.18s var(--ease-out-soft),
+    box-shadow 0.18s var(--ease-out-soft);
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.08),
     0 8px 24px rgba(0, 0, 0, 0.16);
-  backdrop-filter: blur(16px) saturate(150%);
-  -webkit-backdrop-filter: blur(16px) saturate(150%);
 }
 
 .text-input:focus {
@@ -759,8 +616,8 @@ select:focus-visible {
   white-space: normal;
   opacity: 0;
   pointer-events: none;
-  transition: var(--transition-fast);
-  z-index: 1000;
+  transition: opacity 0.18s var(--ease-out-soft), transform 0.18s var(--ease-out-soft);
+  z-index: var(--z-tooltip);
   box-shadow: 0 6px 20px rgba(0, 0, 0, 0.4);
 }
 
@@ -770,38 +627,9 @@ select:focus-visible {
   transform: translateX(var(--tooltip-x)) scale(1);
 }
 
-.sr-only {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  padding: 0;
-  margin: -1px;
-  overflow: hidden;
-  clip: rect(0, 0, 0, 0);
-  white-space: nowrap;
-  border: 0;
-}
-
-.settings-layout {
-  grid-template-columns: minmax(380px, 1.1fr) minmax(340px, 0.9fr);
-  grid-auto-rows: max-content;
-  align-content: start;
-  align-items: start;
-}
-
-.settings-media-grid,
 .settings-backup-fields {
   display: grid;
   gap: 10px;
-}
-
-.settings-media-grid label,
-.settings-media-grid label > span {
-  display: grid;
-  gap: 7px;
-  color: var(--text-secondary);
-  font-size: 12px;
-  font-weight: 650;
 }
 
 .settings-path-row {
@@ -818,21 +646,27 @@ select:focus-visible {
   position: absolute;
   top: 50%;
   left: 50%;
-  z-index: 40;
+  z-index: var(--z-zap-overlay);
   display: flex;
   width: min(440px, calc(100% - 48px));
   padding: 16px;
   gap: 14px;
   align-items: center;
   transform: translate(-50%, -50%);
+  /* An on-screen display: always dark and nearly opaque, so its text keeps its
+     contrast over the video and over either app theme (no blur over the video). */
   border: 1px solid rgba(255, 255, 255, 0.26);
   border-radius: 22px;
-  background: rgba(22, 25, 32, 0.72);
+  background: rgba(18, 21, 28, 0.94);
+  color: #f5f7fb;
   box-shadow: 0 24px 70px rgba(0, 0, 0, 0.38);
-  backdrop-filter: blur(24px) saturate(150%);
-  -webkit-backdrop-filter: blur(24px) saturate(150%);
   pointer-events: none;
-  animation: fadeIn 0.18s ease;
+  animation: zapOverlayIn 0.18s ease;
+}
+
+@keyframes zapOverlayIn {
+  from { opacity: 0; transform: translate(-50%, calc(-50% + 6px)); }
+  to { opacity: 1; transform: translate(-50%, -50%); }
 }
 
 .zap-overlay img,
@@ -841,7 +675,7 @@ select:focus-visible {
   height: 52px;
   object-fit: contain;
   border-radius: 12px;
-  background: rgba(255, 255, 255, 0.06);
+  background: rgba(255, 255, 255, 0.08);
 }
 
 .zap-overlay-placeholder {
@@ -858,7 +692,7 @@ select:focus-visible {
 }
 
 .zap-overlay span {
-  color: var(--accent-primary);
+  color: #8cc4ff;
   font-size: 10px;
   font-weight: 800;
   letter-spacing: 0.08em;
@@ -872,7 +706,21 @@ select:focus-visible {
 }
 
 .zap-overlay strong { font-size: 18px; }
-.zap-overlay small { color: var(--text-secondary); }
+.zap-overlay small { color: rgba(235, 239, 248, 0.8); }
+
+/* Numeric channel entry: the typed digits are the main content. */
+.zap-overlay--number .zap-overlay-placeholder {
+  width: auto;
+  min-width: 88px;
+  height: 64px;
+  padding-inline: 14px;
+  background: rgba(255, 255, 255, 0.1);
+  font-size: 40px;
+  font-weight: 750;
+  line-height: 1;
+  letter-spacing: 0.04em;
+  font-variant-numeric: tabular-nums;
+}
 
 .settings-data-actions {
   grid-template-columns: 1fr 1fr;
@@ -918,7 +766,7 @@ select:focus-visible {
   right: 28px;
   bottom: var(--compact-player-bottom);
   left: 28px;
-  z-index: 5;
+  z-index: var(--z-player-compact);
   width: auto;
   height: var(--compact-player-height);
   min-height: var(--compact-player-height);
@@ -932,8 +780,6 @@ select:focus-visible {
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.24),
     0 20px 52px rgba(0, 0, 0, 0.42);
-  backdrop-filter: none;
-  -webkit-backdrop-filter: none;
 }
 
 .player-shell--compact::before,
@@ -945,7 +791,7 @@ select:focus-visible {
 .player-shell--immersive {
   position: absolute;
   inset: 0;
-  z-index: 6;
+  z-index: var(--z-player-immersive);
   height: 100%;
   flex-direction: column;
   align-items: center;
@@ -958,7 +804,7 @@ select:focus-visible {
 
 .player-shell--fullscreen {
   position: fixed;
-  z-index: 9999;
+  z-index: var(--z-player-fullscreen);
 }
 
 .player-shell--fullscreen.player-shell--controls-hidden,
@@ -969,7 +815,7 @@ select:focus-visible {
 .pip-return-prompt {
   position: fixed;
   inset: 0;
-  z-index: 9000;
+  z-index: var(--z-pip-prompt);
   display: grid;
   place-items: center;
   pointer-events: none;
@@ -1076,9 +922,8 @@ select:focus-visible {
   height: 95px;
   transform: translateY(-50%);
   border-radius: 16px;
-  background: rgba(5, 6, 8, 0.66);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
+  /* No backdrop blur over the video: a denser veil instead. */
+  background: rgba(5, 6, 8, 0.8);
 }
 
 .player-loading--immersive {
@@ -1088,10 +933,8 @@ select:focus-visible {
   gap: 12px;
   padding: 16px 24px;
   border-radius: var(--radius-card);
-  background: rgba(8, 10, 15, 0.82);
+  background: rgba(8, 10, 15, 0.9);
   border: 1px solid rgba(255, 255, 255, 0.1);
-  backdrop-filter: blur(24px) saturate(160%);
-  -webkit-backdrop-filter: blur(24px) saturate(160%);
   box-shadow: 0 18px 45px rgba(0, 0, 0, 0.4);
 }
 
@@ -1160,6 +1003,27 @@ select:focus-visible {
   }
 }
 
+/* Medium windows leave the title row too little room for the programme:
+   give it its own line under the channel name instead of hiding it. Narrower
+   bars have no room for a fourth line, so the programme stays hidden there. */
+@media (min-width: 1321px) and (max-width: 1480px) {
+  .compact-title-row {
+    flex-wrap: wrap;
+    row-gap: 4px;
+  }
+
+  .compact-program-space {
+    flex-basis: 100%;
+  }
+
+  .player-shell--compact .compact-program {
+    margin-inline-start: 0;
+    border-inline-start: 0;
+    padding-inline-start: 0;
+    font-size: 14px;
+  }
+}
+
 .compact-progress-row .player-progress {
   min-width: 0;
 }
@@ -1204,6 +1068,20 @@ select:focus-visible {
 
 .compact-state--connected {
   color: rgba(32, 208, 113, 0.78);
+}
+
+.compact-state--failed {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--ui-danger);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 560;
+  text-align: start;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  cursor: pointer;
 }
 
 .hud-transport,
@@ -1460,10 +1338,6 @@ select:focus-visible {
 .live-timeshift-range:focus-visible { outline: 2px solid currentColor; outline-offset: 3px; }
 .live-timeshift-lag { flex: 0 0 5ch; font-size: 12px; font-variant-numeric: tabular-nums; text-align: right; }
 
-@media (max-width: 600px) {
-  .live-timeshift-lag { display: none; }
-}
-
 .hud-details {
   display: flex;
   flex-wrap: wrap;
@@ -1505,11 +1379,16 @@ select:focus-visible {
   font-weight: 650;
 }
 
-.hud-programme-timeline {
+.hud-programme-timeline,
+.hud-programme-minutes {
   display: flex;
   align-items: center;
   gap: 8px;
   white-space: nowrap;
+}
+
+.hud-programme-minutes {
+  justify-content: space-between;
 }
 
 .hud-programme .player-progress {
@@ -1537,16 +1416,6 @@ select:focus-visible {
   gap: 10px;
 }
 
-.hud-kicker {
-  color: var(--accent-primary);
-  font-size: 10px;
-  font-weight: 760;
-  letter-spacing: 0.08em;
-  text-shadow:
-    0 1px 8px rgba(0, 0, 0, 0.45),
-    0 0 12px rgba(31, 122, 255, 0.42);
-}
-
 .hud-title {
   min-width: 0;
   margin: 0;
@@ -1564,11 +1433,6 @@ select:focus-visible {
   gap: var(--transport-gap);
   justify-self: center;
   white-space: nowrap;
-}
-
-/* Keep the red stop button centered when Pause is shown without Rewind 10s. */
-.player-shell:not(.player-shell--split) .hud-transport:not(:has(.live-timeshift-rewind)):has(.player-stop-button + .player-circle-button + .player-circle-button) {
-  padding-inline-start: calc(var(--transport-btn) + var(--transport-gap));
 }
 
 .hud-utilities {
@@ -1623,9 +1487,8 @@ select:focus-visible {
   border: 1px solid rgba(255, 100, 120, 0.3);
   border-radius: 20px;
   color: var(--text-primary);
-  background: rgba(24, 20, 27, 0.88);
+  background: rgba(24, 20, 27, 0.95);
   box-shadow: 0 24px 70px rgba(0, 0, 0, 0.45);
-  backdrop-filter: blur(20px);
 }
 
 .player-error-panel > span { color: var(--text-secondary); font-size: 13px; }
@@ -1642,14 +1505,22 @@ select:focus-visible {
   transform: translateX(-50%);
   border: 1px solid rgba(255,255,255,.18);
   border-radius: 12px;
-  background: rgba(20, 23, 30, .82);
+  background: rgba(20, 23, 30, .92);
   color: white;
   font-size: 12px;
-  backdrop-filter: blur(16px);
 }
 
 .player-shell--compact:has(.live-timeshift-tray--open) {
   --compact-tray-offset: 64px;
+}
+
+/* The compact bar is too short for a centred panel: float it above the bar so
+   the channel, quality and navigation controls stay reachable. */
+.player-shell--compact > .player-error-panel {
+  inset: auto auto calc(100% + 10px + var(--compact-tray-offset, 0px)) 50%;
+  padding: 14px 16px;
+  gap: 6px;
+  transform: translateX(-50%);
 }
 
 .player-shell--compact .player-media-notice {
@@ -1728,7 +1599,6 @@ select:focus-visible {
   .hud-controls-inner > .hud-transport { grid-column: 2; --transport-btn: 36px; --transport-gap: 5px; }
   .hud-controls-inner > .hud-utilities { grid-column: 3; justify-self: end; min-width: 0; flex-wrap: wrap; gap: 4px; }
   .hud-controls-inner .player-circle-button { width: 36px; height: 36px; }
-  .hud-controls-inner .player-stop-button { width: 46px; height: 46px; }
 }
 
 .player-volume {
@@ -1737,7 +1607,6 @@ select:focus-visible {
 }
 
 .player-circle-button,
-.player-stop-button,
 .player-ghost-button {
   position: relative;
   z-index: 2;
@@ -1755,10 +1624,8 @@ select:focus-visible {
 }
 
 .player-circle-button::before,
-.player-stop-button::before,
 .player-ghost-button::before,
 .player-circle-button::after,
-.player-stop-button::after,
 .player-ghost-button::after {
   content: "";
   position: absolute;
@@ -1768,7 +1635,6 @@ select:focus-visible {
 }
 
 .player-circle-button::before,
-.player-stop-button::before,
 .player-ghost-button::before {
   z-index: 0;
   background:
@@ -1778,7 +1644,6 @@ select:focus-visible {
 }
 
 .player-circle-button::after,
-.player-stop-button::after,
 .player-ghost-button::after {
   z-index: 1;
   box-shadow:
@@ -1791,7 +1656,6 @@ select:focus-visible {
 }
 
 .player-circle-button > *,
-.player-stop-button > *,
 .player-ghost-button > * {
   position: relative;
   z-index: 2;
@@ -1806,21 +1670,6 @@ select:focus-visible {
     inset 0 0 0 0.5px rgba(255, 255, 255, 0.36),
     0 9px 26px rgba(0, 0, 0, 0.28),
     0 1px 7px rgba(255, 255, 255, 0.18);
-  backdrop-filter: blur(0px) saturate(140%);
-  -webkit-backdrop-filter: blur(0px) saturate(140%);
-}
-
-.player-stop-button {
-  width: 58px;
-  height: 58px;
-  background: rgba(255, 79, 100, 0.34);
-  border: 1px solid rgba(255, 255, 255, 0.34);
-  box-shadow:
-    inset 0 0 0 0.5px rgba(255, 255, 255, 0.34),
-    inset 0 -12px 22px rgba(255, 79, 100, 0.22),
-    0 12px 30px rgba(255, 79, 100, 0.24);
-  backdrop-filter: blur(0px) saturate(150%);
-  -webkit-backdrop-filter: blur(0px) saturate(150%);
 }
 
 .player-ghost-button {
@@ -1833,8 +1682,6 @@ select:focus-visible {
     inset 0 0 0 0.5px rgba(255, 255, 255, 0.28),
     0 7px 19px rgba(0, 0, 0, 0.24),
     0 1px 6px rgba(255, 255, 255, 0.14);
-  backdrop-filter: blur(0px) saturate(140%);
-  -webkit-backdrop-filter: blur(0px) saturate(140%);
 }
 
 .player-circle-button:hover {
@@ -1856,16 +1703,7 @@ select:focus-visible {
   transform: translateY(-1px);
 }
 
-.player-stop-button:hover {
-  filter: brightness(1.08);
-  transform: translateY(-1px);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.35),
-    0 14px 36px rgba(255, 79, 100, 0.35);
-}
-
 .player-circle-button:active,
-.player-stop-button:active,
 .player-ghost-button:active {
   transform: scale(0.96);
 }
@@ -1893,8 +1731,6 @@ select:focus-visible {
   box-shadow:
     inset 0 0 0 0.5px rgba(255, 255, 255, 0.24),
     0 8px 24px rgba(0, 0, 0, 0.2);
-  backdrop-filter: blur(0px) saturate(140%);
-  -webkit-backdrop-filter: blur(0px) saturate(140%);
 }
 
 .player-quality-current {
@@ -2045,11 +1881,10 @@ select:focus-visible {
   font-size: 11px;
   pointer-events: auto;
   border-radius: var(--radius-card);
-  background: rgba(12, 15, 23, 0.78);
+  /* No backdrop blur: the panel sits over the video. */
+  background: rgba(12, 15, 23, 0.92);
   border: 1px solid rgba(255, 255, 255, 0.12);
   box-shadow: 0 18px 55px rgba(0, 0, 0, 0.5), inset 0 1px 0 rgba(255, 255, 255, 0.09);
-  backdrop-filter: blur(24px) saturate(170%);
-  -webkit-backdrop-filter: blur(24px) saturate(170%);
 }
 
 .player-stats-panel--compact {
@@ -2073,6 +1908,7 @@ select:focus-visible {
   color: var(--accent-primary);
   font-weight: 700;
   letter-spacing: 0.04em;
+  text-transform: uppercase;
 }
 
 .player-stats-header button {
@@ -2190,26 +2026,6 @@ select:focus-visible {
   }
 }
 
-@media (max-width: 980px) {
-  .tv-guide-toolbar {
-    align-items: stretch;
-    flex-direction: column;
-  }
-
-  .tv-guide-search {
-    width: 100%;
-  }
-
-  .tv-guide-grid {
-    grid-template-columns: minmax(160px, 210px) minmax(220px, 1fr) minmax(150px, 0.8fr);
-    min-width: 620px;
-  }
-
-  .tv-guide-later-2 {
-    display: none;
-  }
-}
-
 @media (max-width: 1320px) {
   .app-main-surface { --compact-player-height: 136px; }
 
@@ -2251,13 +2067,7 @@ select:focus-visible {
   }
 }
 
-@media (max-width: 1150px) {
-  .settings-layout {
-    grid-template-columns: minmax(0, 1fr);
-  }
-}
-
-/* Keep the red stop button centered in the compact bar at every window width. */
+/* Compact bar: shrink the thumbnail and controls as the bar narrows. */
 @container compact-player (max-width: 920px) {
   .compact-bar-inner {
     padding: 14px 18px;
@@ -2322,11 +2132,6 @@ select:focus-visible {
     height: 38px;
   }
 
-  .compact-bar-inner .player-stop-button {
-    width: 50px;
-    height: 50px;
-  }
-
   .compact-bar-inner .hud-transport { --transport-btn: 38px; --transport-gap: 6px; }
   .compact-bar-inner .hud-utilities { gap: 5px; }
   .compact-channel { font-size: 15px; }
@@ -2363,11 +2168,6 @@ select:focus-visible {
     height: 34px;
   }
 
-  .compact-bar-inner .player-stop-button {
-    width: 44px;
-    height: 44px;
-  }
-
   .compact-bar-inner .hud-utilities .player-ghost-button {
     width: 32px;
     height: 32px;
@@ -2382,19 +2182,17 @@ select:focus-visible {
   .compact-program-space, .compact-time { display: none; }
 }
 
-@media (max-width: 680px) {
-  .settings-data-actions {
-    grid-template-columns: minmax(0, 1fr);
-  }
-}
-
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
-  *::after {
+  *::after,
+  ::backdrop {
     scroll-behavior: auto !important;
+    /* Delays would otherwise hold staggered items at their hidden first frame. */
+    animation-delay: 0s !important;
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
+    transition-delay: 0s !important;
     transition-duration: 0.01ms !important;
   }
 
@@ -2508,7 +2306,6 @@ select:focus-visible {
   gap: 7px;
 }
 
-.review-banner-eyebrow,
 .review-banner-metric small {
   color: rgba(255, 255, 255, 0.68);
   font-size: 10px;
@@ -2910,17 +2707,6 @@ select:focus-visible {
   .review-banner-metrics--wide { grid-template-columns: repeat(4, minmax(110px, 1fr)); overflow-x: auto; }
 }
 
-@media (max-width: 760px) {
-  .review-banner-open { padding: 18px 50px 18px 18px; }
-  .review-banner-metrics,
-  .review-banner-metrics--wide { grid-template-columns: repeat(2, minmax(120px, 1fr)); }
-  .annual-review { border-radius: 18px; }
-  .annual-review-chapter { width: 86%; padding: 16px 0; }
-  .annual-review-chapter > h2 { margin-bottom: 20px; font-size: clamp(30px, 9vw, 48px); }
-  .annual-review-timeline { gap: 4px; }
-  .annual-review-timeline span { writing-mode: vertical-rl; }
-}
-
 @media (prefers-reduced-motion: reduce) {
   .review-banner::before,
   .annual-review-orbit,
@@ -2932,68 +2718,12 @@ select:focus-visible {
   .review-banner::before { opacity: 0.42; transform: none; }
 }
 
-/* 2026 app redesign: scoped UI tokens intentionally do not replace the legacy
-   player tokens. The compact/immersive player therefore keeps its current look. */
-:root {
-  --ui-canvas: #0b0c0f;
-  --ui-surface-1: #15171b;
-  --ui-surface-2: #1d2025;
-  --ui-surface-hover: #25292f;
-  --ui-selection: rgba(255, 255, 255, 0.085);
-  --ui-border: rgba(255, 255, 255, 0.09);
-  --ui-text-primary: #f5f5f7;
-  --ui-text-secondary: #a1a1aa;
-  --ui-text-tertiary: #71717a;
-  --ui-accent: #0a84ff;
-  --ui-accent-soft: rgba(10, 132, 255, 0.14);
-  --ui-danger: #ff453a;
-  --ui-shadow: 0 18px 48px rgba(0, 0, 0, 0.24);
-  --ui-radius-control: 10px;
-  --ui-radius-card: 14px;
-  --ui-radius-overlay: 20px;
-  --ui-ease: cubic-bezier(0.16, 1, 0.3, 1);
-}
-
-:root[data-theme="light"] {
-  --ui-canvas: #f2f2f7;
-  --ui-surface-1: #ffffff;
-  --ui-surface-2: #e9e9ee;
-  --ui-surface-hover: #dedee5;
-  --ui-selection: rgba(0, 0, 0, 0.055);
-  --ui-border: rgba(0, 0, 0, 0.09);
-  --ui-text-primary: #1d1d1f;
-  --ui-text-secondary: #6e6e73;
-  --ui-text-tertiary: #86868b;
-  --ui-accent: #007aff;
-  --ui-accent-soft: rgba(0, 122, 255, 0.12);
-  --ui-danger: #ff3b30;
-  --ui-shadow: 0 18px 48px rgba(34, 34, 45, 0.1);
-}
-
+/* 2026 app redesign. The --ui-* tokens live in app-ui.css; the player keeps the
+   palette at the top of this file. */
 body {
   background: var(--ui-canvas);
   color: var(--ui-text-primary);
   transition: background-color 220ms ease, color 160ms ease;
-}
-
-body::before,
-.app-main-surface::before {
-  display: none;
-}
-
-.app-shell {
-  background: var(--ui-canvas) !important;
-  color: var(--ui-text-primary);
-}
-
-.app-main-surface {
-  background:
-    radial-gradient(900px 420px at 55% -180px, rgba(10, 132, 255, 0.09), transparent 72%),
-    var(--ui-canvas);
-}
-
-:root[data-theme="light"] .app-main-surface {
-  background: var(--ui-canvas);
 }
 
 .liquid-sidebar {
@@ -3001,14 +2731,8 @@ body::before,
   background: color-mix(in srgb, var(--ui-surface-1) 88%, transparent) !important;
   border-right: 1px solid var(--ui-border) !important;
   box-shadow: 8px 0 28px rgba(0, 0, 0, 0.12) !important;
-  backdrop-filter: blur(28px) saturate(145%);
-  -webkit-backdrop-filter: blur(28px) saturate(145%);
   --sidebar-motion: 240ms cubic-bezier(0.4, 0, 0.2, 1);
   transition: width var(--sidebar-motion) !important;
-}
-
-.liquid-sidebar::before {
-  display: none;
 }
 
 .sidebar-header {
@@ -3026,34 +2750,12 @@ body::before,
   background: var(--ui-selection) !important;
   color: var(--ui-text-secondary) !important;
   box-shadow: none !important;
-  backdrop-filter: none;
 }
 
 .sidebar-toggle-button:hover {
   background: var(--ui-surface-hover) !important;
   color: var(--ui-text-primary) !important;
   transform: none;
-}
-
-.sidebar-toggle-icon {
-  display: block;
-}
-
-.sidebar-selection-capsule {
-  background: var(--ui-selection) !important;
-  border-color: transparent !important;
-  box-shadow: none !important;
-}
-
-.sidebar-selection-capsule::before {
-  content: "";
-  position: absolute;
-  left: 0;
-  top: 7px;
-  bottom: 7px;
-  width: 3px;
-  border-radius: 0 3px 3px 0;
-  background: var(--ui-accent);
 }
 
 .liquid-sidebar nav button {
@@ -3143,14 +2845,6 @@ body::before,
   line-height: 1.45;
 }
 
-.page-eyebrow {
-  color: var(--ui-accent);
-  font-size: 11px;
-  font-weight: 650;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
-}
-
 .home-page,
 .live-page,
 .settings-page {
@@ -3164,19 +2858,13 @@ body::before,
 .tv-guide-tab,
 .stats-page,
 .settings-page {
-  --bg-base: var(--ui-canvas);
+  /* Player-palette aliases (see the top of this file). */
   --bg-deep: var(--ui-surface-1);
-  --surface-panel: var(--ui-surface-1);
   --surface-card: var(--ui-surface-1);
-  --surface-card-hover: var(--ui-surface-hover);
   --text-primary: var(--ui-text-primary);
   --text-secondary: var(--ui-text-secondary);
   --text-tertiary: var(--ui-text-tertiary);
   --accent-primary: var(--ui-accent);
-  --accent-secondary: #ff9f0a;
-  --accent-tertiary: var(--ui-accent);
-  --danger-live: var(--ui-danger);
-  --glass-border: var(--ui-border);
 }
 
 .home-page {
@@ -3185,18 +2873,6 @@ body::before,
   gap: 24px;
   padding: 7px 4px 32px;
   overflow-y: auto;
-}
-
-.page-primary-action {
-  flex: 0 0 auto;
-  gap: 8px;
-  min-height: 40px;
-  padding: 0 17px;
-  border-radius: var(--ui-radius-control);
-  background: var(--ui-accent) !important;
-  box-shadow: none !important;
-  font-size: 13px;
-  font-weight: 650;
 }
 
 .home-page .btn-secondary,
@@ -3245,21 +2921,6 @@ body::before,
   pointer-events: none;
 }
 
-.home-greeting-glow {
-  position: absolute;
-  z-index: -1;
-  top: 12%;
-  right: 4%;
-  bottom: 12%;
-  width: min(44vw, 520px);
-  border-radius: 50%;
-  background: color-mix(in srgb, var(--ui-accent) 11%, transparent);
-  filter: blur(62px);
-  opacity: 0;
-  pointer-events: none;
-  animation: homeGreetingGlowIn 900ms cubic-bezier(0.2, 0.75, 0.25, 1) 120ms forwards;
-}
-
 .home-greeting-copy {
   position: relative;
   z-index: 1;
@@ -3293,14 +2954,6 @@ body::before,
   white-space: nowrap;
 }
 
-.home-greeting-eyebrow {
-  margin-bottom: 11px;
-  color: var(--ui-accent);
-  font-size: clamp(19px, 2vw, 28px);
-  font-weight: 630;
-  letter-spacing: -0.025em;
-}
-
 .home-greeting-copy h2 {
   width: min(78%, 24ch);
   margin: 0;
@@ -3325,30 +2978,6 @@ body::before,
   text-wrap: balance;
   -webkit-text-fill-color: transparent;
   animation: homeGreetingSheen 1050ms ease-out 180ms both;
-}
-
-.home-greeting-detail {
-  max-width: 64ch;
-  margin-top: 17px;
-  color: var(--ui-text-secondary);
-  font-size: clamp(13px, 1.2vw, 15px);
-  line-height: 1.55;
-  overflow-wrap: anywhere;
-}
-
-.home-greeting-channel,
-.home-greeting-program {
-  font-weight: 780;
-  -webkit-text-fill-color: currentColor;
-}
-
-.home-greeting-channel {
-  color: color-mix(in srgb, var(--ui-accent) 82%, var(--ui-text-primary));
-  animation: homeGreetingChannelPulse 2.8s ease-in-out infinite;
-}
-
-.home-greeting-program {
-  color: var(--ui-text-primary);
 }
 
 .home-greeting-action {
@@ -3385,25 +3014,9 @@ body::before,
   to { opacity: 1; transform: translateY(0); }
 }
 
-@keyframes homeGreetingGlowIn {
-  from { opacity: 0; transform: scale(0.82); }
-  to { opacity: 1; transform: scale(1); }
-}
-
 @keyframes homeGreetingSheen {
   from { background-position: 100% 0; }
   to { background-position: 0 0; }
-}
-
-@keyframes homeGreetingChannelPulse {
-  0%, 100% {
-    color: color-mix(in srgb, var(--ui-accent) 76%, var(--ui-text-primary));
-    text-shadow: 0 0 0 transparent;
-  }
-  50% {
-    color: color-mix(in srgb, var(--ui-accent) 94%, white);
-    text-shadow: 0 0 18px color-mix(in srgb, var(--ui-accent) 32%, transparent);
-  }
 }
 
 .content-section {
@@ -3539,12 +3152,6 @@ body::before,
   gap: 12px;
 }
 
-.live-toolbar__favorites-note {
-  color: var(--ui-text-secondary);
-  font-size: 14px;
-  font-weight: 500;
-}
-
 .field-label {
   color: var(--ui-text-tertiary);
   font-size: 11px;
@@ -3627,13 +3234,6 @@ body::before,
   padding: 7px 4px 32px !important;
 }
 
-.settings-main-column,
-.settings-side-column {
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
-}
-
 .settings-group {
   display: flex;
   flex-direction: column;
@@ -3642,11 +3242,6 @@ body::before,
   border: 1px solid var(--ui-border);
   border-radius: var(--ui-radius-card);
   background: var(--ui-surface-1);
-}
-
-.settings-source-group {
-  gap: 18px;
-  height: fit-content;
 }
 
 .settings-group-heading h3,
@@ -3661,12 +3256,6 @@ body::before,
 .settings-group > div:first-child p {
   color: var(--ui-text-secondary) !important;
   font-size: 12.5px !important;
-}
-
-.appearance-settings {
-  flex-direction: row;
-  align-items: center;
-  justify-content: space-between;
 }
 
 .appearance-segmented {
@@ -3694,20 +3283,11 @@ body::before,
   accent-color: var(--ui-accent);
 }
 
-.settings-danger-group .btn-secondary:not(:disabled):hover {
-  border-color: color-mix(in srgb, var(--ui-danger) 40%, var(--ui-border));
-  color: var(--ui-danger);
-}
-
 .tv-guide-title {
   color: var(--ui-text-primary);
   font-size: 27px;
   font-weight: 680;
   letter-spacing: -0.035em;
-}
-
-.tv-guide-subtitle {
-  color: var(--ui-text-secondary);
 }
 
 .tv-guide-header-row {
@@ -3769,49 +3349,14 @@ body::before,
     gap: 10px !important;
   }
 
+  /* The actions may wrap to two lines (Manage groups): keep the select at its own height. */
+  .live-toolbar > .live-toolbar__category {
+    align-self: flex-start;
+  }
+
   .live-search-field {
     flex: 1 1 auto;
     width: auto;
-  }
-}
-
-@media (max-width: 560px) {
-  .live-toolbar__category,
-  .live-toolbar__actions {
-    width: 100%;
-  }
-
-  .live-toolbar__category select {
-    flex: 1;
-    min-width: 0 !important;
-  }
-
-  .live-toolbar__actions {
-    flex-wrap: wrap;
-  }
-
-  .live-search-field {
-    flex-basis: 100%;
-    min-width: 0;
-  }
-}
-
-@media (max-width: 760px) {
-  .page-header,
-  .appearance-settings {
-    align-items: stretch;
-    flex-direction: column;
-  }
-
-  .home-greeting-hero {
-    min-height: 240px;
-    padding: 26px 22px;
-    gap: 16px;
-  }
-
-  .home-greeting-copy h2 {
-    width: 100%;
-    font-size: clamp(34px, 9vw, 48px);
   }
 }
 
@@ -3835,54 +3380,11 @@ body::before,
   .home-greeting-copy h2 {
     font-size: clamp(32px, 4vw, 52px);
   }
-
-  .home-greeting-eyebrow {
-    margin-bottom: 8px;
-    font-size: clamp(17px, 1.8vw, 22px);
-  }
-
-  .home-greeting-detail {
-    margin-top: 11px;
-  }
-}
-
-/* Settings use a single reading flow. The bottom action bar remains available while scrolling. */
-.settings-page.settings-page--linear {
-  display: flex !important;
-  flex-direction: column;
-  width: min(920px, 100%);
-  height: 100%;
-  margin: 0 auto;
-  padding: 8px 4px 112px !important;
-  gap: 16px !important;
-  overflow-y: auto;
-  scrollbar-gutter: stable;
 }
 
 .settings-header {
   flex: 0 0 auto;
   padding: 4px 2px 8px;
-}
-
-.settings-page--linear .settings-group {
-  flex: 0 0 auto;
-  gap: 18px;
-  padding: 22px;
-}
-
-.settings-page--linear .settings-group-heading {
-  padding-bottom: 14px;
-  border-bottom: 1px solid var(--ui-border);
-}
-
-.settings-page--linear .settings-group-heading h3 {
-  font-size: 18px !important;
-}
-
-.settings-page--linear .settings-group-heading p {
-  max-width: 650px;
-  margin: 3px 0 0;
-  line-height: 1.5;
 }
 
 .settings-field {
@@ -3969,29 +3471,6 @@ body::before,
 
 .settings-switch-row[data-disabled="true"] {
   opacity: 0.52;
-}
-
-.settings-inline-note {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  margin: 0;
-  padding: 12px 14px;
-  border: 1px solid var(--ui-border);
-  border-radius: var(--ui-radius-control);
-  background: var(--ui-selection);
-  color: var(--ui-text-secondary);
-  font-size: 12px;
-}
-
-.settings-inline-note strong {
-  color: var(--ui-text-primary);
-}
-
-.settings-page--linear .appearance-segmented {
-  align-self: flex-start;
-  flex-wrap: wrap;
 }
 
 .settings-backup-fields {
@@ -4144,47 +3623,6 @@ body::before,
 
 .settings-save-bar > span.is-error { color: var(--ui-danger); }
 
-/* The HUD remains legible when backdrop filters are disabled in packaged Chromium. */
-.hud-glass-layer {
-  border-color: rgba(255, 255, 255, 0.3);
-  background:
-    linear-gradient(180deg, rgba(255, 255, 255, 0.11), rgba(255, 255, 255, 0.025)),
-    rgba(9, 12, 18, 0.84);
-  box-shadow:
-    0 20px 52px rgba(0, 0, 0, 0.48),
-    inset 0 1px 0 rgba(255, 255, 255, 0.24),
-    inset 0 -1px 0 rgba(0, 0, 0, 0.32);
-  backdrop-filter: blur(28px) saturate(145%);
-  -webkit-backdrop-filter: blur(28px) saturate(145%);
-}
-
-@supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
-  .hud-glass-layer {
-    background:
-      linear-gradient(180deg, rgba(255, 255, 255, 0.13), rgba(255, 255, 255, 0.035)),
-      rgba(9, 12, 18, 0.68);
-  }
-}
-
-@media (max-width: 760px) {
-  .settings-inline-fields,
-  .settings-quality-grid,
-  .settings-status-grid,
-  .settings-data-actions,
-  .settings-backup-fields {
-    grid-template-columns: 1fr;
-  }
-  .settings-secret-field,
-  .settings-path-row,
-  .settings-inline-note,
-  .settings-save-bar {
-    align-items: stretch;
-    flex-direction: column;
-  }
-  .settings-subheading { grid-column: 1; }
-  .settings-save-bar > div { justify-content: flex-end; }
-}
-
 @media (prefers-reduced-motion: reduce) {
   .animate-fade,
   .liquid-sidebar,
@@ -4192,15 +3630,9 @@ body::before,
   .home-greeting-brand,
   .home-greeting-copy,
   .home-greeting-copy h2,
-  .home-greeting-action,
-  .home-greeting-glow,
-  .home-greeting-channel {
+  .home-greeting-action {
     animation: none !important;
     transition: none !important;
-  }
-
-  .home-greeting-glow {
-    opacity: 1;
   }
 }
 
@@ -4237,18 +3669,6 @@ body::before,
   overflow: hidden;
 }
 
-.about-hero-glow {
-  position: absolute;
-  top: -120px;
-  left: 50%;
-  transform: translateX(-50%);
-  width: 320px;
-  height: 320px;
-  background: radial-gradient(circle, rgba(147, 51, 234, 0.18) 0%, rgba(147, 51, 234, 0) 70%);
-  pointer-events: none;
-  filter: blur(40px);
-}
-
 .about-logo {
   width: 80px;
   height: 80px;
@@ -4273,40 +3693,11 @@ body::before,
   -webkit-text-fill-color: transparent;
 }
 
-.about-subtitle {
-  font-size: 14px;
-  color: var(--ui-accent);
-  font-weight: 600;
-  margin: 0 0 16px 0;
-  letter-spacing: 0.5px;
-  text-transform: uppercase;
-}
-
-.about-description {
-  max-width: 600px;
-  font-size: 13.5px;
-  line-height: 1.6;
-  color: var(--ui-text-secondary);
-  margin: 0;
-}
-
 .about-grid {
   flex-shrink: 0;
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
   gap: 16px;
-}
-
-@media (max-width: 760px) {
-  .about-grid {
-    grid-template-columns: 1fr;
-  }
-  .about-hero-card {
-    padding: 24px 16px;
-  }
-  .about-title {
-    font-size: 24px;
-  }
 }
 
 .about-card {
@@ -4325,13 +3716,6 @@ body::before,
   color: var(--ui-text-primary);
   margin: 0;
   letter-spacing: -0.1px;
-}
-
-.about-card-text {
-  font-size: 13px;
-  line-height: 1.5;
-  color: var(--ui-text-secondary);
-  margin: 0;
 }
 
 .about-info-rows {
@@ -4381,30 +3765,6 @@ body::before,
   opacity: 0.95;
 }
 
-.about-tech-badges {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-
-.tech-badge {
-  background: rgba(255, 255, 255, 0.06);
-  border: 1px solid rgba(255, 255, 255, 0.08);
-  border-radius: 20px;
-  padding: 6px 14px;
-  font-size: 12px;
-  font-weight: 550;
-  color: var(--ui-text-secondary);
-  transition: all 200ms ease;
-}
-
-.tech-badge:hover {
-  background: rgba(255, 255, 255, 0.1);
-  color: var(--ui-text-primary);
-  border-color: rgba(255, 255, 255, 0.2);
-  transform: translateY(-1px);
-}
-
 .about-footer {
   flex-shrink: 0;
   text-align: center;
@@ -4413,84 +3773,14 @@ body::before,
   margin-top: 12px;
 }
 
-/* Pulsing and glowing style for "freaky way" in About page */
-.freaky-glow {
-  display: inline-block;
-  color: var(--ui-accent);
-  text-shadow: 0 0 8px var(--ui-accent);
-  animation: freakyPulseGlow 2.5s ease-in-out infinite;
-}
-
-@keyframes freakyPulseGlow {
-  0%, 100% {
-    text-shadow: 0 0 4px var(--ui-accent), 0 0 10px var(--ui-accent);
-  }
-  50% {
-    text-shadow: 0 0 8px var(--ui-accent), 0 0 20px var(--ui-accent), 0 0 30px var(--ui-accent);
-  }
-}
-/* Refractive liquid glass for the app's floating surfaces. */
-.liquid-glass-filter-definitions {
-  position: fixed;
-  inline-size: 0;
-  block-size: 0;
-  pointer-events: none;
-}
-
-/* Colour beneath the glass gives blur and refraction visible material to work with. */
-.app-shell {
-  background:
-    radial-gradient(660px 440px at -12% 16%, rgba(63, 142, 255, 0.2), transparent 72%),
-    radial-gradient(520px 360px at 44% -16%, rgba(187, 93, 255, 0.14), transparent 72%),
-    var(--ui-canvas) !important;
-}
-
-.liquid-sidebar {
-  contain: layout style;
-  background:
-    linear-gradient(110deg, rgba(255, 255, 255, 0.12), transparent 34%, rgba(103, 181, 255, 0.08) 72%, transparent),
-    color-mix(in srgb, var(--ui-surface-1) 64%, transparent) !important;
-  border-right-color: color-mix(in srgb, var(--ui-border) 68%, rgba(159, 216, 255, 0.54)) !important;
-  box-shadow:
-    inset 1px 0 0 rgba(255, 166, 196, 0.22),
-    inset -1px 0 0 rgba(124, 209, 255, 0.34),
-    inset 0 1px 0 rgba(255, 255, 255, 0.2),
-    10px 0 28px rgba(0, 0, 0, 0.14) !important;
-  backdrop-filter: blur(16px) saturate(155%);
-  -webkit-backdrop-filter: blur(16px) saturate(155%);
-}
-
-.liquid-sidebar::before {
-  display: block;
-  z-index: 0;
-  background:
-    linear-gradient(132deg, rgba(255, 255, 255, 0.18), transparent 28%, rgba(121, 204, 255, 0.08) 66%, transparent),
-    linear-gradient(90deg, rgba(255, 86, 157, 0.055), transparent 16%, transparent 82%, rgba(72, 191, 255, 0.09)),
-    radial-gradient(180px 320px at 100% 48%, rgba(90, 180, 255, 0.09), transparent 72%);
-  opacity: 0.72;
-}
-
 .liquid-sidebar > * {
   position: relative;
   z-index: 1;
 }
 
-/* Player bar liquid glass: drawn in WebGL2 by bilalgursen/liquid-glass (<GlassLayer>).
-   These rules provide the clean CSS fallback before first frame, without WebGL2,
-   or under prefers-reduced-transparency. */
-.player-shell--compact {
-  background:
-    linear-gradient(180deg, rgba(255, 255, 255, 0.09), rgba(255, 255, 255, 0.02)),
-    rgba(20, 24, 34, 0.78);
-  border-color: rgba(255, 255, 255, 0.24);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.28),
-    inset 0 -1px 0 rgba(0, 0, 0, 0.22),
-    0 20px 52px rgba(0, 0, 0, 0.4);
-  backdrop-filter: none;
-  -webkit-backdrop-filter: none;
-}
-
+/* HUD liquid glass: drawn in WebGL2 by bilalgursen/liquid-glass (<GlassLayer>).
+   This is the CSS fallback before the first frame, without WebGL2, or with reduced
+   transparency. The compact bar's surface is in components/player/player.css. */
 .hud-glass-layer {
   background:
     linear-gradient(180deg, rgba(255, 255, 255, 0.1), rgba(255, 255, 255, 0.02)),
@@ -4506,28 +3796,6 @@ body::before,
 
 .hud-glass-layer::before {
   display: none;
-}
-
-@supports (backdrop-filter: url("#liquid-glass-refraction")) {
-  .liquid-sidebar {
-    backdrop-filter: url("#liquid-glass-refraction") blur(16px) saturate(155%);
-  }
-}
-
-@supports (-webkit-backdrop-filter: url("#liquid-glass-refraction")) {
-  .liquid-sidebar {
-    -webkit-backdrop-filter: url("#liquid-glass-refraction") blur(16px) saturate(155%);
-  }
-}
-
-@media (prefers-reduced-transparency: reduce) {
-  .liquid-sidebar,
-  .hud-glass-layer,
-  .player-shell--compact {
-    /* Keep the standard property last so minification preserves both resets. */
-    -webkit-backdrop-filter: none;
-    backdrop-filter: none;
-  }
 }
 
 /* Manual GitHub update controls */
@@ -4608,21 +3876,6 @@ body::before,
   line-height: 1.2;
 }
 
-@media (max-width: 480px) {
-  .about-version-row {
-    align-items: flex-start;
-  }
-
-  .about-version-actions {
-    max-width: calc(100% - 86px);
-  }
-
-  .about-version-update-button {
-    white-space: normal;
-    text-align: center;
-  }
-}
-
 .about-update-note {
   color: var(--ui-text-tertiary);
   font-size: 11px;
@@ -4657,33 +3910,27 @@ body::before,
   opacity: 0.58;
 }
 /* Library and diagnostics */
-.recordings-list { display: grid; gap: 12px; margin-top: 18px; }
-.recording-entry { display: flex; justify-content: space-between; align-items: center; gap: 16px; padding: 14px; }
-.recording-entry small { display: block; margin-top: 4px; color: var(--text-secondary); }
-.recording-player { display: grid; gap: 12px; padding: 14px; margin: 18px 0; }
-.recording-player > div { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .recording-player-video { width: 100%; max-height: min(58vh, 620px); background: #000; border-radius: var(--radius-control); }
 .recordings-library { box-sizing: border-box; width: min(1180px, calc(100% - 64px)); height: 100%; margin: 0 auto; padding: clamp(30px, 5vw, 68px) 0 72px; overflow-y: auto; }
 .recordings-header { display: flex; align-items: end; justify-content: space-between; gap: 40px; margin-bottom: 30px; }
 .recordings-heading-copy { min-width: 0; }
 .recordings-kicker-row { display: flex; align-items: center; gap: 12px; }
 .recordings-header h2 { margin: 7px 0 9px; font-size: clamp(2.35rem, 5vw, 4.3rem); line-height: .92; letter-spacing: -.065em; text-wrap: balance; }
-.recordings-header p:not(.recordings-kicker) { max-width: 55ch; margin: 0; color: var(--text-secondary); }
-.recordings-kicker { margin: 0; color: var(--accent-primary); font-size: 11px; font-weight: 700; letter-spacing: .14em; text-transform: uppercase; }
-.recordings-count { padding: 5px 9px; border: 1px solid rgba(255,255,255,.1); border-radius: 6px; color: var(--text-secondary); font-size: 11px; font-weight: 650; letter-spacing: .02em; }
+.recordings-header p:not(.recordings-kicker) { max-width: 55ch; margin: 0; color: var(--ui-text-secondary); }
+.recordings-count { padding: 5px 9px; border: 1px solid rgba(255,255,255,.1); border-radius: 6px; color: var(--ui-text-secondary); font-size: 11px; font-weight: 650; letter-spacing: .02em; }
 .recordings-header-aside { display: flex; align-items: end; gap: 22px; flex: none; }
 .recordings-summary { display: grid; gap: 3px; min-width: 105px; padding-left: 16px; border-left: 1px solid rgba(255,255,255,.12); }
-.recordings-summary span { color: var(--text-secondary); font-size: 11px; letter-spacing: .02em; }
-.recordings-summary strong { color: var(--text-primary); font-size: 17px; font-variant-numeric: tabular-nums; }
+.recordings-summary span { color: var(--ui-text-secondary); font-size: 11px; letter-spacing: .02em; }
+.recordings-summary strong { color: var(--ui-text-primary); font-size: 17px; font-variant-numeric: tabular-nums; }
 .recordings-toolbar { display: flex; gap: 10px; flex: none; }
-.recordings-message { margin: 0 0 18px; color: var(--text-secondary); }
+.recordings-message { margin: 0 0 18px; color: var(--ui-text-secondary); }
 .recording-inline-player { display: grid; gap: 12px; padding: 14px 0 0; }
 .recording-player-header { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 3px 2px 14px; }
-.recording-player-header span { display: block; color: var(--text-secondary); font-size: 12px; }
+.recording-player-header span { display: block; color: var(--ui-text-secondary); font-size: 12px; }
 .recording-player-header strong { display: block; max-width: 70ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .recording-player-video { display: block; aspect-ratio: 16 / 9; max-height: min(58vh, 620px); object-fit: contain; }
-.recording-player-loading { padding: 10px 2px 0; color: var(--text-secondary); }
-.recording-compatibility-link { margin-top: 12px; padding: 0; border: 0; background: transparent; color: var(--accent-primary); font: inherit; cursor: pointer; }
+.recording-player-loading { padding: 10px 2px 0; color: var(--ui-text-secondary); }
+.recording-compatibility-link { margin-top: 12px; padding: 0; border: 0; background: transparent; color: var(--ui-accent); font: inherit; cursor: pointer; }
 .recordings-grid { display: grid; gap: 10px; }
 .recording-card { --recording-preview-width: 112px; display: block; padding: 0 18px; border: 1px solid rgba(255,255,255,.075); border-radius: 16px; background: rgba(255,255,255,.025); transition: background .2s ease, border-color .2s ease, transform .2s ease, box-shadow .2s ease; }
 .recording-card:hover, .recording-card.is-expanded { border-color: rgba(97, 161, 255, .33); background: rgba(71, 123, 200, .09); box-shadow: 0 14px 30px rgba(3, 10, 22, .2); transform: translateY(-1px); }
@@ -4691,31 +3938,29 @@ body::before,
 .recording-card-main { display: flex; width: 100%; min-width: 0; align-items: center; justify-content: flex-start; gap: 14px; padding: 0; border: 0; background: transparent; color: inherit; text-align: left; cursor: pointer; }
 .recording-card-preview { position: relative; isolation: isolate; display: grid; width: var(--recording-preview-width); aspect-ratio: 16 / 9; flex: 0 0 auto; place-items: center; overflow: hidden; border: 1px solid rgba(255,255,255,.12); border-radius: 10px; background: linear-gradient(180deg, rgba(255,255,255,.075), rgba(255,255,255,.018)), var(--surface-card); box-shadow: inset 0 1px 0 rgba(255,255,255,.12); }
 .recording-card-preview img { display: block; width: 100%; height: 100%; object-fit: cover; }
-.recording-preview-fallback { position: relative; z-index: 1; color: var(--text-tertiary); font-size: 10px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; }
+.recording-preview-fallback { position: relative; z-index: 1; color: var(--ui-text-tertiary); font-size: 10px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; }
 .recording-preview-shade { position: absolute; inset: 0; z-index: 2; pointer-events: none; background: linear-gradient(135deg, rgba(7,11,20,.04), rgba(7,11,20,.4)); opacity: 0; transition: opacity .18s ease; }
 .recording-card-main:hover .recording-preview-shade, .recording-card-main:focus-visible .recording-preview-shade { opacity: 1; }
-.recording-card-main:focus-visible .recording-card-preview { border-color: var(--accent-primary); box-shadow: 0 0 0 3px rgba(31,122,255,.24), inset 0 1px 0 rgba(255,255,255,.12); }
+.recording-card-main:focus-visible .recording-card-preview { border-color: var(--ui-accent); box-shadow: 0 0 0 3px rgba(31,122,255,.24), inset 0 1px 0 rgba(255,255,255,.12); }
 .recording-play-icon { display: grid; width: 34px; height: 34px; flex: none; place-items: center; border-radius: 10px; background: rgba(67, 139, 249, .17); color: #83b7ff; font-size: 12px; transition: transform .2s ease, background .2s ease; }
-.recording-play-icon.is-open { background: var(--accent-primary); color: white; }
-.recording-card-main:hover .recording-play-icon { background: var(--accent-primary); color: white; transform: scale(1.05); }
+.recording-play-icon.is-open { background: var(--ui-accent); color: white; }
+.recording-card-main:hover .recording-play-icon { background: var(--ui-accent); color: white; transform: scale(1.05); }
 .recording-card-copy { display: grid; min-width: 0; gap: 3px; }
 .recording-card-copy strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; font-weight: 600; }
-.recording-card-copy small { display: flex; flex-wrap: wrap; gap: 7px; color: var(--text-secondary); font-variant-numeric: tabular-nums; }
+.recording-card-copy small { display: flex; flex-wrap: wrap; gap: 7px; color: var(--ui-text-secondary); font-variant-numeric: tabular-nums; }
 .recording-card-actions { display: flex; gap: 8px; }
 .recording-card-actions .btn-secondary, .recording-delete-button { min-height: 34px; padding: 0 12px; font-size: 12px; }
-.recording-delete-button { border: 0; background: transparent; color: var(--text-secondary); cursor: pointer; }
+.recording-delete-button { border: 0; background: transparent; color: var(--ui-text-secondary); cursor: pointer; }
 .recording-delete-button:hover { color: #ff9b9b; }
 .recording-card-details { padding: 0 0 18px calc(var(--recording-preview-width) + 62px); border-top: 1px solid rgba(255,255,255,.09); }
-.recording-card-loading { display: flex; align-items: center; gap: 10px; padding: 20px 2px 4px; color: var(--text-secondary); font-size: 13px; }
-.recording-loader { width: 12px; height: 12px; border: 2px solid rgba(255,255,255,.16); border-top-color: var(--accent-primary); border-radius: 50%; animation: recordingLoaderSpin .8s linear infinite; }
-.recording-close-button { min-height: 32px; padding: 0 11px; border: 1px solid rgba(255,255,255,.12); border-radius: 8px; background: rgba(255,255,255,.05); color: var(--text-secondary); font: inherit; font-size: 12px; cursor: pointer; transition: background .2s ease, color .2s ease, border-color .2s ease; }
-.recording-close-button:hover { border-color: rgba(255,255,255,.24); background: rgba(255,255,255,.1); color: var(--text-primary); }
+.recording-card-loading { display: flex; align-items: center; gap: 10px; padding: 20px 2px 4px; color: var(--ui-text-secondary); font-size: 13px; }
+.recording-loader { width: 12px; height: 12px; border: 2px solid rgba(255,255,255,.16); border-top-color: var(--ui-accent); border-radius: 50%; animation: recordingLoaderSpin .8s linear infinite; }
+.recording-close-button { min-height: 32px; padding: 0 11px; border: 1px solid rgba(255,255,255,.12); border-radius: 8px; background: rgba(255,255,255,.05); color: var(--ui-text-secondary); font: inherit; font-size: 12px; cursor: pointer; transition: background .2s ease, color .2s ease, border-color .2s ease; }
+.recording-close-button:hover { border-color: rgba(255,255,255,.24); background: rgba(255,255,255,.1); color: var(--ui-text-primary); }
 @keyframes recordingLoaderSpin { to { transform: rotate(360deg); } }
-.recordings-empty { display: grid; justify-items: start; gap: 6px; padding: 50px 24px; border: 1px dashed rgba(255,255,255,.13); border-radius: 16px; color: var(--text-secondary); }
-.recordings-empty strong { color: var(--text-primary); }
+.recordings-empty { display: grid; justify-items: start; gap: 6px; padding: 50px 24px; border: 1px dashed rgba(255,255,255,.13); border-radius: 16px; color: var(--ui-text-secondary); }
+.recordings-empty strong { color: var(--ui-text-primary); }
 .app-main-surface--compact-player .recordings-library { padding-bottom: 210px; }
-@media (max-width: 720px) { .recordings-library { width: min(100% - 28px, 1180px); } .recordings-header { display: grid; align-items: start; gap: 24px; } .recordings-header-aside { align-items: center; justify-content: space-between; } .recording-card { --recording-preview-width: 96px; } .recording-card-row { grid-template-columns: 1fr; align-items: start; gap: 12px; padding: 14px 0; } .recording-card-actions { padding-left: calc(var(--recording-preview-width) + 62px); } .recording-card-details { padding-left: 0; } .recording-player-header strong { max-width: 44vw; } }
-@media (max-width: 480px) { .recording-card { --recording-preview-width: 84px; } }
 @media (prefers-reduced-motion: reduce) { .recording-preview-shade { transition: none; } }
 .diagnostics-json { max-height: 520px; overflow: auto; padding: 16px; border-radius: var(--radius-control); background: var(--bg-deep); color: var(--text-secondary); white-space: pre-wrap; }
 .tv-guide-reminder-button {

@@ -12,7 +12,16 @@ updates:
     directory: /libvlc-proxy-helper
     schedule:
       interval: weekly
+  # Workflow actions are pinned to commit SHAs; Dependabot updates the SHA and its tag comment.
   - package-ecosystem: github-actions
     directory: /
+    schedule:
+      interval: weekly
+  - package-ecosystem: docker
+    directory: /website
+    schedule:
+      interval: weekly
+  - package-ecosystem: docker
+    directory: /website/telemetry-server
     schedule:
       interval: weekly

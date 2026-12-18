@@ -236,7 +236,8 @@ test('pauses, rewinds and returns to a live HLS stream', async () => {
     await expect.poll(readTime).toBeGreaterThan(0.1);
     const compact = page.locator('.player-shell--compact');
     await expect(compact.getByRole('button', { name: 'Recuar 10 segundos' })).toHaveCount(0);
-    await expect(compact.getByRole('button', { name: 'Pausar', exact: true })).toHaveCount(0);
+    // Play/pause is the primary control in the compact bar too.
+    await expect(compact.getByRole('button', { name: 'Pausar', exact: true })).toHaveCount(1);
     await page.getByRole('button', { name: 'Expandir leitor de Live fixture', exact: true }).click();
     const rewindPt = hud.getByRole('button', { name: 'Recuar 10 segundos' });
     await expect(rewindPt).toBeEnabled({ timeout: 15_000 });

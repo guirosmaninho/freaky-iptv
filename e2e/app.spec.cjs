@@ -220,7 +220,7 @@ test('offers a manual update check in About on a development build', async () =>
   await page.setViewportSize({ width: 1280, height: 720 });
   await page.getByRole('button', { name: 'About', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Updates' })).toBeVisible();
-  const versionRow = page.locator('.about-info-row').filter({ hasText: 'App Version' });
+  const versionRow = page.locator('.about-info-row').filter({ hasText: 'App version' });
   const updateButton = versionRow.getByRole('button', { name: 'Check for updates', exact: true });
   await expect(page.locator('.about-updates').getByRole('button', { name: 'Check for updates', exact: true })).toHaveCount(0);
   const versionControlLayout = await versionRow.evaluate((row) => {
@@ -232,7 +232,7 @@ test('offers a manual update check in About on a development build', async () =>
   expect(versionControlLayout.buttonHeight).toBeLessThanOrEqual(28);
   await expect(updateButton).toBeEnabled();
   await updateButton.click();
-  await expect(page.getByRole('status')).toContainText('packaged application');
+  await expect(page.getByRole('status').filter({ hasText: 'packaged application' })).toBeVisible();
   await expect(updateButton).toHaveAccessibleName('Check for updates');
 });
 test('zaps with arrow keys, wraps channels, and preserves full app mode', async () => {
@@ -254,9 +254,10 @@ test('zaps with arrow keys, wraps channels, and preserves full app mode', async 
       backdropFilter: style.backdropFilter
     };
   });
-  expect(compactGlass.isGlassHost).toBe(true);
-  expect(compactGlass.hasGlassCanvas).toBe(true);
-  expect(compactGlass.backdropFilter).toBe('none');
+  // The compact bar sits over the app, not the video: plain CSS glass, no WebGL canvas.
+  expect(compactGlass.isGlassHost).toBe(false);
+  expect(compactGlass.hasGlassCanvas).toBe(false);
+  expect(compactGlass.backdropFilter).not.toBe('none');
 
   await page.getByRole('button', { name: /Expand News One player/ }).click();
   await expect(page.locator('.player-shell')).toHaveClass(/player-shell--expanded/);
@@ -328,10 +329,10 @@ test('zaps with arrow keys, wraps channels, and preserves full app mode', async 
   await page.mouse.move(960, 540);
 
   const stopAlignment = await page.locator('.hud-controls-inner').evaluate((hud) => {
-    const stop = hud.querySelector('.player-stop-button');
+    const primary = hud.querySelector('.player-stop-button');
     const hudRect = hud.getBoundingClientRect();
-    const stopRect = stop.getBoundingClientRect();
-    return Math.abs((stopRect.left + stopRect.width / 2) - (hudRect.left + hudRect.width / 2));
+    const primaryRect = primary.getBoundingClientRect();
+    return Math.abs((primaryRect.left + primaryRect.width / 2) - (hudRect.left + hudRect.width / 2));
   });
   expect(stopAlignment).toBeLessThanOrEqual(1);
 
@@ -365,8 +366,8 @@ test('enters native fullscreen and returns without losing playback', async () =>
   // Wait for that event to restart the HUD timer, then move away from the menu bar.
   await expect(page.locator('.player-shell')).toHaveClass(/player-shell--fullscreen/);
   await page.mouse.move(320, 240);
-  // Advance past the 2600 ms idle deadline before desktop input can restart it.
-  await page.clock.fastForward(2700);
+  // Advance past the 3500 ms idle deadline before desktop input can restart it.
+  await page.clock.fastForward(3600);
   await expect(page.locator('.player-shell')).toHaveClass(/player-shell--controls-hidden/, { timeout: 5000 });
   await expect(page.locator('.player-video--immersive')).toHaveCSS('cursor', 'none');
   await page.mouse.move(640, 360);
@@ -430,17 +431,17 @@ test('keeps the red stop button centered and the expanded utilities in the compa
   const more = bar.getByRole('button', { name: 'More options' });
   await expect(more).toBeVisible();
   await expect(bar.getByRole('button', { name: 'Watch two channels' })).toBeHidden();
-  await expect(bar.getByRole('button', { name: 'Pause', exact: true })).toHaveCount(0);
+  await expect(bar.getByRole('button', { name: 'Pause', exact: true })).toHaveCount(1);
   await expect(bar.getByRole('button', { name: 'Rewind 10 seconds', exact: true })).toHaveCount(0);
   const titles = (root, selector) => root.locator(selector)
     .evaluateAll(buttons => buttons.map(button => button.title));
   const compactTransport = await titles(bar, '.hud-transport > button');
   const compactUtilities = await titles(bar, '.hud-utilities > button, .player-volume > button');
-  expect(compactTransport).toEqual(['Previous channel', 'Stop playback', 'Next channel']);
+  expect(compactTransport).toEqual(['Previous channel', 'Stop playback', 'Pause', 'Next channel']);
   const stopCentered = root => root.evaluate(node => {
     const shell = node.closest('.player-shell--compact') || node.closest('.hud-controls-shell');
     const bounds = shell.getBoundingClientRect();
-    const stop = node.querySelector('.player-stop-button').getBoundingClientRect();
+    const primary = node.querySelector('.player-stop-button').getBoundingClientRect();
     const buttonsFit = [...node.querySelectorAll('.hud-transport button[title], .hud-utilities button[title]')]
       .filter(button => !button.closest('[popover]'))
       .every(button => {
@@ -448,9 +449,9 @@ test('keeps the red stop button centered and the expanded utilities in the compa
         return box.width > 0 && box.left >= bounds.left && box.right <= bounds.right &&
           box.top >= bounds.top && box.bottom <= bounds.bottom;
       });
-    const stopCenter = stop.left + stop.width / 2;
+    const primaryCenter = primary.left + primary.width / 2;
     const barCenter = bounds.left + bounds.width / 2;
-    return { buttonsFit, centerDelta: Math.abs(stopCenter - barCenter) };
+    return { buttonsFit, centerDelta: Math.abs(primaryCenter - barCenter) };
   });
   for (const width of [1440, 1354, 1280, 1151, 1024, 680]) {
     await page.setViewportSize({ width, height: 720 });
@@ -468,7 +469,7 @@ test('keeps the red stop button centered and the expanded utilities in the compa
   await menu.getByRole('button', { name: 'Playback statistics' }).click();
   await expect(page.locator('.player-stats-panel')).toBeInViewport();
   await page.getByRole('button', { name: 'Close playback statistics' }).click();
-  await bar.getByRole('button', { name: 'Expand Player' }).click();
+  await bar.getByRole('button', { name: 'Expand player', exact: true }).click();
   const hud = page.locator('.hud-controls-shell');
   await expect(hud).toBeVisible();
   for (const width of [1440, 1280, 1024, 680]) {
@@ -483,7 +484,7 @@ test('keeps the red stop button centered and the expanded utilities in the compa
   expect(await titles(hud, '.hud-utilities > button, .player-volume > button'))
     .toEqual([...compactUtilities.slice(0, -1), 'Collapse player']);
   await expect(hud.getByRole('button', { name: 'Pause', exact: true })).toBeEnabled();
-  await page.clock.fastForward(2700);
+  await page.clock.fastForward(3600);
   await expect(hud).toHaveClass(/hud-controls-shell--hidden/);
   await clickHud(hud.getByRole('button', { name: 'More options' }));
   await expect(hud.getByRole('group', { name: 'More options' }).getByRole('button')).toHaveText(actions);
@@ -504,7 +505,11 @@ test('captures the video frame to disk and clipboard', async () => {
   await page.getByRole('button', { name: 'Take screenshot' }).click();
   await expect(page.locator('.player-media-notice')).toContainText('Screenshot');
   await expect.poll(() => fs.readdirSync(mediaDirectory).filter((name) => name.endsWith('.png')).length).toBe(1);
-  const clipboardSize = await electronApp.evaluate(({ clipboard }) => clipboard.readImage().getSize());
+  const clipboardSize = await electronApp.evaluate(async ({ clipboard, nativeImage }) => {
+    const [item] = await clipboard.read();
+    const png = await item.getType('image/png');
+    return nativeImage.createFromBuffer(Buffer.from(await png.arrayBuffer())).getSize();
+  });
   expect(clipboardSize).toEqual({ width: 640, height: 360 });
 });
 
@@ -535,35 +540,28 @@ test('builds a reserve after separate playback interruptions', async () => {
   await expect.poll(() => video.evaluate(element => !element.paused && element.currentTime > 0.1 &&
     element.buffered.length > 0 && element.buffered.end(0) - element.currentTime >= 4)).toBe(true);
 
-  // Simulate a buffer underrun while Chromium continues to handle pause and play.
-  await video.evaluate(element => {
-    Object.defineProperty(element, 'buffered', {
-      configurable: true,
-      get: () => ({ length: 1, start: () => 0, end: () => element.currentTime + 0.1 })
-    });
-    element.dispatchEvent(new Event('waiting'));
-    Object.defineProperty(element, 'readyState', { configurable: true, value: HTMLMediaElement.HAVE_CURRENT_DATA });
-    try {
-      element.dispatchEvent(new Event('stalled'));
-    } finally {
-      delete element.readyState;
-    }
-  });
-  try {
-    expect(await video.evaluate(element => element.paused)).toBe(false);
-    expect(await video.evaluate(element => {
-      element.dispatchEvent(new Event('playing'));
+  for (const progress of [25, 20]) {
+    if (progress === 20) await page.clock.fastForward(3500);
+    await video.evaluate(element => {
+      Object.defineProperty(element, 'buffered', {
+        configurable: true,
+        get: () => ({ length: 1, start: () => 0, end: () => element.currentTime + 1 })
+      });
       element.dispatchEvent(new Event('waiting'));
-      return element.paused;
-    })).toBe(true);
-
-    await expect(page.locator('.player-loading')).toBeVisible();
-    expect(await video.evaluate(element => element.paused)).toBe(true);
-  } finally {
-    await video.evaluate(element => { delete element.buffered; });
+      element.dispatchEvent(new Event('stalled'));
+    });
+    try {
+      expect(await video.evaluate(element => element.paused)).toBe(true);
+      await expect(page.locator('.player-loading')).toContainText(`Buffering ${progress}%`);
+    } finally {
+      await video.evaluate(element => { delete element.buffered; });
+    }
+    await expect.poll(() => video.evaluate(element => ({
+      paused: element.paused, ready: element.readyState, currentTime: element.currentTime,
+      end: element.buffered.length ? element.buffered.end(0) : 0
+    })), { timeout: 3000, message: `Resume after ${progress}%` }).toMatchObject({ paused: false });
+    await expect(page.locator('.player-loading')).toHaveCount(0);
   }
-
-  await expect.poll(() => video.evaluate(element => element.paused), { timeout: 3000 }).toBe(false);
 });
 
 test('records and gracefully finalizes a source MKV', async () => {
@@ -595,7 +593,12 @@ test('creates a fixed-size statistics card and copies it to the clipboard', asyn
   await page.getByRole('button', { name: 'Share statistics' }).click();
   await expect(page.getByRole('dialog', { name: 'Share viewing statistics' })).toBeVisible();
   await page.getByRole('button', { name: 'Copy image' }).click();
-  await expect.poll(() => electronApp.evaluate(({ clipboard }) => clipboard.readImage().getSize())).toEqual({ width: 1200, height: 736 });
+  await expect.poll(() => electronApp.evaluate(async ({ clipboard, nativeImage }) => {
+    const [item] = await clipboard.read();
+    if (!item?.types.includes('image/png')) return null;
+    const png = await item.getType('image/png');
+    return nativeImage.createFromBuffer(Buffer.from(await png.arrayBuffer())).getSize();
+  })).toEqual({ width: 1200, height: 736 });
 });
 
 test('presents overlapping seasonal reviews in priority order', async () => {
@@ -706,8 +709,8 @@ test('plays two channels independently and lets the viewer choose the audio', as
   await page.getByRole('button', { name: 'More options', exact: true }).click();
   await page.getByRole('button', { name: 'Watch two channels', exact: true }).click();
   const secondChannel = page.getByRole('combobox', { name: 'Second channel', exact: true });
-  await page.getByRole('searchbox', { name: 'Search for a second channel' }).fill('sport');
-  await secondChannel.selectOption({ label: 'Sport Two' });
+  await secondChannel.fill('sport');
+  await page.getByRole('option', { name: 'Sport Two', exact: true }).click();
   const secondary = page.getByLabel('Sport Two live video', { exact: true });
   await expect.poll(() => secondary.evaluate(video => video.currentTime)).toBeGreaterThan(0.1);
   const primaryBox = await primary.boundingBox();
@@ -720,8 +723,8 @@ test('plays two channels independently and lets the viewer choose the audio', as
   await page.getByRole('button', { name: 'Second channel audio' }).click();
   await expect(primary).toHaveJSProperty('muted', true);
   await expect(secondary).toHaveJSProperty('muted', false);
-  await page.getByRole('searchbox', { name: 'Search for a second channel' }).fill('cinema');
-  await secondChannel.selectOption({ label: 'Cinema Three' });
+  await secondChannel.fill('cinema');
+  await secondChannel.press('Enter');
   const replacement = page.getByLabel('Cinema Three live video', { exact: true });
   await expect.poll(() => replacement.evaluate(video => video.currentTime)).toBeGreaterThan(0.1);
   await expect(replacement).toHaveJSProperty('muted', false);
@@ -739,7 +742,8 @@ test('plays two channels independently and lets the viewer choose the audio', as
   await page.locator('.live-page').getByRole('button', { name: 'Reproduzir News One', exact: true }).click();
   await page.getByRole('button', { name: 'Mais opções', exact: true }).click();
   await page.getByRole('button', { name: 'Ver dois canais lado a lado', exact: true }).click();
-  await page.getByRole('combobox', { name: 'Segundo canal', exact: true }).selectOption({ label: 'Sport Two' });
+  await page.getByRole('combobox', { name: 'Segundo canal', exact: true }).fill('Sport');
+  await page.getByRole('option', { name: 'Sport Two', exact: true }).click();
   await expect(page.getByRole('button', { name: 'Fechar vista lado a lado' })).toBeInViewport();
   const fit = await page.locator('.player-shell--split').evaluate(element => ({
     width: element.clientWidth, contentWidth: element.scrollWidth

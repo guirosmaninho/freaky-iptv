@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  playbackProgressPosition,
   createLiveRecovery, nextQualityChannel, playbackVariantKey, preferredQualityChannel, qualityChoice, qualityGroupKey, rememberQuality
 } from '../src/services/playbackRecovery';
 import { channelEngineKey, createEngineAttempt, ENGINES, enginePreference, migrateEnginePreference, pinEngine } from '../src/services/engineFallback';
@@ -112,11 +113,88 @@ test('detects frozen playback after 12 seconds while allowing seeks, intentional
   assert.equal(run.frozen(37_000, 2, false), true);
 });
 
-test('only downgrades on three recent interruptions within one minute', () => {
+test('a brief recovery is still one interruption and quality waits for the maximum reserve', () => {
   const run = createLiveRecovery();
-  assert.equal(run.stalled(100), false);
-  assert.equal(run.stalled(201), false);
-  assert.equal(run.stalled(65_000), false);
-  assert.equal(run.stalled(72_000), false);
-  assert.equal(run.stalled(77_000), true);
+  run.playing(0, 0);
+  assert.equal(run.stalled(100, 0), 'buffer');
+  run.frozen(1000, 0.1, false);
+  run.playing(5000, 0.1);
+  assert.equal(run.stalled(5160, 0), 'repeat');
+  run.playing(6000, 0.26);
+  assert.equal(run.stalled(10_000, 0), 'escalate');
+  run.playing(12_000, 4.26);
+  assert.equal(run.stalled(16_000, 1), 'buffer');
+  run.playing(20_000, 8.26);
+  assert.equal(run.stalled(25_000, 2), 'downgrade');
+  run.playing(30_000, 13.26);
+  assert.equal(run.stalled(90_000, 2), 'buffer');
+});
+
+test('a stream that repeatedly plays less than three seconds still escalates', () => {
+  const run = createLiveRecovery();
+  run.playing(0, 0);
+  assert.equal(run.stalled(1000, 0), 'buffer');
+  run.playing(5000, 1);
+  assert.equal(run.stalled(7000, 0), 'repeat');
+  run.playing(11000, 3);
+  assert.equal(run.stalled(13000, 0), 'repeat');
+  run.playing(17000, 5);
+  assert.equal(run.stalled(19000, 0), 'escalate');
+});
+
+test('escalation needs fresh evidence at each level and after a stability decay', () => {
+  const run = createLiveRecovery();
+  run.playing(0, 0);
+  assert.equal(run.stalled(1000, 1), 'buffer');
+  run.playing(10_000, 9);
+  assert.equal(run.stalled(20_000, 1), 'buffer');
+  run.playing(30_000, 19);
+  // Three interruptions within 45 seconds move level 1 up.
+  assert.equal(run.stalled(40_000, 1), 'escalate');
+  run.playing(50_000, 29);
+  // Two older interruptions belong to the previous level and do not count again.
+  assert.equal(run.stalled(60_000, 0), 'buffer');
+  run.playing(61_000, 30);
+  assert.equal(run.relaxBuffer(661_000), true);
+  run.playing(700_000, 600);
+  assert.equal(run.stalled(705_000, 0), 'buffer');
+});
+
+test('measures playback progress against buffered data, not the decoder clock alone', () => {
+  const ranges = (...pairs: Array<[number, number]>) => ({
+    length: pairs.length,
+    start: (index: number) => pairs[index][0],
+    end: (index: number) => pairs[index][1]
+  }) as TimeRanges;
+  assert.equal(playbackProgressPosition(ranges([0, 2.47]), 1.5), 1.5);
+  // Electron 45 / Chromium 156: the clock runs on past the last buffered frame.
+  assert.equal(playbackProgressPosition(ranges([0, 2.47]), 3.5), 2.47);
+  assert.equal(playbackProgressPosition(ranges([0, 2.47]), 28.9), 2.47);
+  assert.equal(playbackProgressPosition(ranges([0, 2], [4, 9]), 5), 5);
+  assert.equal(playbackProgressPosition(ranges([0, 2], [4, 9]), 3), 2);
+  assert.equal(playbackProgressPosition(ranges(), 12), 0);
+  assert.equal(playbackProgressPosition(ranges([0, 4]), Number.NaN), 0);
+
+  // A stalled progressive stream whose clock keeps running is frozen after 12 seconds.
+  const run = createLiveRecovery();
+  run.playing(0, 0);
+  for (let second = 1; second <= 14; second += 1) {
+    assert.equal(run.frozen(second * 1000, playbackProgressPosition(ranges([0, 2.47]), second), false), false);
+  }
+  assert.equal(run.frozen(15_000, playbackProgressPosition(ranges([0, 2.47]), 15), false), true);
+});
+
+test('stability reduces a remembered level without a prior interruption, excluding suspended playback', () => {
+  const run = createLiveRecovery();
+  run.playing(0, 0);
+  assert.equal(run.relaxBuffer(599_999), false);
+  assert.equal(run.relaxBuffer(600_000), true);
+  assert.equal(run.relaxBuffer(601_000), false);
+  run.frozen(700_000, 605, true);
+  assert.equal(run.relaxBuffer(1_300_000), false);
+  run.playing(1_300_000, 605);
+  run.stalled(1_800_000, 1);
+  run.playing(1_900_000, 1105);
+  assert.equal(run.relaxBuffer(2_000_000), false);
+  assert.equal(run.relaxBuffer(2_500_000), true);
 });

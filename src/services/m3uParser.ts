@@ -1,24 +1,33 @@
 import { parseUsingWorker } from './parserWorkerClient';
-import type { Channel, ParserIssue, M3UPlaylist } from '../types';
+import type { Channel, M3UPlaylist } from '../types';
 import { downloadText } from './downloadText';
 import { sha256Short, normalizeKey } from './utils';
+import { createIssueCollector, type IssueSink } from './parserIssues';
+import { UNCATEGORIZED_GROUP } from './channelVisibility';
+
+/**
+ * Attributes already exposed as Channel fields. They are not repeated in
+ * `attributes`, which is persisted with every cached channel.
+ */
+const PROMOTED_ATTRIBUTES = ['tvg-id', 'tvg-logo', 'group-title'] as const;
 
 export async function downloadAndParseM3U(
   playlistUrl: string,
   progressCallback?: (status: string) => void
 ): Promise<M3UPlaylist> {
-  if (progressCallback) progressCallback('Downloading playlist...');
+  if (progressCallback) progressCallback('Downloading playlist…');
   
   const text = await downloadText(playlistUrl, 'Failed to download playlist');
   const sourceHash = sha256Short(playlistUrl);
   
-  if (progressCallback) progressCallback('Parsing playlist...');
+  if (progressCallback) progressCallback('Parsing playlist…');
   return parseUsingWorker<M3UPlaylist>({ kind: 'm3u', text, sourceHash }) ?? parseM3U(text, sourceHash);
 }
 
 export function parseM3U(text: string, sourceUrlHash: string): M3UPlaylist {
   const channels: Channel[] = [];
-  const issues: ParserIssue[] = [];
+  const collector = createIssueCollector('M3U');
+  const issues = collector.sink;
   const cleanText = text.replace(/^\uFEFF/, '');
   const lines = cleanText.split(/\r?\n/);
   
@@ -31,7 +40,8 @@ export function parseM3U(text: string, sourceUrlHash: string): M3UPlaylist {
     const line = rawLine.trim();
     if (line.length === 0) continue;
     
-    if (line.toUpperCase().startsWith('#EXTINF')) {
+    // Only directive lines are case-folded; stream URLs are never copied.
+    if (line.charCodeAt(0) === 35 && isExtInf(line)) {
       pendingExtInf = line;
       pendingExtInfLine = lineNumber;
       continue;
@@ -71,15 +81,27 @@ export function parseM3U(text: string, sourceUrlHash: string): M3UPlaylist {
     sourceUrlHash,
     importedAtUtc: new Date().toISOString(),
     channels,
-    issues
+    issues: collector.finish()
   };
+}
+
+function isExtInf(line: string): boolean {
+  return line.length >= 7 && line.slice(1, 7).toUpperCase() === 'EXTINF';
+}
+
+/** Same set as the RegExp `\s` class, without a regex call per character. */
+function isWhitespace(code: number): boolean {
+  if (code <= 32) return code === 32 || (code >= 9 && code <= 13);
+  if (code < 160) return false;
+  return code === 160 || code === 0x1680 || (code >= 0x2000 && code <= 0x200a) ||
+    code === 0x2028 || code === 0x2029 || code === 0x202f || code === 0x205f || code === 0x3000 || code === 0xfeff;
 }
 
 function parseChannel(
   extInf: string,
   streamUrl: string,
   lineNumber: number,
-  issues: ParserIssue[]
+  issues: IssueSink
 ): Channel | null {
   // Validate Stream URL
   let streamUri: URL;
@@ -129,6 +151,7 @@ function parseChannel(
   const tvgName = (attributes['tvg-name'] || '').trim();
   const logo = (attributes['tvg-logo'] || '').trim();
   const group = (attributes['group-title'] || '').trim();
+  for (const key of PROMOTED_ATTRIBUTES) delete attributes[key];
   
   const name = firstNonEmpty(displayName, tvgName, tvgId, streamUri.hostname);
   if (!name) {
@@ -164,7 +187,7 @@ function parseChannel(
     tvgId,
     name,
     logoUrl,
-    groupTitle: group || 'Uncategorized',
+    groupTitle: group || UNCATEGORIZED_GROUP,
     streamUrl: streamUri.toString(),
     duration,
     attributes
@@ -193,7 +216,7 @@ function parseDuration(header: string): { duration: number; remainingHeader: str
   }
   
   let end = 0;
-  while (end < trimmed.length && !/\s/.test(trimmed[end])) {
+  while (end < trimmed.length && !isWhitespace(trimmed.charCodeAt(end))) {
     end++;
   }
   
@@ -206,17 +229,18 @@ function parseDuration(header: string): { duration: number; remainingHeader: str
   return { duration: -1, remainingHeader: trimmed };
 }
 
-function parseAttributes(value: string, lineNumber: number, issues: ParserIssue[]): Record<string, string> {
-  const result: Record<string, string> = {};
+function parseAttributes(value: string, lineNumber: number, issues: IssueSink): Record<string, string> {
+  // Attribute names come from an untrusted playlist (e.g. __proto__).
+  const result: Record<string, string> = Object.create(null);
   let i = 0;
   
   while (i < value.length) {
-    while (i < value.length && /\s/.test(value[i])) {
+    while (i < value.length && isWhitespace(value.charCodeAt(i))) {
       i++;
     }
     
     const keyStart = i;
-    while (i < value.length && !/\s/.test(value[i]) && value[i] !== '=') {
+    while (i < value.length && !isWhitespace(value.charCodeAt(i)) && value[i] !== '=') {
       i++;
     }
     
@@ -226,19 +250,19 @@ function parseAttributes(value: string, lineNumber: number, issues: ParserIssue[
     }
     
     const key = value.slice(keyStart, i).trim().toLowerCase();
-    while (i < value.length && /\s/.test(value[i])) {
+    while (i < value.length && isWhitespace(value.charCodeAt(i))) {
       i++;
     }
     
     if (i >= value.length || value[i] !== '=') {
-      while (i < value.length && !/\s/.test(value[i])) {
+      while (i < value.length && !isWhitespace(value.charCodeAt(i))) {
         i++;
       }
       continue;
     }
     
     i++; // Skip '='
-    while (i < value.length && /\s/.test(value[i])) {
+    while (i < value.length && isWhitespace(value.charCodeAt(i))) {
       i++;
     }
     
@@ -262,7 +286,7 @@ function parseAttributes(value: string, lineNumber: number, issues: ParserIssue[
       }
     } else {
       const valueStart = i;
-      while (i < value.length && !/\s/.test(value[i])) {
+      while (i < value.length && !isWhitespace(value.charCodeAt(i))) {
         i++;
       }
       attributeValue = value.slice(valueStart, i);

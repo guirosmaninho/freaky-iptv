@@ -2,7 +2,9 @@ import { useI18n } from '../hooks/useI18n';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import type { AnnualReviewData, ReviewNamedTotal, ReviewTimelinePoint } from '../types';
 import { formatBytes, formatDuration } from '../services/statsCalculator';
+import { formatSeconds } from '../services/localeFormat';
 import { getLargestTimelinePoint } from '../services/reviewCalculator';
+import { plural } from '../services/plural';
 
 interface AnnualReviewProps {
   data: AnnualReviewData;
@@ -39,10 +41,13 @@ export const AnnualReview: React.FC<AnnualReviewProps> = ({ data, onExit }) => {
       aria-label={t('{year} Year Review', { year: data.summary.period.year })}
       tabIndex={-1}
       onKeyDown={(event) => {
+        // Enter and Space on a focused button activate that button only.
+        const onControl = event.target !== event.currentTarget &&
+          (event.target as HTMLElement).closest('button, a, input, select, textarea') !== null;
         if (event.key === 'ArrowLeft') {
           event.preventDefault();
           goBack();
-        } else if (event.key === 'ArrowRight' || event.key === 'Enter') {
+        } else if (event.key === 'ArrowRight' || (event.key === 'Enter' && !onControl)) {
           event.preventDefault();
           goForward();
         } else if (event.key === 'Escape') {
@@ -134,7 +139,10 @@ function buildChapters(data: AnnualReviewData, t: ReturnType<typeof useI18n>['t'
       content: summary.favoriteChannel ? (
         <div className="annual-review-favourite">
           <strong>{Math.round(summary.favoriteChannel.share * 100)}%</strong>
-          <span>{t('{duration} across {count} sessions', { duration: formatDuration(summary.favoriteChannel.totalTimeMs), count: summary.favoriteChannel.sessionCount.toLocaleString(locale) })}</span>
+          <span>{plural(locale, summary.favoriteChannel.sessionCount, {
+            one: t('{duration} across {count} session', { duration: formatDuration(summary.favoriteChannel.totalTimeMs) }),
+            other: t('{duration} across {count} sessions', { duration: formatDuration(summary.favoriteChannel.totalTimeMs) })
+          })}</span>
           <small>{summary.favoriteChannel.group}</small>
         </div>
       ) : null
@@ -176,7 +184,7 @@ function buildChapters(data: AnnualReviewData, t: ReturnType<typeof useI18n>['t'
       content: <MetricGrid items={[
         ['Longest session', formatDuration(summary.longestSessionMs)],
         ['On', summary.longestSessionChannel || '—'],
-        ['Longest streak', t('{count} days', { count: data.longestStreakDays.toLocaleString(locale) })],
+        ['Longest streak', plural(locale, data.longestStreakDays, { one: t('{count} day'), other: t('{count} days') })],
         ['Biggest week', data.busiestWeekLabel || '—'],
         ['Week total', formatDuration(data.busiestWeekMs)]
       ]} />
@@ -204,7 +212,11 @@ function buildChapters(data: AnnualReviewData, t: ReturnType<typeof useI18n>['t'
     content: (
       <div className="annual-review-finale">
         <strong>{summary.period.year}</strong>
-        <span>{t('{duration} · {channels} channels · {days} active days', { duration: formatDuration(summary.totalWatchMs), channels: summary.uniqueChannelCount.toLocaleString(locale), days: summary.activeDays.toLocaleString(locale) })}</span>
+        <span>{[
+          formatDuration(summary.totalWatchMs),
+          plural(locale, summary.uniqueChannelCount, { one: t('{count} channel'), other: t('{count} channels') }),
+          plural(locale, summary.activeDays, { one: t('{count} active day'), other: t('{count} active days') })
+        ].join(' · ')}</span>
       </div>
     )
   });
@@ -265,7 +277,7 @@ const Distribution: React.FC<{ title: string; entries: ReviewNamedTotal[] }> = (
 function buildTelemetryItems(data: AnnualReviewData, locale: string): string[][] {
   const items: string[][] = [];
   const telemetry = data.telemetry;
-  if (telemetry.averageStartupLatencyMs !== null) items.push(['Average startup', `${(telemetry.averageStartupLatencyMs / 1000).toLocaleString(locale, { minimumFractionDigits: 1, maximumFractionDigits: 1 })}s`]);
+  if (telemetry.averageStartupLatencyMs !== null) items.push(['Average startup', formatSeconds(telemetry.averageStartupLatencyMs / 1000, locale)]);
   if (telemetry.bufferingDurationMs !== null) items.push(['Buffering', formatDuration(telemetry.bufferingDurationMs)]);
   if (telemetry.stallCount !== null) items.push(['Stalls', telemetry.stallCount.toLocaleString(locale)]);
   if (telemetry.failureCount !== null) items.push(['Failed sessions', telemetry.failureCount.toLocaleString(locale)]);

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { rememberSuccessfulPlaybackEngine } from '../src/services/playbackStartupPolicy';
+import { sha256Short } from '../src/services/utils';
 import { channelEngineKey, createEngineAttempt, ENGINES, enginePreference, frameTimedOut, pinEngine } from '../src/services/engineFallback';
 
 function fixture() {
@@ -114,7 +114,10 @@ test('keeps FFmpeg copy for ordinary fallback and only makes one pass when conve
 test('imports a working legacy hardware preference once without bypassing a manual pin', () => {
   const { store, key, values } = fixture();
   const url = 'https://example.invalid/fixture.ts';
-  rememberSuccessfulPlaybackEngine(url, 'proxy-hardware', store);
+  // The legacy per-URL cache written by earlier versions.
+  store.setItem('freaky-playback-engine-cache-v1', JSON.stringify([
+    { urlHash: sha256Short(url), engine: 'proxy-hardware', rememberedAt: Date.now() }
+  ]));
   const start = () => createEngineAttempt(key, ENGINES, 'auto', store, url);
   pinEngine(key, 'direct', store);
   assert.equal(start().engine, 'direct');

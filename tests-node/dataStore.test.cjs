@@ -142,7 +142,7 @@ it('keeps Xtream credentials out of SQLite and rejects unreadable or swapped sna
   }
   const database = new DatabaseSync(path.join(root, 'freaky-iptv.sqlite'));
   try {
-    database.exec("UPDATE kv_store SET key = 'cache:second' WHERE key = 'cache:first'");
+    database.exec("UPDATE cache_store SET key = 'cache:second' WHERE key = 'cache:first'");
     assert.equal(await store.getCache('second', () => key), null);
   } finally { database.close(); }
 });
@@ -222,3 +222,185 @@ it('imports snapshot.json directly into encrypted storage and retries after a lo
   assert.equal(fs.existsSync(legacyCacheFile), false);
   assertCacheProtected(root);
 });
+
+it('stores cache bytes as an encrypted BLOB and returns the same bytes', async () => {
+  const { root, store } = createStore();
+  await store.init();
+  const { encrypt, decrypt } = mockOsStorage();
+  const json = JSON.stringify({ channels: [{ name: 'Ação', streamUrl: 'https://provider.invalid/?token=synthetic-private-token' }] });
+  const bytes = new TextEncoder().encode(json);
+  assert.equal(await store.setCacheBytes(bytes, 'news', encrypt), true);
+  const loaded = await store.getCacheBytes('news', decrypt);
+  assert.ok(loaded instanceof Uint8Array);
+  assert.equal(Buffer.from(loaded).toString('utf8'), json);
+  assert.deepEqual(await store.getCache('news', decrypt), JSON.parse(json));
+  assert.equal(await store.getCacheBytes('other', decrypt), null);
+  assertCacheProtected(root);
+  const database = new DatabaseSync(path.join(root, 'freaky-iptv.sqlite'), { readOnly: true });
+  try {
+    const row = database.prepare("SELECT typeof(body) AS kind, length(body) AS size FROM cache_store WHERE key = 'cache:news'").get();
+    assert.equal(row.kind, 'blob');
+    assert.equal(row.size, Buffer.byteLength(json));
+    assert.equal(bytes.byteLength, 0, "the bytes were transferred, not copied");
+    assert.equal(database.prepare("SELECT count(*) AS count FROM kv_store WHERE key = 'cache' OR key GLOB 'cache:*'").get().count, 0);
+  } finally { database.close(); }
+});
+
+it('refuses stream ids for non-Xtream cache bytes without parsing the snapshot', async () => {
+  const { store } = createStore();
+  await store.init();
+  const { encrypt, decrypt } = mockOsStorage();
+  // The bytes are transferred to the worker, so each call gets its own array.
+  const xtream = () => new TextEncoder().encode('{"channels":[{"streamId":"42"}]}');
+  assert.equal(await store.setCacheBytes(xtream(), 'm3u', encrypt, { rejectStreamIds: true }), false);
+  assert.equal(await store.getCacheBytes('m3u', decrypt), null);
+  const named = new TextEncoder().encode(JSON.stringify({ channels: [{ name: '"streamId": in a title' }] }));
+  assert.equal(await store.setCacheBytes(named, 'm3u', encrypt, { rejectStreamIds: true }), true);
+  assert.equal(await store.setCacheBytes(xtream(), 'xtream', encrypt), true);
+});
+
+it('converts a sealed JSON cache row from older versions when it is read', async () => {
+  const { root, store } = createStore();
+  await store.init();
+  const crypto = require('node:crypto');
+  const { encrypt, decrypt } = mockOsStorage();
+  const secret = crypto.randomBytes(32);
+  const wrappedKey = encrypt(secret.toString('base64'));
+  const snapshot = { channels: [{ id: 'one' }], savedAtUtc: '2026-01-01T00:00:00.000Z' };
+  const nonce = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', secret, nonce);
+  cipher.setAAD(Buffer.from('cache:old'));
+  const body = Buffer.concat([cipher.update(JSON.stringify(snapshot)), cipher.final()]);
+  const legacy = { wrappedKey, nonce: nonce.toString('base64'), tag: cipher.getAuthTag().toString('base64'), body: body.toString('base64') };
+  const database = new DatabaseSync(path.join(root, 'freaky-iptv.sqlite'));
+  database.prepare("INSERT INTO kv_store VALUES ('cache:old', ?, '2026-01-01T00:00:00.000Z')").run(JSON.stringify(legacy));
+  database.close();
+
+  assert.ok((await store.cacheInfo()).bytes > 0);
+  assert.deepEqual(JSON.parse(Buffer.from(await store.getCacheBytes('old', decrypt)).toString()), snapshot);
+  const check = new DatabaseSync(path.join(root, 'freaky-iptv.sqlite'), { readOnly: true });
+  try {
+    assert.equal(check.prepare("SELECT count(*) AS count FROM kv_store WHERE key = 'cache:old'").get().count, 0);
+    assert.equal(check.prepare("SELECT count(*) AS count FROM cache_store WHERE key = 'cache:old'").get().count, 1);
+  } finally { check.close(); }
+  assert.deepEqual(await store.getCache('old', decrypt), snapshot);
+  await store.removePlaylistCaches(['old']);
+  assert.equal(await store.getCacheBytes('old', decrypt), null);
+});
+
+it('prunes history by start time and reports its size from SQLite', async () => {
+  const { root, store } = createStore();
+  await store.init();
+  const session = (sessionId, startTimeUtc) => ({ sessionId, channelId: 'c', channelName: 'C', channelGroup: '', startTimeUtc, endTimeUtc: startTimeUtc, bytesConsumed: 0 });
+  for (const [id, time] of [['old', '2025-01-01T00:00:00.000Z'], ['edge', '2026-01-01T00:00:00.000Z'], ['new', '2026-06-01T00:00:00.000Z']]) {
+    await store.appendHistory(session(id, time));
+  }
+  const database = new DatabaseSync(path.join(root, 'freaky-iptv.sqlite'));
+  database.exec(`CREATE TRIGGER reject_history_insert BEFORE INSERT ON history BEGIN SELECT RAISE(ABORT, 'prune must not rewrite'); END;`);
+  database.close();
+  assert.equal(await store.pruneHistory('2026-01-01T00:00:00.000Z'), 1);
+  assert.deepEqual((await store.loadHistory()).map(item => item.sessionId), ['edge', 'new']);
+  await assert.rejects(store.pruneHistory('not a date'), /Invalid history cutoff/);
+  const info = await store.historyInfo();
+  assert.ok(info.bytes > 0);
+  assert.equal(info.updatedAtUtc, '2026-06-01T00:00:00.000Z');
+});
+
+it('checks integrity on demand, keeps a verified backup and recovers history from it', async () => {
+  const { root, store } = createStore();
+  await store.init();
+  await store.appendHistory({ sessionId: 'kept', channelId: 'c', channelName: 'C', channelGroup: '', startTimeUtc: '2026-01-01T00:00:00.000Z', endTimeUtc: '2026-01-01T00:00:00.000Z', bytesConsumed: 0 });
+  const { encrypt } = mockOsStorage();
+  await store.setCacheBytes(new TextEncoder().encode('{"channels":[]}'), 'news', encrypt);
+  const result = await store.maintenance();
+  assert.equal(result.healthy, true);
+  assert.equal(result.backedUp, true);
+  const databasePath = path.join(root, 'freaky-iptv.sqlite');
+  assert.ok(fs.existsSync(`${databasePath}.bak`));
+  const backup = new DatabaseSync(`${databasePath}.bak`, { readOnly: true });
+  try {
+    assert.equal(backup.prepare("SELECT count(*) AS count FROM sqlite_master WHERE name = 'cache_store'").get().count, 0);
+  } finally { backup.close(); }
+  assert.equal((await store.maintenance()).backedUp, false, 'backups are rotated at most daily');
+  const health = await store.storageHealth();
+  assert.equal(health.healthy, true);
+  assert.ok(health.databaseBytes > 0);
+  await store.close();
+
+  for (const suffix of ['-wal', '-shm']) fs.rmSync(databasePath + suffix, { force: true });
+  fs.writeFileSync(databasePath, 'not a database '.repeat(512));
+  const init = await store.init();
+  assert.equal(init.recoveryNotice.kind, 'sqlite-recovered');
+  assert.match(init.recoveryNotice.message, /verified backup/);
+  assert.deepEqual((await store.loadHistory()).map(item => item.sessionId), ['kept']);
+});
+
+it('checkpoints the WAL and closes SQLite before stopping the worker', async () => {
+  const { root, store } = createStore();
+  await store.init();
+  await store.appendHistory({ sessionId: 'wal', startTimeUtc: '2026-01-01T00:00:00.000Z' });
+  await store.close();
+  const wal = path.join(root, 'freaky-iptv.sqlite-wal');
+  assert.equal(fs.existsSync(wal) ? fs.statSync(wal).size : 0, 0);
+  const database = new DatabaseSync(path.join(root, 'freaky-iptv.sqlite'), { readOnly: true });
+  try {
+    assert.equal(database.prepare('SELECT count(*) AS count FROM history').get().count, 1);
+  } finally { database.close(); }
+});
+
+it('returns null for a missing cache but rejects a saved cache that cannot be read', async () => {
+  const { root, store } = createStore();
+  await store.init();
+  const { encrypt, decrypt } = mockOsStorage();
+  assert.equal(await store.getCacheBytes('news', decrypt), null, 'no cache');
+  await store.setCacheBytes(new TextEncoder().encode('{"channels":[]}'), 'news', encrypt);
+  await assert.rejects(store.getCacheBytes('news', () => { throw new Error('Locked'); }), /could not be read/);
+  await assert.rejects(store.getCacheBytes('news', () => Buffer.alloc(32).toString('base64')), /could not be read/);
+  const database = new DatabaseSync(path.join(root, 'freaky-iptv.sqlite'));
+  try {
+    database.exec("UPDATE cache_store SET body = zeroblob(16) WHERE key = 'cache:news'");
+  } finally { database.close(); }
+  await assert.rejects(store.getCacheBytes('news', decrypt), /could not be read/);
+  assert.equal(await store.getCache('news', decrypt), null, 'the object path still refreshes from the source');
+});
+
+it('reads the new cache when it is replaced while its key is being unwrapped', async () => {
+  const { store } = createStore();
+  await store.init();
+  const { encrypt, decrypt } = mockOsStorage();
+  await store.setCacheBytes(new TextEncoder().encode('{"channels":[1]}'), 'news', encrypt);
+  let replaced = false;
+  const slowDecrypt = async wrapped => {
+    if (!replaced) {
+      replaced = true;
+      await store.setCacheBytes(new TextEncoder().encode('{"channels":[2]}'), 'news', encrypt);
+    }
+    return decrypt(wrapped);
+  };
+  assert.equal(Buffer.from(await store.getCacheBytes('news', slowDecrypt)).toString(), '{"channels":[2]}');
+});
+
+for (const [label, remove] of [
+  ['clearing history', store => store.clearHistory()],
+  ['retention pruning', store => store.pruneHistory('2026-06-01T00:00:00.000Z')]
+]) {
+  it(`does not bring back sessions removed by ${label} when the database is recovered`, async () => {
+    const { root, store } = createStore();
+    await store.init();
+    const session = (sessionId, startTimeUtc) => ({ sessionId, channelId: 'c', channelName: 'C', channelGroup: '', startTimeUtc, endTimeUtc: startTimeUtc, bytesConsumed: 0 });
+    await store.appendHistory(session('removed', '2026-01-01T00:00:00.000Z'));
+    await store.saveReminders([{ id: 'kept-reminder', channelId: 'c', programmeStartUtc: '2099-01-01T00:00:00.000Z', programmeTitle: 'Show', leadMinutes: 5 }]);
+    assert.equal((await store.maintenance()).backedUp, true);
+    await remove(store);
+    assert.deepEqual(await store.loadHistory(), []);
+    await store.close();
+
+    const databasePath = path.join(root, 'freaky-iptv.sqlite');
+    for (const suffix of ['-wal', '-shm']) fs.rmSync(databasePath + suffix, { force: true });
+    fs.writeFileSync(databasePath, 'not a database '.repeat(512));
+    const init = await store.init();
+    assert.equal(init.recoveryNotice.kind, 'sqlite-recovered');
+    assert.deepEqual(await store.loadHistory(), [], 'the removed session stays removed');
+    assert.deepEqual((await store.loadReminders()).map(item => item.id), ['kept-reminder'], 'other data is still recovered');
+  });
+}

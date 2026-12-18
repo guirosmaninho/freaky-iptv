@@ -7,7 +7,7 @@ const { createTelemetryServer } = require('../website/telemetry-server/server.cj
 
 test.describe('Anonymous opt-in telemetry', () => {
   test('shows first-launch opt-in dialog, respects decline, sends anonymous telemetry on opt-in and supports disabling in Settings', async () => {
-    const telemetrySrv = createTelemetryServer({ dbPath: ':memory:', devBypassAccess: true });
+    const telemetrySrv = createTelemetryServer({ dbPath: ':memory:', devBypassAccess: true, publicStatsCacheMs: 0 });
     await new Promise(resolve => telemetrySrv.server.listen(0, '127.0.0.1', resolve));
     const port = telemetrySrv.server.address().port;
     const endpoint = `http://127.0.0.1:${port}`;

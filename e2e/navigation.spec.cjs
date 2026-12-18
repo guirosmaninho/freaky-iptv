@@ -70,7 +70,7 @@ test('offers playlist setup before channels have been configured', async () => {
   await page.getByRole('button', { name: 'Add playlist', exact: true }).click();
   await expect(page.locator('.settings-page')).toBeVisible();
   await seedLargePlaylist();
-  await expect(page.getByRole('button', { name: 'View all favorites', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'View all favourites', exact: true })).toBeVisible();
   await expect(page.locator('.home-now-section')).toBeVisible();
 });
 
@@ -88,8 +88,8 @@ test('matches channel and programme searches regardless of accents', async () =>
   await expect(page.locator('.channel-card')).toContainText('RTP Acores');
   await liveSearch.fill('');
 
-  await page.getByRole('button', { name: 'Favorites', exact: true }).click();
-  await expect(page.getByRole('heading', { name: /^Favorites/, level: 2 })).toBeVisible();
+  await page.getByRole('button', { name: 'Favourites', exact: true }).click();
+  await expect(page.getByRole('heading', { name: /^Favourites/, level: 2 })).toBeVisible();
   const favoritesSearch = page.getByRole('searchbox', { name: 'Search channels or programmes', exact: true });
   await favoritesSearch.fill('RTP Açores');
   await expect(page.locator('.channel-card')).toHaveCount(1);
@@ -129,7 +129,7 @@ test('restores independent tab filters, position and density with bounded channe
   await page.locator('.navigation-channel-scroll').evaluate(element => { element.scrollTop = 1800; element.dispatchEvent(new Event('scroll')); });
   await expect.poll(() => page.locator('.channel-card').count()).toBeLessThan(100);
 
-  await page.getByRole('button', { name: 'Favorites', exact: true }).click();
+  await page.getByRole('button', { name: 'Favourites', exact: true }).click();
   await expect(page.getByRole('searchbox', { name: 'Search channels or programmes', exact: true })).toHaveValue('');
   await page.getByRole('searchbox', { name: 'Search channels or programmes', exact: true }).fill('Channel 00');
   await page.getByRole('button', { name: 'Large', exact: true }).click();
@@ -140,7 +140,7 @@ test('restores independent tab filters, position and density with bounded channe
   await expect(page.getByRole('button', { name: 'Compact', exact: true })).toHaveAttribute('aria-pressed', 'true');
   await expect.poll(() => page.locator('.navigation-channel-scroll').evaluate(element => element.scrollTop)).toBe(1800);
 
-  await page.getByRole('button', { name: 'Favorites', exact: true }).click();
+  await page.getByRole('button', { name: 'Favourites', exact: true }).click();
   await expect(page.getByRole('searchbox', { name: 'Search channels or programmes', exact: true })).toHaveValue('Channel 00');
   await expect(page.getByRole('button', { name: 'Large', exact: true })).toHaveAttribute('aria-pressed', 'true');
 });
@@ -161,7 +161,11 @@ test('activates reminders with the keyboard without starting playback and retain
   await page.locator('.tv-guide-scroll').evaluate(element => { element.scrollTop = 20000; element.dispatchEvent(new Event('scroll')); });
   await expect(play).toBeFocused();
   await expect.poll(() => page.locator('.tv-guide-row').count()).toBeLessThan(20);
+  // Play → current programme details → next programme details → its reminder, all in the same row.
   await play.press('Tab');
+  await expect(page.locator('.tv-guide-current .tv-guide-programme-button').first()).toBeFocused();
+  await page.keyboard.press('Tab');
+  await page.keyboard.press('Tab');
   await expect(page.getByRole('button', { name: 'Set reminder for Current Channel 000', exact: true })).toHaveCount(0);
   await expect(reminder).toBeFocused();
   await expect(page.locator('.player-shell')).toHaveCount(0);
@@ -209,11 +213,11 @@ test('saves Portuguese, checks compact layouts and restores the saved theme', as
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
   await page.getByRole('button', { name: 'Privacidade', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Definições', level: 1 })).toHaveCount(1);
-  page.once('dialog', async dialog => {
-    expect(dialog.message()).toContain('Esta ação não pode ser desfeita');
-    await dialog.dismiss();
-  });
   await page.getByRole('button', { name: 'Limpar histórico', exact: true }).click();
+  const clearHistory = page.getByRole('dialog', { name: 'Limpar todo o histórico de visualização' });
+  await expect(clearHistory).toContainText('Esta ação não pode ser desfeita');
+  await clearHistory.getByRole('button', { name: 'Cancelar', exact: true }).click();
+  await expect(clearHistory).toHaveCount(0);
   const forever = page.getByRole('checkbox', { name: 'Guardar sempre', exact: true });
   await forever.check();
   await expect(page.getByRole('spinbutton', { name: 'Guardar histórico durante (dias)', exact: true })).toBeDisabled();
@@ -269,30 +273,30 @@ test('offers a retry when initial statistics loading fails', async () => {
   await expect(page.locator('.stats-page')).toBeVisible();
 });
 
-// Native confirmation sheets belong to the navigation fixture, which is isolated
-// from the player fixture that exercises macOS window transitions.
+// Both confirmations are in-app dialogs (ConfirmDialog), not native sheets.
 test('confirms discarding settings and clearing the cache', async () => {
   await page.getByRole('button', { name: 'Settings', exact: true }).click();
   await page.getByRole('button', { name: 'Sources', exact: true }).click();
   await page.getByLabel('Refresh sources every (hours)').fill('6');
-  page.once('dialog', async dialog => {
-    expect(dialog.message()).toContain('Discard unsaved settings changes');
-    await dialog.dismiss();
-  });
+  const discardChanges = page.getByRole('dialog', { name: 'Discard unsaved settings changes?' });
   await page.getByRole('button', { name: 'Home', exact: true }).click();
+  await expect(discardChanges).toBeVisible();
+  await discardChanges.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await expect(discardChanges).toHaveCount(0);
   await expect(page.getByRole('heading', { name: 'Settings', level: 2 })).toBeVisible();
 
-  page.once('dialog', dialog => dialog.accept());
   await page.getByRole('button', { name: 'Home', exact: true }).click();
+  await discardChanges.getByRole('button', { name: 'Discard', exact: true }).click();
+  await expect(discardChanges).toHaveCount(0);
   await expect(page.locator('.home-greeting-hero')).toBeVisible();
 
   await page.getByRole('button', { name: 'Settings' }).click();
-  page.once('dialog', async dialog => {
-    expect(dialog.message()).toContain('cannot be undone');
-    await dialog.dismiss();
-  });
   await page.getByRole('button', { name: 'Privacy', exact: true }).click();
   await page.getByRole('button', { name: 'Clear cache' }).click();
+  const clearCache = page.getByRole('dialog', { name: 'Clear the cached channel list and guide' });
+  await expect(clearCache).toContainText('cannot be undone');
+  await clearCache.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await expect(clearCache).toHaveCount(0);
 });
 
 test('a failed guide refresh shows the last valid schedule and retries only XMLTV', async () => {
@@ -304,8 +308,7 @@ test('a failed guide refresh shows the last valid schedule and retries only XMLT
   const xml = `<tv><programme channel="navigation-0" start="${stamp(now - 600000)}" stop="${stamp(now + 600000)}"><title>Fresh news</title></programme></tv>`;
   await app.evaluate(({ ipcMain }, { epgUrl, xml }) => {
     let calls = 0;
-    ipcMain.removeHandler('download-url-text');
-    ipcMain.handle('download-url-text', (_event, url) => {
+    process.getBuiltinModule('node:module').createRequire(`${process.cwd()}/package.json`)('./e2e/sourceStub.cjs').installSourceStub(ipcMain, url => {
       if (url !== epgUrl) throw new Error('Unexpected refresh');
       return ++calls === 1 ? '<tv>' : xml;
     });

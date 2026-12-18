@@ -2,7 +2,9 @@ import React, { memo, useCallback, useMemo, useState } from 'react';
 import type { AvailableReview, Channel, EPGProgram, Reminder, WatchSession } from '../types';
 import type { HomeGreeting, HomeGreetingAction } from '../services/homeGreeting';
 import { ContinueWatching, HomeCustomizer, ProgrammeSection, type ContinueWatchingProps, type ReminderAction } from './HomeSections';
-import { frequentlyWatched, loadHomeLayout, saveHomeLayout, sectionTitles, upcomingProgrammes } from '../services/homeSections';
+import { frequentlyWatched, liveNowChannels, loadHomeLayout, saveHomeLayout, sectionTitles, upcomingProgrammes } from '../services/homeSections';
+import { displayProgrammeTitle } from '../services/epgShared';
+import { plural } from '../services/plural';
 import { ChannelCard } from './ChannelCard';
 import { ReviewBanner } from './ReviewBanner';
 import { useI18n } from '../hooks/useI18n';
@@ -27,6 +29,8 @@ interface HomeTabProps extends ContinueWatchingProps {
   isDisplayedReviewOpened: boolean;
   onOpenReview: (review: AvailableReview) => void;
   onDismissReview: (review: AvailableReview) => void;
+  /** First run: a playlist file dropped on Home was approved by the host. */
+  onAddLocalPlaylist?: (source: { url: string; name: string }) => void;
 }
 
 const HomeTabComponent: React.FC<HomeTabProps> = ({
@@ -52,7 +56,8 @@ const HomeTabComponent: React.FC<HomeTabProps> = ({
   displayedReview,
   isDisplayedReviewOpened,
   onOpenReview,
-  onDismissReview
+  onDismissReview,
+  onAddLocalPlaylist
 }) => {
   const { t, locale } = useI18n();
   const isChannelFavorite = useCallback((channel: Channel) => {
@@ -64,22 +69,35 @@ const HomeTabComponent: React.FC<HomeTabProps> = ({
   const [layout, setLayout] = useState(loadHomeLayout);
   const frequent = useMemo(() => frequentlyWatched(channels, watchHistory), [channels, watchHistory]);
   const { next, soon } = useMemo(() => upcomingProgrammes(
-    channels, favorites, reminders, schedules, nowMs, getChannelEpgInfo
-  ), [channels, favorites, reminders, schedules, nowMs, getChannelEpgInfo]);
-  const liveNow = useMemo(() => {
-    const seen = new Set<string>();
-    const result: Channel[] = [];
-    for (const candidates of [favorites, recentChannels, channels]) {
-      for (const channel of candidates) {
-        if (seen.has(channel.id)) continue;
-        seen.add(channel.id);
-        if (getChannelEpgInfo(channel).program) result.push(channel);
-        if (result.length === 6) break;
-      }
-      if (result.length === 6) break;
+    channels, favorites, reminders, schedules, nowMs, getChannelEpgInfo, recentChannels
+  ), [channels, favorites, reminders, schedules, nowMs, getChannelEpgInfo, recentChannels]);
+  const liveNow = useMemo(
+    () => liveNowChannels(channels, favorites, recentChannels, channel => Boolean(getChannelEpgInfo(channel).program)),
+    [channels, favorites, getChannelEpgInfo, recentChannels]
+  );
+  const [dropState, setDropState] = useState<{ active: boolean; error: string }>({ active: false, error: '' });
+  const acceptsDrop = !hasPlaylist && Boolean(onAddLocalPlaylist);
+  const dropHandlers = acceptsDrop ? {
+    onDragOver: (event: React.DragEvent) => {
+      if (!event.dataTransfer.types.includes('Files')) return;
+      event.preventDefault();
+      event.dataTransfer.dropEffect = 'copy';
+      if (!dropState.active) setDropState({ active: true, error: '' });
+    },
+    onDragLeave: (event: React.DragEvent) => {
+      if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDropState(current => ({ ...current, active: false }));
+    },
+    onDrop: (event: React.DragEvent) => {
+      const file = event.dataTransfer.files[0];
+      if (!file) return;
+      event.preventDefault();
+      setDropState({ active: false, error: '' });
+      void window.electron.approveDroppedSource(file, 'playlist').then(result => {
+        if (result.ok && result.url) onAddLocalPlaylist?.({ url: result.url, name: result.name || '' });
+        else if (!result.canceled) setDropState({ active: false, error: result.error || 'Unable to use this file.' });
+      }).catch(() => setDropState({ active: false, error: 'Unable to use this file.' }));
     }
-    return result;
-  }, [channels, favorites, getChannelEpgInfo, recentChannels]);
+  } : {};
 
   const renderChannel = (channel: Channel) => {
     const { program, progress } = getChannelEpgInfo(channel);
@@ -115,13 +133,13 @@ const HomeTabComponent: React.FC<HomeTabProps> = ({
     </section>,
     favorites: <section className="content-section home-favorites-section">
       <div className="section-heading">
-        <div><h3>{t('Favorites')}</h3></div>
-        {favorites.length > 0 && <button type="button" className="btn-secondary" onClick={() => onNavigate('Favorites')}>{t('View all favorites')}</button>}
+        <div><h3>{t('Favourites')}</h3></div>
+        {favorites.length > 0 && <button type="button" className="btn-secondary" onClick={() => onNavigate('Favorites')}>{t('View all favourites')}</button>}
       </div>
       {favorites.length > 0 ? (
         <div className="channel-grid channel-grid--recent">{favorites.slice(0, 6).map(renderChannel)}</div>
       ) : (
-        <div className="home-inline-empty"><span>{t('No favorite channels yet.')}</span><button type="button" className="btn-secondary" onClick={() => onNavigate('Live')}>{t('Browse channels')}</button></div>
+        <div className="home-inline-empty"><span>{t('No favourite channels yet.')}</span><button type="button" className="btn-secondary" onClick={() => onNavigate('Live')}>{t('Browse channels')}</button></div>
       )}
     </section>,
 
@@ -138,7 +156,7 @@ const HomeTabComponent: React.FC<HomeTabProps> = ({
         <div>
           <h3>{t('Recently viewed')}</h3>
         </div>
-        <span className="section-count">{recentChannels.length}</span>
+        <span className="section-count" aria-label={plural(locale, recentChannels.length, { one: t('{count} channel'), other: t('{count} channels') })}>{recentChannels.length.toLocaleString(locale)}</span>
       </div>
 
       {recentChannels.length > 0 ? (
@@ -157,10 +175,11 @@ const HomeTabComponent: React.FC<HomeTabProps> = ({
   return (
     <div className={`home-page ${hasPlaylist ? 'home-page--ready' : 'home-page--first-run'} animate-fade`}>
       <section
-        className="home-greeting-hero"
+        className={`home-greeting-hero${dropState.active ? ' is-drop-target' : ''}`}
         data-greeting-id={greeting?.id}
         aria-labelledby="home-greeting-title"
         aria-busy={hasPlaylist && !greeting}
+        {...dropHandlers}
       >
         {!hasPlaylist && <div className="home-greeting-brand" data-greeting-content>
           <img src={`${import.meta.env.BASE_URL}cat_icon.png`} alt="Freaky IPTV" decoding="async" />
@@ -168,8 +187,12 @@ const HomeTabComponent: React.FC<HomeTabProps> = ({
         <div className="home-greeting-copy" data-greeting-content>
           {hasPlaylist && <span className="home-date">{new Date().toLocaleDateString(locale, { weekday: 'long', day: 'numeric', month: 'long' })}</span>}
           <h2 id="home-greeting-title">{hasPlaylist ? t('Home') : 'Freaky IPTV'}</h2>
-          {hasPlaylist && greeting?.highlight && <p className="home-greeting-summary">{greeting.highlight}</p>}
-          {hasPlaylist && greeting?.programTitle && <p className="home-current-program">{greeting.programTitle}</p>}
+          {/* The play action already names the channel; show it only when there is no play action. */}
+          {hasPlaylist && greeting?.highlight && greeting.action.kind !== 'play-channel' && <p className="home-greeting-summary">{greeting.highlight}</p>}
+          {hasPlaylist && greeting?.programTitle && <p className="home-current-program">
+            {t('On now: {programme}', { programme: displayProgrammeTitle(greeting.programTitle, t) })}
+          </p>}
+          {acceptsDrop && dropState.error && <p className="home-drop-error" role="alert">{t(dropState.error)}</p>}
         </div>
         {!hasPlaylist ? (
           <button type="button" className="btn-primary home-greeting-action" onClick={() => onNavigate('Settings')}>

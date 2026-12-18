@@ -6,6 +6,7 @@ import type { PlaylistSource } from '../types';
 import { StatsActivity } from './StatsActivity';
 import { PlaybackStatistics } from './PlaybackStatistics';
 import { useStatsFilters } from '../hooks/useStatsFilters';
+import { plural } from '../services/plural';
 import './statsTab.css';
 
 interface StatsTabProps {
@@ -113,15 +114,18 @@ export const StatsTab: React.FC<StatsTabProps> = ({
       label: 'Measured data',
       value: stats.totalDataFormatted,
       meta: t('{value} this month', { value: stats.monthDataFormatted }),
-      detail: stats.unmeasuredSessions !== '0'
-        ? t('{count} sessions without reliable byte count ({duration})', { count: stats.unmeasuredSessions, duration: stats.unmeasuredWatchTime })
+      detail: stats.unmeasuredSessionCount > 0
+        ? plural(locale, stats.unmeasuredSessionCount, {
+          one: t('{count} session without reliable byte count ({duration})', { duration: stats.unmeasuredWatchTime }),
+          other: t('{count} sessions without reliable byte count ({duration})', { duration: stats.unmeasuredWatchTime })
+        })
         : undefined,
       icon: 'M7 3v18m-5-5 5 5 5-5M17 21V3m-5 5 5-5 5 5'
     },
     {
       label: 'Sessions',
       value: stats.totalSessions,
-      meta: t('Avg: {duration} per session', { duration: stats.avgSessionLength }),
+      meta: t('Average: {duration} per session', { duration: stats.avgSessionLength }),
       icon: 'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0 M10 8l6 4-6 4z'
     },
     {
@@ -138,12 +142,12 @@ export const StatsTab: React.FC<StatsTabProps> = ({
       <div className="stats-inner">
         <div className="stats-header">
           <div className="stats-heading">
-            <h2>{t("Viewing statistics")}</h2>
+            <h2>{t('Statistics')}</h2>
           </div>
 
           <div className="stats-actions">
-            <button className="btn-secondary" aria-label={t(isRefreshing ? 'Refreshing…' : 'Refresh Stats')} onClick={refreshStats} type="button" disabled={isRefreshing} aria-busy={isRefreshing}>
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
+            <button className="btn-secondary" aria-label={t(isRefreshing ? 'Refreshing…' : 'Refresh statistics')} onClick={refreshStats} type="button" disabled={isRefreshing} aria-busy={isRefreshing}>
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" aria-hidden="true">
                 <path d="M21.5 2v6h-6M21.34 15.57a10 10 0 1 1-.57-8.38l5.67-5.67" />
               </svg>
               <span>{t(isRefreshing ? 'Refreshing…' : 'Refresh')}</span>
@@ -185,7 +189,7 @@ export const StatsTab: React.FC<StatsTabProps> = ({
         <div className="stats-details">
           <section className="stats-panel stats-top-panel">
             <div className="stats-top-header">
-              <h3>{t("Top 10 Watched Channels")}</h3>
+              <h3>{t('Top channels')}</h3>
 
               <div className="stats-segmented-control" role="tablist" aria-label={t("Top channel period")}>
                 <button
@@ -202,7 +206,7 @@ export const StatsTab: React.FC<StatsTabProps> = ({
                       selectAdjacentTab();
                     }
                   }}
-                >{t(dateFiltered ? 'Selected period' : 'All Time')}</button>
+                >{t(dateFiltered ? 'Selected period' : 'All time')}</button>
                 <button
                   id="stats-tab-month"
                   type="button"
@@ -217,7 +221,7 @@ export const StatsTab: React.FC<StatsTabProps> = ({
                       selectAdjacentTab();
                     }
                   }}
-                >{t("This Month")}</button>
+                >{t('This month')}</button>
               </div>
             </div>
 
@@ -233,7 +237,7 @@ export const StatsTab: React.FC<StatsTabProps> = ({
 
                     <div className="stats-top-row-meta">
                       <span>{formatDuration(entry.totalTimeMs)}</span>
-                      <span>{t('({count} sessions)', { count: entry.sessionCount.toLocaleString(locale) })}</span>
+                      <span>{plural(locale, entry.sessionCount, { one: t('{count} session'), other: t('{count} sessions') })}</span>
                     </div>
 
                     <div className="stats-top-progress" aria-hidden="true">

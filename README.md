@@ -23,14 +23,14 @@
 <p align="center">
   <a href="https://github.com/guirosmaninho/freaky-iptv/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/guirosmaninho/freaky-iptv/actions/workflows/ci.yml/badge.svg?branch=main"></a>
   <a href="https://github.com/guirosmaninho/freaky-iptv/commits/main"><img alt="Last commit" src="https://img.shields.io/github/last-commit/guirosmaninho/freaky-iptv/main"></a>
-  <img alt="Electron 42" src="https://img.shields.io/badge/Electron-42-47848f.svg">
+  <img alt="Electron 45" src="https://img.shields.io/badge/Electron-45-47848f.svg">
   <img alt="React 19" src="https://img.shields.io/badge/React-19-61dafb.svg">
   <img alt="TypeScript 6" src="https://img.shields.io/badge/TypeScript-6-3178c6.svg">
   <img alt="Node.js 24.15" src="https://img.shields.io/badge/Node.js-24.15-339933.svg">
   <img alt=".NET 8" src="https://img.shields.io/badge/.NET-8-512bd4.svg">
 </p>
 
-[![Freaky IPTV home screen with favourite channels, recent activity and a monthly viewing review](website/assets/app-previews/home.png)](website/assets/app-previews/home.png)
+[![Freaky IPTV home screen with favourite channels, recent activity and a monthly viewing review](website/assets/app-previews/home-1440.webp)](website/assets/app-previews/home-1440.webp)
 
 ## Get started
 
@@ -48,11 +48,11 @@ For installation help, including the first launch on macOS, see the [distributio
 
 ## Explore the app
 
-[![Live TV browser with channel artwork, favourites, categories and search](website/assets/app-previews/live.png)](website/assets/app-previews/live.png)
+[![Live TV browser with channel artwork, favourites, categories and search](website/assets/app-previews/live-1440.webp)](website/assets/app-previews/live-1440.webp)
 
 | TV Guide | Viewing statistics |
 | :--- | :--- |
-| [![Programme schedule with a channel list and time grid](website/assets/app-previews/guide.png)](website/assets/app-previews/guide.png) | [![Viewing statistics with watch time, session counts and activity charts](website/assets/app-previews/stats.png)](website/assets/app-previews/stats.png) |
+| [![Programme schedule with a channel list and time grid](website/assets/app-previews/guide-1440.webp)](website/assets/app-previews/guide-1440.webp) | [![Viewing statistics with watch time, session counts and activity charts](website/assets/app-previews/stats-1440.webp)](website/assets/app-previews/stats-1440.webp) |
 
 Browse favourites and recent channels, set programme reminders, and review your viewing activity. The player supports HLS and MPEG-TS, with FFmpeg and LibVLC compatibility modes, Picture-in-Picture, frame capture and recording. Discord Rich Presence is optional.
 
@@ -87,7 +87,7 @@ For reproducible bugs, [open a GitHub issue](https://github.com/guirosmaninho/fr
 
 ## Develop
 
-Use Node.js `>=24.15 <25` with npm and the .NET 8 SDK for your build machine’s architecture. On macOS, install the Xcode command line tools.
+Use Node.js `>=24.15 <25` (`.nvmrc`; `npm ci` refuses other versions) with npm and the .NET 8 SDK for your build machine’s architecture. On macOS, install the Xcode command line tools. Keep the checkout out of iCloud-synced folders such as Desktop or Documents: sync creates `name 2` duplicates and evicts files during builds.
 
 ```sh
 git clone https://github.com/guirosmaninho/freaky-iptv.git
@@ -96,7 +96,7 @@ npm ci
 npm run dev
 ```
 
-The development command builds the native helpers and starts Vite and Electron.
+The development command builds the renderer and starts Vite and Electron. It builds the .NET helpers and the LibVLC runtime only when their sources changed; set `FREAKYIPTV_FORCE_NATIVE_BUILD=1` to rebuild them.
 
 | Command | What it checks |
 | :--- | :--- |
@@ -104,6 +104,10 @@ The development command builds the native helpers and starts Vite and Electron.
 | `npm run lint` | ESLint |
 | `npm run build:renderer` | TypeScript and renderer build |
 | `npm run test:e2e` | Electron flows |
+| `npm run check:notices` | Third-party notices match the lockfile |
+| `npm run check:libvlc` | LibVLC helper pipeline with the pruned plugin set |
+
+To run unit tests next to another run, compile into a separate folder: `FREAKYIPTV_TEST_DIST=.test-dist-mine npm test` (the folder must be inside the repository).
 
 See the [architecture guide](docs/architecture.md), [CI workflow](.github/workflows/ci.yml), and [build and release instructions](DISTRIBUTION.md).
 

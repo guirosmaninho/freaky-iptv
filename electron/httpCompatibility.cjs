@@ -44,6 +44,15 @@ class HeaderCompatibleSocket extends Duplex {
     socket.once('error', error => this.destroy(error));
     socket.once('close', () => { if (!socket.readableEnded) this.destroy(); });
     socket.on('timeout', () => this.emit('timeout'));
+    // An HTTP agent emits 'free' when a keep-alive socket finished one
+    // response. The next response starts with a fresh header block.
+    this.on('free', () => this.resetHeaderState());
+  }
+
+  resetHeaderState() {
+    this.headersComplete = false;
+    this.pendingHeaders = Buffer.alloc(0);
+    this.informationalCount = 0;
   }
 
   acceptData(chunk) {
@@ -105,7 +114,11 @@ function createCompatibleConnection(parsedUrl, target, timeoutMs) {
       : net.createConnection(options);
     const fail = error => callback(error);
     socket.once('error', fail);
-    socket.setTimeout(timeoutMs, () => socket.destroy(new Error('Timed out opening stream.')));
+    socket.setTimeout(timeoutMs, () => {
+      const error = new Error('Timed out opening stream.');
+      error.code = 'ETIMEDOUT';
+      socket.destroy(error);
+    });
     socket.once(encrypted ? 'secureConnect' : 'connect', () => {
       socket.removeListener('error', fail);
       callback(null, new HeaderCompatibleSocket(socket, encrypted));
@@ -113,4 +126,4 @@ function createCompatibleConnection(parsedUrl, target, timeoutMs) {
   };
 }
 
-module.exports = { createCompatibleConnection };
+module.exports = { HeaderCompatibleSocket, createCompatibleConnection, normalizeResponseHeaders };

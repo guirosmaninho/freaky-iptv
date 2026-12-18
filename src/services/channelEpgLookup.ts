@@ -2,13 +2,39 @@ import type { Channel, EPGProgram, EpgGuide } from '../types';
 import { getChannelBaseName, normalizeKey } from './utils';
 
 const EMPTY_PROGRAMS: EPGProgram[] = [];
+const IDENTITY_MEMO_LIMIT = 250_000;
+const defaultIdentities = new Map<string, string>();
+const identitiesByMappings = new WeakMap<Record<string, string>, Map<string, string>>();
 
 // A plus sign can be part of a channel's identity (e.g. Canal vs Canal+).
 // Normalize quality markers on each side separately so it is not discarded.
-const channelIdentity = (name: string, qualityMappings?: Record<string, string>) => name
-  .split('+')
-  .map(part => normalizeKey(getChannelBaseName(part, qualityMappings)))
-  .join('+');
+const channelIdentity = (name: string, qualityMappings?: Record<string, string>) => {
+  let memo = qualityMappings ? identitiesByMappings.get(qualityMappings) : defaultIdentities;
+  if (!memo) {
+    memo = new Map();
+    identitiesByMappings.set(qualityMappings!, memo);
+  }
+  const cached = memo.get(name);
+  if (cached !== undefined) return cached;
+  const identity = name
+    .split('+')
+    .map(part => normalizeKey(getChannelBaseName(part, qualityMappings)))
+    .join('+');
+  if (memo.size >= IDENTITY_MEMO_LIMIT) memo.clear();
+  memo.set(name, identity);
+  return identity;
+};
+
+/** The channel followed by its other quality variants, each id once. */
+function channelAndVariants(channel: Channel): Channel[] {
+  const variants = channel.variants;
+  if (!variants?.length) return [channel];
+  // Grouped primaries are variants[0]; avoid processing them twice.
+  if (variants[0] === channel) return variants;
+  const result = [channel];
+  for (const variant of variants) if (variant.id !== channel.id) result.push(variant);
+  return result;
+}
 
 // A descriptive ID such as sporttv1.pt can corroborate the XMLTV display
 // name when the playlist also gives that ID to an unrelated entry.
@@ -27,14 +53,38 @@ function matchesConflictingGuideId(name: string, id: string, displayName: string
   });
 }
 
-/** Index programmes for channels and their playable quality variants. */
-export function buildChannelProgramLookup(channels: Channel[], guide: EpgGuide, qualityMappings?: Record<string, string>) {
+export type ChannelProgramLookup = { programs: Map<string, EPGProgram[]>; ambiguousIds: Set<string> };
+
+let lastLookup: {
+  channels: Channel[]; guide: EpgGuide; qualityMappings?: Record<string, string>; result: ChannelProgramLookup;
+} | null = null;
+
+/**
+ * Index programmes for channels and their playable quality variants.
+ * Channel collections and guides are immutable (AGENTS.md), so the latest
+ * result is reused for identical argument identities: startup and the App
+ * memo ask for the same lookup. Callers must not mutate the returned maps.
+ */
+export function buildChannelProgramLookup(
+  channels: Channel[], guide: EpgGuide, qualityMappings?: Record<string, string>
+): ChannelProgramLookup {
+  if (lastLookup && lastLookup.channels === channels && lastLookup.guide === guide &&
+      lastLookup.qualityMappings === qualityMappings) return lastLookup.result;
+  const result = computeChannelProgramLookup(channels, guide, qualityMappings);
+  lastLookup = { channels, guide, qualityMappings, result };
+  return result;
+}
+
+/** Uncached variant for one-off lookups that should not evict the shared memo. */
+export function computeChannelProgramLookup(
+  channels: Channel[], guide: EpgGuide, qualityMappings?: Record<string, string>
+): ChannelProgramLookup {
   const programs = new Map<string, EPGProgram[]>();
   const ambiguousIds = new Set<string>();
   const namesByGuideId = new Map<string, Set<string>>();
 
   for (const channel of channels) {
-    for (const variant of [channel, ...(channel.variants || [])]) {
+    for (const variant of channelAndVariants(channel)) {
       if (!variant.tvgId) continue;
       const name = channelIdentity(variant.name, qualityMappings);
       if (!name) continue;
@@ -49,7 +99,7 @@ export function buildChannelProgramLookup(channels: Channel[], guide: EpgGuide, 
   );
 
   for (const channel of channels) {
-    const variants = [channel, ...(channel.variants || [])];
+    const variants = channelAndVariants(channel);
     let result: EPGProgram[] | undefined;
     let foundConflict = false;
     for (const variant of variants) {

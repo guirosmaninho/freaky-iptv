@@ -67,7 +67,7 @@ for (const releaseVersion of [installedVersion, '99.0.0']) {
       if (releaseVersion === installedVersion) {
         await page.getByRole('button', { name: 'About', exact: true }).click();
         await expect(page.locator('.about-update-status')).toContainText('You already have the latest version.');
-        await expect(footer.getByRole('button')).toHaveCount(1);
+        await expect(footer.getByRole('button', { name: /^New version/ })).toHaveCount(0);
         return;
       }
 

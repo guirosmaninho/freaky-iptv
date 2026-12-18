@@ -1,6 +1,16 @@
 const http = require('node:http');
 const https = require('node:https');
 const { createCompatibleConnection } = require('./httpCompatibility.cjs');
+const { USER_AGENTS } = require('./hostConstants.cjs');
+
+// Only request headers that cannot change the target or the framing.
+const FORWARDED_HEADERS = new Set(['accept-encoding', 'if-none-match', 'if-modified-since']);
+
+function timeoutError() {
+  const error = new Error('Timed out opening stream.');
+  error.code = 'ETIMEDOUT';
+  return error;
+}
 
 function openStreamingHttpRequest(urlText, {
   allowPrivateNetwork = false,
@@ -10,8 +20,9 @@ function openStreamingHttpRequest(urlText, {
   range,
   signal,
   timeoutMs = 30_000,
-  userAgent = 'VLC/3.0.18 LibVLC/3.0.18',
-  accept = '*/*'
+  userAgent = USER_AGENTS.vlc,
+  accept = '*/*',
+  headers: extraHeaders = {}
 } = {}) {
   if (typeof resolveTarget !== 'function') {
     return Promise.reject(new TypeError('resolveTarget must be provided.'));
@@ -44,6 +55,8 @@ function openStreamingHttpRequest(urlText, {
         'User-Agent': userAgent,
         Accept: accept,
         Connection: 'keep-alive',
+        ...Object.fromEntries(Object.entries(extraHeaders || {})
+          .filter(([key, value]) => FORWARDED_HEADERS.has(key.toLowerCase()) && typeof value === 'string' && value && !/[\r\n]/.test(value))),
         ...(range ? { Range: range } : {}),
         ...(basicAuth ? { Authorization: basicAuth } : {})
       },
@@ -79,7 +92,8 @@ function openStreamingHttpRequest(urlText, {
           signal,
           timeoutMs,
           userAgent,
-          accept
+          accept,
+          headers: extraHeaders
         }));
         return;
       }
@@ -88,10 +102,10 @@ function openStreamingHttpRequest(urlText, {
       resolve(response);
     });
 
-    request.setTimeout(timeoutMs, () => request.destroy(new Error('Timed out opening stream.')));
+    request.setTimeout(timeoutMs, () => request.destroy(timeoutError()));
     request.once('error', reject);
     request.end();
   }));
 }
 
-module.exports = { openStreamingHttpRequest };
+module.exports = { openStreamingHttpRequest, timeoutError };

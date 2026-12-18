@@ -5,8 +5,8 @@ const STORAGE_KEY = 'freaky-home-sections:v1';
 export const sectionTitles = {
   resume: 'Continue watching',
   soon: 'Starting soon',
-  favorites: 'Favorites',
-  next: 'Up next in favorites',
+  favorites: 'Favourites',
+  next: 'Up next in favourites',
   frequent: 'Frequently watched',
   live: 'Live now',
   recent: 'Recently viewed'
@@ -78,9 +78,40 @@ export function frequentlyWatched(channels: Channel[], history: WatchSession[]) 
 
 export type HomeProgramme = { channel: Channel; programme: EPGProgram; start: number; reminder: boolean };
 
+const HOME_SECTION_SIZE = 6;
+const STARTING_SOON_MS = 30 * 60000;
+
+/**
+ * "Live now" channels: recently viewed first, then the lineup, skipping
+ * favourites (the Favorites section already shows them) so the two sections
+ * never repeat the same channels in the same order.
+ */
+export function liveNowChannels(
+  channels: readonly Channel[], favorites: readonly Channel[], recent: readonly Channel[],
+  hasCurrentProgramme: (channel: Channel) => boolean, limit = HOME_SECTION_SIZE
+): Channel[] {
+  const seen = new Set(favorites.map(channel => channel.id));
+  const result: Channel[] = [];
+  for (const candidates of [recent, channels]) {
+    for (const channel of candidates) {
+      if (result.length >= limit) return result;
+      if (seen.has(channel.id)) continue;
+      seen.add(channel.id);
+      if (hasCurrentProgramme(channel)) result.push(channel);
+    }
+  }
+  return result;
+}
+
+/**
+ * Programmes for "Up next in favorites" and "Starting soon". Guide reads are
+ * the expensive part, so favourites, recently viewed channels and channels
+ * with reminders are read first; the rest of the lineup is only read, in
+ * lineup order, until "Starting soon" has enough entries.
+ */
 export function upcomingProgrammes(
   channels: Channel[], favorites: Channel[], reminders: Reminder[], schedules: ReadonlyMap<string, EPGProgram[]>,
-  nowMs: number, read: (channel: Channel) => { upcoming: EPGProgram[] }
+  nowMs: number, read: (channel: Channel) => { upcoming: EPGProgram[] }, recent: readonly Channel[] = []
 ) {
   const later = new Map<string, Reminder[]>();
   for (const reminder of reminders) {
@@ -92,12 +123,15 @@ export function upcomingProgrammes(
   const soon: HomeProgramme[] = [];
   const next: HomeProgramme[] = [];
   const favoriteIds = new Set(favorites.map(channel => channel.id));
+  const priorityIds = new Set([...favoriteIds, ...recent.map(channel => channel.id)]);
   const order = (a: HomeProgramme, b: HomeProgramme) => a.start - b.start;
-  for (const channel of channels) {
+  const variantsOf = (channel: Channel) => channel.variants?.length ? channel.variants : [channel];
+  let plainSoon = 0;
+  const visit = (channel: Channel) => {
     const first = read(channel).upcoming[0];
     const start = first && Date.parse(first.startUtc);
     let scheduled: HomeProgramme | undefined;
-    for (const variant of channel.variants?.length ? channel.variants : [channel]) {
+    for (const variant of variantsOf(channel)) {
       const entries = later.get(variant.id);
       if (!entries) continue;
       for (const reminder of entries) {
@@ -108,13 +142,25 @@ export function upcomingProgrammes(
         if (programme.startUtc === first?.startUtc) scheduled = item;
       }
     }
-    if (!first || !(start > nowMs)) continue;
+    if (!first || !(start > nowMs)) return;
     const item = scheduled ?? { channel, programme: first, start, reminder: false };
     if (favoriteIds.has(channel.id)) next.push(item);
-    else if (!scheduled && start <= nowMs + 30 * 60000) soon.push(item);
+    else if (!scheduled && start <= nowMs + STARTING_SOON_MS) {
+      soon.push(item);
+      plainSoon++;
+    }
+  };
+  const deferred: Channel[] = [];
+  for (const channel of channels) {
+    if (priorityIds.has(channel.id) || variantsOf(channel).some(variant => later.has(variant.id))) visit(channel);
+    else deferred.push(channel);
+  }
+  for (const channel of deferred) {
+    if (plainSoon >= HOME_SECTION_SIZE) break;
+    visit(channel);
   }
   return {
-    next: next.sort(order).slice(0, 6),
-    soon: soon.sort((a, b) => Number(b.reminder) - Number(a.reminder) || order(a, b)).slice(0, 6)
+    next: next.sort(order).slice(0, HOME_SECTION_SIZE),
+    soon: soon.sort((a, b) => Number(b.reminder) - Number(a.reminder) || order(a, b)).slice(0, HOME_SECTION_SIZE)
   };
 }

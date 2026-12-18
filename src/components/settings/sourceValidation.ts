@@ -8,11 +8,13 @@ function credentialError(value?: string) {
   return null;
 }
 
-export function sourceErrors(source: PlaylistSource, required: boolean) {
+/** `isApprovedLocalSource` enables approved file:// playlist and guide sources. */
+export function sourceErrors(source: PlaylistSource, required: boolean, isApprovedLocalSource?: (url: string) => boolean) {
+  const options = isApprovedLocalSource ? { isApprovedLocalSource } : undefined;
   if (source.type !== 'xtream') {
     return {
-      playlist: validateSourceUrl(source.playlistUrl, required),
-      epg: validateSourceUrl(source.epgUrl, false)
+      playlist: validateSourceUrl(source.playlistUrl, required, options),
+      epg: validateSourceUrl(source.epgUrl, false, options)
     };
   }
 
@@ -29,6 +31,6 @@ export function sourceErrors(source: PlaylistSource, required: boolean) {
     server: serverError,
     username: credentialError(source.username),
     password: credentialError(source.password),
-    epg: validateSourceUrl(source.epgOverride || '', false)
+    epg: validateSourceUrl(source.epgOverride || '', false, options)
   };
 }

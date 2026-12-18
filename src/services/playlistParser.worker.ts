@@ -7,7 +7,7 @@ self.onmessage = (event: MessageEvent<ParserRequest>) => {
     const request = event.data;
     const value = request.kind === 'm3u'
       ? parseM3U(request.text, request.sourceHash)
-      : parseEPG(request.text);
+      : parseEPG(request.text, request.options);
     self.postMessage({ ok: true, value } satisfies ParserResponse);
   } catch (error) {
     self.postMessage({ ok: false, error: error instanceof Error ? error.message : 'Unable to parse the source.' } satisfies ParserResponse);

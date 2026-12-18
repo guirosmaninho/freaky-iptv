@@ -5,12 +5,13 @@ import { formatArchiveTime } from '../services/archivePlayback';
 import { homeLayout, moveSection, sectionTitles, type HomeLayout, type HomeProgramme } from '../services/homeSections';
 import { browserNavigationStorage, loadNavigationState } from '../services/navigationState';
 import { readResumePositions, resolveResumePositions, subscribeResumePositions } from '../services/resume';
+import { displayProgrammeTitle } from '../services/epgShared';
 import './homeSections.css';
 
 export function HomeCustomizer({ layout, onChange }: { layout: HomeLayout; onChange: (layout: HomeLayout) => void }) {
   const { t } = useI18n();
   return <details className="home-customizer">
-    <summary>{t('Customize home')}</summary>
+    <summary>{t('Customise home')}</summary>
     <div className="home-customizer-list">
       {layout.map(({ id, visible }, index) => {
         const name = t(sectionTitles[id]);
@@ -24,7 +25,9 @@ export function HomeCustomizer({ layout, onChange }: { layout: HomeLayout; onCha
             <button type="button" className="btn-secondary" key={offset}
               aria-label={t(offset < 0 ? 'Move {name} up' : 'Move {name} down', { name })}
               disabled={!layout[index + offset]} onClick={() => onChange(moveSection(layout, index, offset))}>
-              {offset < 0 ? '↑' : '↓'}
+              <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                <path d={offset < 0 ? 'm6 15 6-6 6 6' : 'm6 9 6 6 6-6'} />
+              </svg>
             </button>
           ))}
         </div>;
@@ -49,12 +52,13 @@ export function ProgrammeSection({ items, title, onPlay, onToggleReminder, nowMs
     <div className="home-programme-grid">
       {items.map(item => {
         const { programme, channel, start, reminder } = item;
+        const title = displayProgrammeTitle(programme.title, t);
         const time = new Date(start);
         const today = time.toDateString() === new Date(nowMs).toDateString();
         return <div key={channel.id + programme.startUtc} className="home-programme-row">
           <button type="button" className="home-programme-copy" onClick={() => onPlay(channel)}
             aria-label={t('Watch {channel} live', { channel: channel.name })}>
-            <strong title={programme.title}>{programme.title}</strong>
+            <strong title={title}>{title}</strong>
             <small>
               <time dateTime={programme.startUtc}>{time.toLocaleString(locale, {
                 ...(today ? {} : { month: 'short', day: 'numeric' }), hour: '2-digit', minute: '2-digit'
@@ -63,7 +67,7 @@ export function ProgrammeSection({ items, title, onPlay, onToggleReminder, nowMs
           </button>
           <button type="button" className="home-reminder" onClick={() => toggle(item)}
             aria-pressed={reminder} title={t(reminder ? 'Reminder set' : 'Remind me')}
-            aria-label={t(reminder ? 'Remove reminder for {programme}' : 'Set reminder for {programme}', { programme: programme.title })}>
+            aria-label={t(reminder ? 'Remove reminder for {programme}' : 'Set reminder for {programme}', { programme: title })}>
             <svg width="18" height="18" viewBox="0 0 24 24" fill={reminder ? 'currentColor' : 'none'} stroke="currentColor"
               strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
               <path d="M18 9a6 6 0 0 0-12 0c0 5-2 6-2 8h16c0-2-2-3-2-8M10 20a2.5 2.5 0 0 0 4 0M12 2v1" />
@@ -102,13 +106,13 @@ export function ContinueWatching({ channels, schedules, nowMs, onResumeArchive, 
     <div className="section-heading"><h3>{t(sectionTitles.resume)}</h3></div>
     <div className="home-programme-grid">
       {targets.slice(0, 6).map(item => {
-        const name = item.kind === 'archive' ? item.programme.title : item.recording.name.replace(/\.mkv$/i, '');
+        const name = item.kind === 'archive' ? displayProgrammeTitle(item.programme.title, t) : item.recording.name.replace(/\.mkv$/i, '');
         const position = formatArchiveTime(item.position);
         return <button type="button" key={item.key + String(item.startMs)} className="home-programme-row home-resume-button"
           aria-label={t('Resume {name} at {position}', { name, position })}
           onClick={() => item.kind === 'archive' ? onResumeArchive(item.channel, item.programme, item.position)
             : onResumeRecording(item.recording.id)}>
-          <span aria-hidden="true">▶</span>
+          <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M7 4.5v15L19 12 7 4.5Z" /></svg>
           <span className="home-programme-copy">
             <strong title={name}>{name}</strong>
             <small>{position}{item.duration > 0 && ' / ' + formatArchiveTime(item.duration)} · {item.kind === 'archive' ? item.channel.name : t('Recordings')}</small>

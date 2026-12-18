@@ -1,11 +1,14 @@
 import { useI18n } from '../hooks/useI18n';
+import { formatBytes, formatDateTime } from '../services/localeFormat';
+import { useConfirm, usePrompt } from '../hooks/useConfirm';
+import { plural } from '../services/plural';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { buildRecordingMediaMetadata, mediaSessionCoordinator } from '../services/mediaSession';
 import { renderInitialsArtwork, resolveRecordingMediaArtwork } from '../services/mediaSessionArtwork';
 import { recordingPosition, saveRecordingPosition, updateRecordingIdentity } from '../services/resume';
 import type { RecordingEntry } from '../types';
+import './recordings.css';
 
-const formatBytes = (bytes: number, locale: string) => new Intl.NumberFormat(locale, { notation: 'compact', style: 'unit', unit: 'megabyte', maximumFractionDigits: 1 }).format(bytes / (1024 * 1024));
 const withoutExtension = (name: string) => name.replace(/\.mkv$/i, '');
 
 const RecordingThumbnail: React.FC<{ entry: RecordingEntry }> = ({ entry }) => {
@@ -73,6 +76,8 @@ interface RecordingsTabProps {
 
 export const RecordingsTab: React.FC<RecordingsTabProps> = ({ onBrowseChannels, resumeRecordingId, onResumeHandled }) => {
   const { t, locale } = useI18n();
+  const confirm = useConfirm();
+  const prompt = usePrompt();
   const [recordings, setRecordings] = useState<RecordingEntry[]>([]);
   const [message, setMessage] = useState('');
   const [loading, setLoading] = useState(true);
@@ -241,9 +246,16 @@ export const RecordingsTab: React.FC<RecordingsTabProps> = ({ onBrowseChannels, 
   };
 
   const rename = async (entry: RecordingEntry) => {
-    const requested = window.prompt(t('Recording name'), withoutExtension(entry.name));
-    if (!requested) return;
-    const result = await window.electron.renameRecording({ id: entry.id, name: requested });
+    const current = withoutExtension(entry.name);
+    const requested = await prompt({
+      title: t('Rename recording'),
+      label: t('Recording name'),
+      initialValue: current,
+      confirmLabel: t('Rename'),
+      validate: value => value.trim() ? null : t('Enter a name.')
+    });
+    if (!requested?.trim() || requested.trim() === current) return;
+    const result = await window.electron.renameRecording({ id: entry.id, name: requested.trim() });
     setMessage(result.ok ? 'Recording renamed.' : result.error || 'Unable to rename the recording.');
     if (result.ok) {
       if (playing?.id === entry.id) closeRecording();
@@ -253,7 +265,11 @@ export const RecordingsTab: React.FC<RecordingsTabProps> = ({ onBrowseChannels, 
   };
 
   const remove = async (entry: RecordingEntry) => {
-    if (!window.confirm(t('Move “{name}” to Trash?', { name: entry.name }))) return;
+    if (!await confirm({
+      title: t('Move “{name}” to Trash?', { name: withoutExtension(entry.name) }),
+      confirmLabel: t('Move to Trash'),
+      tone: 'danger'
+    })) return;
     const result = await window.electron.deleteRecording(entry.id);
     setMessage(result.ok ? 'Recording moved to Trash.' : result.error || 'Unable to delete the recording.');
     if (result.ok) {
@@ -266,11 +282,11 @@ export const RecordingsTab: React.FC<RecordingsTabProps> = ({ onBrowseChannels, 
   const totalBytes = recordings.reduce((total, entry) => total + entry.bytes, 0);
 
   return (
-    <main className="recordings-library animate-fade">
+    <div className="recordings-library animate-fade">
       <header className="recordings-header">
         <div className="recordings-heading-copy">
           <div className="recordings-kicker-row">
-            <span className="recordings-count">{recordings.length.toLocaleString(locale)} {t(recordings.length === 1 ? 'recording' : 'recordings')}</span>
+            <span className="recordings-count">{plural(locale, recordings.length, { one: t('{count} recording'), other: t('{count} recordings') })}</span>
           </div>
           <h2>{t("Recordings")}</h2>
         </div>
@@ -286,7 +302,7 @@ export const RecordingsTab: React.FC<RecordingsTabProps> = ({ onBrowseChannels, 
         </div>
       </header>
 
-      {message && <p className="recordings-message" role="status">{t(message)}</p>}
+      <p className="recordings-message" role="status">{message ? t(message) : ''}</p>
 
       <section className="recordings-grid" aria-label={t("Available recordings")}>
         {recordings.map(entry => (
@@ -301,15 +317,19 @@ export const RecordingsTab: React.FC<RecordingsTabProps> = ({ onBrowseChannels, 
                 aria-label={`${t(expandedId === entry.id ? 'Close' : 'Play')} ${withoutExtension(entry.name)}`}
               >
                 <RecordingThumbnail entry={entry} />
-                <span className={`recording-play-icon ${expandedId === entry.id ? 'is-open' : ''}`} aria-hidden="true">{expandedId === entry.id ? '⌃' : '▶'}</span>
+                <span className={`recording-play-icon ${expandedId === entry.id ? 'is-open' : ''}`} aria-hidden="true">
+                  {expandedId === entry.id
+                    ? <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round"><path d="m6 15 6-6 6 6" /></svg>
+                    : <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M7 4.5v15L19 12 7 4.5Z" /></svg>}
+                </span>
                 <span className="recording-card-copy">
                   <strong title={entry.name}>{withoutExtension(entry.name)}</strong>
-                  <small><span>{formatBytes(entry.bytes, locale)}</span><span aria-hidden="true">·</span><span>{new Date(entry.modifiedAtUtc).toLocaleString(locale)}</span></small>
+                  <small><span>{formatBytes(entry.bytes, locale)}</span><span aria-hidden="true">·</span><span>{formatDateTime(entry.modifiedAtUtc, locale)}</span></small>
                 </span>
               </button>
               <div className="recording-card-actions">
                 <button type="button" className="btn-secondary" onClick={() => void rename(entry)}>{t("Rename")}</button>
-                <button type="button" className="recording-delete-button" onClick={() => void remove(entry)} aria-label={t('Move {name} to Trash', { name: entry.name })}>{t("Delete")}</button>
+                <button type="button" className="recording-delete-button" onClick={() => void remove(entry)} aria-label={t('Move {name} to Trash', { name: withoutExtension(entry.name) })}>{t('Move to Trash')}</button>
               </div>
             </div>
             {expandedId === entry.id && (
@@ -367,6 +387,6 @@ export const RecordingsTab: React.FC<RecordingsTabProps> = ({ onBrowseChannels, 
       </section>
 
       {!loading && recordings.length === 0 && <section className="recordings-empty"><strong>{t("No recordings yet.")}</strong><button type="button" className="btn-secondary" onClick={onBrowseChannels}>{t('Browse channels')}</button></section>}
-    </main>
+    </div>
   );
 };

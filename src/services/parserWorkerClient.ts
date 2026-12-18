@@ -1,6 +1,9 @@
 import type { EpgGuide, M3UPlaylist } from '../types';
+import type { EpgParseOptions } from './epgShared';
 
-export type ParserRequest = { kind: 'm3u'; text: string; sourceHash: string } | { kind: 'epg'; text: string };
+export type ParserRequest =
+  | { kind: 'm3u'; text: string; sourceHash: string }
+  | { kind: 'epg'; text: string; options?: EpgParseOptions };
 export type ParserResponse = { ok: true; value: M3UPlaylist | EpgGuide } | { ok: false; error: string };
 let createWorker: (() => Worker) | null = null;
 

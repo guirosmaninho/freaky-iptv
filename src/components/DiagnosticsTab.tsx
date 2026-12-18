@@ -26,7 +26,7 @@ export const DiagnosticsTab: React.FC<{ embedded?: boolean }> = ({ embedded = fa
           <button className="btn-secondary" type="button" onClick={() => void refresh()}>{t("Refresh")}</button>
           <button className="btn-primary" type="button" onClick={() => void window.electron.exportDiagnostics().then(result => setMessage(result.ok ? 'Diagnostics exported.' : 'Export cancelled.'))}>{t("Export diagnostics")}</button>
         </div>
-        {message && <p role="status">{t(message)}</p>}
+        <p role="status">{message ? t(message) : ''}</p>
         <pre className="diagnostics-json" aria-label={t("Diagnostic report")}>{report ? JSON.stringify(report, null, 2) : t('Loading diagnostics…')}</pre>
       </div>
     </section>

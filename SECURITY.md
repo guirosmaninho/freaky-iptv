@@ -15,3 +15,19 @@ proof of concept with secrets removed.
 
 For ordinary application bugs, use the
 [public issue tracker](https://github.com/guirosmaninho/freaky-iptv/issues/new).
+
+## Verifying downloads
+
+Download releases only from
+[GitHub Releases](https://github.com/guirosmaninho/freaky-iptv/releases).
+Each release includes `SHA256SUMS` and a GitHub build provenance attestation
+for every file. Check a file with:
+
+```sh
+gh attestation verify <file> --repo guirosmaninho/freaky-iptv
+```
+
+Builds are code signed only when signing credentials are configured for the
+release. Unsigned Windows builds and ad hoc signed macOS builds cannot prove
+the publisher to the operating system or to the in-app updater; rely on the
+attestation and checksums for those builds.

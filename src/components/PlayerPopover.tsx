@@ -22,8 +22,10 @@ export function PlayerPopover({ label, button, buttonClass, buttonRef, align = '
         onToggle={event => {
           if (event.newState !== 'open') return;
           const panel = event.currentTarget;
-          const selected = panel.querySelector<HTMLElement>('[aria-checked="true"]');
-          (selected ?? panel.querySelector<HTMLElement>('button:enabled, select'))?.focus({ preventScroll: true });
+          // Choices inside a collapsed section are hidden: focus the first visible item.
+          const firstVisible = (selector: string) => Array.from(panel.querySelectorAll<HTMLElement>(selector))
+            .find(item => item.getClientRects().length > 0);
+          (firstVisible('[aria-checked="true"]') ?? firstVisible('button:enabled, select'))?.focus({ preventScroll: true });
         }}
         onBlur={event => {
           const next = event.relatedTarget;
@@ -32,7 +34,9 @@ export function PlayerPopover({ label, button, buttonClass, buttonRef, align = '
           if (next && !event.currentTarget.contains(next)) event.currentTarget.hidePopover();
         }}
         onClick={event => {
-          if ((event.target as Element).closest('button')) event.currentTarget.hidePopover();
+          // A disclosure inside the panel ([data-keep-open]) opens more choices instead of closing it.
+          const button = (event.target as Element).closest('button');
+          if (button && !button.hasAttribute('data-keep-open')) event.currentTarget.hidePopover();
         }}
         onKeyDown={event => {
           if (event.key === 'Escape') {
@@ -44,7 +48,8 @@ export function PlayerPopover({ label, button, buttonClass, buttonRef, align = '
           if (event.target instanceof HTMLSelectElement) return;
           if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
           event.preventDefault();
-          const items = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('button:enabled'));
+          const items = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('button:enabled'))
+            .filter(item => item.getClientRects().length > 0);
           const index = items.indexOf(event.target as HTMLButtonElement);
           const next = event.key === 'Home' ? 0 : event.key === 'End' ? items.length - 1
             : (index + (event.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length;

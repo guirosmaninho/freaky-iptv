@@ -67,3 +67,17 @@ export function getLiveTimeline(
 
   return { start, end, position: Math.max(start, Math.min(end, currentTime)) };
 }
+
+/** Display precision of the live timeline: finer changes are not worth a re-render. */
+export const LIVE_TIMELINE_STEP_SECONDS = 0.25;
+
+export function quantizeLiveTimeline(timeline: LiveTimeline, step = LIVE_TIMELINE_STEP_SECONDS): LiveTimeline {
+  const round = (value: number) => Math.round(value / step) * step;
+  return { start: round(timeline.start), end: round(timeline.end), position: round(timeline.position) };
+}
+
+export function sameLiveTimeline(a: LiveTimeline | null, b: LiveTimeline | null): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return a.start === b.start && a.end === b.end && a.position === b.position;
+}

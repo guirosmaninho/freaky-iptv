@@ -12,9 +12,6 @@ export type HomeGreetingAction =
 export interface HomeGreeting {
   id: string;
   period: GreetingPeriod;
-  eyebrow: string;
-  headline: string;
-  detail: string;
   highlight?: string;
   programTitle?: string;
   action: HomeGreetingAction;
@@ -42,11 +39,9 @@ export interface GreetingHistoryStorage {
   setItem: (key: string, value: string) => void;
 }
 
-type CopyTemplate = {
+type GreetingTemplate = {
   id: string;
   family: HomeGreetingFamily;
-  headline: string;
-  detail: string;
 };
 
 type GreetingSubject = {
@@ -57,143 +52,30 @@ type GreetingSubject = {
 const GREETING_HISTORY_KEY = 'freaky-home-greeting-history:v1';
 const GREETING_HISTORY_LIMIT = 20;
 
-const genericCopy: Array<[string, string]> = [
-  ['The screen is yours.', 'Live television is ready whenever you are.'],
-  ['Take your pick.', 'There is always something worth finding in the guide.'],
-  ['What are we watching?', 'Your channels are lined up and ready.'],
-  ['Settle in.', 'A familiar channel is only a click away.'],
-  ['Your {time} lineup is ready.', 'Browse live television or see what is coming next.'],
-  ['Make this {time} yours.', 'Choose a channel and let the schedule take it from here.'],
-  ['Something good might be on.', 'Open the guide and see what catches your eye.'],
-  ['Ready when you are.', 'Pick up the remote, without needing the remote.'],
-  ['A fresh look at live TV.', 'Your full channel list is waiting.'],
-  ['Find your next watch.', 'Start live or take a quick look through the guide.'],
-  ['The schedule is open.', 'See what is live across your channels.'],
-  ['Your channels, your call.', 'Go straight to live television or browse first.'],
-  ['There is room for one more programme.', 'See what is broadcasting right now.'],
-  ['A quiet moment for live TV.', 'Your guide has the rest of the plan.'],
-  ['See what is on.', 'The live schedule is ready to explore.'],
-  ['Start wherever you like.', 'Every channel is within reach.'],
-  ['Let the guide decide.', 'Browse what is live and what starts next.'],
-  ['A good {time} starts here.', 'Find a programme that fits the moment.'],
-  ['Live TV, on your terms.', 'Jump in now or scan the schedule first.'],
-  ['The next channel is up to you.', 'Your library is ready to browse.'],
-  ['There is more to watch.', 'Open live television and find something familiar.'],
-  ['The guide knows what is next.', 'Take a look before you tune in.'],
-  ['Choose the mood. We will find the channel.', 'Everything currently live is one step away.'],
-  ['Your {time} watch starts here.', 'Browse the schedule or go directly to live TV.'],
-  ['See where the schedule takes you.', 'A full lineup is waiting behind the guide.']
-];
-
-const topProgramCopy: Array<[string, string]> = [
-  ['{program} is live on {channel}.', 'Your most-watched channel has something on right now.'],
-  ['{channel} has your attention again.', '{program} is live now.'],
-  ['Back to {channel}?', '{program} is already under way.'],
-  ['Your usual channel is on.', 'Watch {program} live on {channel}.'],
-  ['{program} has started.', 'It is live now on your most-watched channel, {channel}.'],
-  ['{channel} saved you a spot.', '{program} is broadcasting now.'],
-  ['A familiar signal from {channel}.', '{program} is live and ready to watch.'],
-  ['Your top channel is ready.', '{program} is now showing on {channel}.'],
-  ['{channel} is leading the lineup.', '{program} is live right now.'],
-  ['Right on cue, {channel}.', '{program} is currently on air.'],
-  ['{program} might be the move.', 'Your most-watched channel, {channel}, is showing it now.'],
-  ['The familiar choice is live.', '{program} is on now at {channel}.'],
-  ['{channel} is back in the frame.', '{program} is currently broadcasting.'],
-  ['Your viewing history has a suggestion.', '{program} is live on {channel}.'],
-  ['The channel you know best is live.', 'Tune in to {program} on {channel}.']
-];
-
-const programCopy: Array<[string, string]> = [
-  ['{program} is live now.', 'Watch it on {channel}.'],
-  ['Something familiar is on.', '{program} is showing on {channel}.'],
-  ['{channel} has something for you.', '{program} is already under way.'],
-  ['Caught this one in time.', '{program} is live on {channel}.'],
-  ['Your channels have a live pick.', '{program} is showing now on {channel}.'],
-  ['There is a familiar programme on.', 'Tune in to {program} on {channel}.'],
-  ['{program} just made the shortlist.', 'It is live now on {channel}.'],
-  ['A channel you know is live.', '{channel} is currently showing {program}.'],
-  ['This might fit the moment.', '{program} is on now at {channel}.'],
-  ['The guide found something relevant.', '{program} is broadcasting on {channel}.'],
-  ['One of your channels is ready.', 'Watch {program} live on {channel}.'],
-  ['{channel} is worth a look.', '{program} is currently on air.'],
-  ['Your live lineup has a highlight.', '{program} is showing on {channel}.'],
-  ['A recent favourite is broadcasting.', '{program} is live now on {channel}.'],
-  ['The timing works.', '{program} is on {channel} right now.']
-];
-
-const topChannelCopy: Array<[string, string]> = [
-  ['{channel} still leads your lineup.', 'Your most-watched channel is ready when you are.'],
-  ['A familiar place to start: {channel}.', 'It has earned the top spot in your viewing history.'],
-  ['{channel} knows the routine.', 'Go straight back to your most-watched channel.'],
-  ['Your top channel is one click away.', 'Return to {channel} whenever you are ready.'],
-  ['{channel} has been your main channel.', 'Pick up where your viewing habits point.'],
-  ['The numbers point to {channel}.', 'It is the channel you have watched for the longest.'],
-  ['Back to the top of your list?', '{channel} is ready to play.'],
-  ['{channel} has become a regular.', 'Tune back in or explore the rest of the schedule.'],
-  ['Your viewing history chose {channel}.', 'Start there or take a different route tonight.'],
-  ['The familiar choice is {channel}.', 'Your most-watched channel is ready.']
-];
-
-const recentCopy: Array<[string, string]> = [
-  ['Continue with {channel}.', 'It is one of the channels you watched most recently.'],
-  ['Back to {channel}?', 'Your recent channel is ready to resume.'],
-  ['Pick up with something familiar.', '{channel} is still close at hand.'],
-  ['Your recent list starts with {channel}.', 'Go straight back or browse the full lineup.'],
-  ['{channel} is still fresh.', 'Return to your recent channel in one click.'],
-  ['A quick route back to {channel}.', 'Your latest channel is ready.'],
-  ['Recently watched, ready again.', 'Tune back in to {channel}.'],
-  ['Start where you left off.', '{channel} is waiting in your recent channels.']
-];
-
-const favoriteCopy: Array<[string, string]> = [
-  ['One of your favourites is ready.', 'Tune in to {channel}.'],
-  ['{channel} kept its place.', 'Your favourite channel is one click away.'],
-  ['A starred channel for this {time}.', 'Go straight to {channel}.'],
-  ['Your favourites make this easy.', 'Start with {channel}.'],
-  ['{channel} is still on your shortlist.', 'Watch your favourite channel now.'],
-  ['A reliable choice: {channel}.', 'Your starred channel is ready to play.'],
-  ['Keep it familiar.', '{channel} is waiting in your favourites.'],
-  ['Your shortlist points to {channel}.', 'Tune in whenever you are ready.']
-];
-
-const makeTemplates = (family: HomeGreetingFamily, copy: Array<[string, string]>): CopyTemplate[] =>
-  copy.map(([headline, detail], index) => ({
-    id: `${family}-${String(index + 1).padStart(2, '0')}`,
-    family,
-    headline,
-    detail
-  }));
-
-const templatesByFamily: Record<HomeGreetingFamily, CopyTemplate[]> = {
-  'top-program': makeTemplates('top-program', topProgramCopy),
-  program: makeTemplates('program', programCopy),
-  'top-channel': makeTemplates('top-channel', topChannelCopy),
-  recent: makeTemplates('recent', recentCopy),
-  favorite: makeTemplates('favorite', favoriteCopy),
-  generic: makeTemplates('generic', genericCopy)
+// Template ids are persisted in greeting history (localStorage) and choose
+// the fallback action, so the per-family counts must stay stable. Home only
+// renders the subject channel, programme and action, not template copy.
+const TEMPLATE_COUNTS: Record<HomeGreetingFamily, number> = {
+  'top-program': 15,
+  program: 15,
+  'top-channel': 10,
+  recent: 8,
+  favorite: 8,
+  generic: 25
 };
+
+const templatesByFamily = Object.fromEntries(
+  (Object.keys(TEMPLATE_COUNTS) as HomeGreetingFamily[]).map(family => [family, Array.from(
+    { length: TEMPLATE_COUNTS[family] },
+    (_, index): GreetingTemplate => ({ id: `${family}-${String(index + 1).padStart(2, '0')}`, family })
+  )])
+) as Record<HomeGreetingFamily, GreetingTemplate[]>;
 
 const allTemplates = Object.values(templatesByFamily).flat();
 const templateById = new Map(allTemplates.map(template => [template.id, template]));
 
 export const HOME_GREETING_TEMPLATE_IDS = Object.freeze(allTemplates.map(template => template.id));
 export const GENERIC_HOME_GREETING_TEMPLATE_IDS = Object.freeze(templatesByFamily.generic.map(template => template.id));
-
-const periodLabels: Record<GreetingPeriod, string> = {
-  morning: 'Good morning',
-  afternoon: 'Good afternoon',
-  evening: 'Good evening',
-  night: 'Tonight',
-  'late-night': 'After hours'
-};
-
-const periodNouns: Record<GreetingPeriod, string> = {
-  morning: 'morning',
-  afternoon: 'afternoon',
-  evening: 'evening',
-  night: 'night',
-  'late-night': 'late-night'
-};
 
 export const getGreetingPeriod = (date: Date): GreetingPeriod => {
   const hour = date.getHours();
@@ -343,22 +225,8 @@ export const selectHomeGreetingTemplate = (
   return { id: leastRecent.id, period: getGreetingPeriod(context.now), family: leastRecent.family };
 };
 
-const displayChannelName = (subject: GreetingSubject | null, context: HomeGreetingContext) => {
-  if (!subject) return translate('Live TV', context.locale || getLocale());
-  return getChannelBaseNamePreserveCase(subject.channel.name, context.qualityMappings) || subject.channel.name;
-};
-
-const interpolate = (
-  value: string,
-  period: GreetingPeriod,
-  subject: GreetingSubject | null,
-  context: HomeGreetingContext
-) =>
-  translate(value, context.locale || getLocale(), {
-    time: translate(periodNouns[period], context.locale || getLocale()),
-    channel: displayChannelName(subject, context),
-    program: subject?.program?.title || translate('Live television', context.locale || getLocale())
-  });
+const displayChannelName = (subject: GreetingSubject, context: HomeGreetingContext) =>
+  getChannelBaseNamePreserveCase(subject.channel.name, context.qualityMappings) || subject.channel.name;
 
 const fallbackTemplate = (selection: HomeGreetingSelection) => {
   let hash = 0;
@@ -380,9 +248,6 @@ export const resolveHomeGreeting = (
   return {
     id: selection.id,
     period: selection.period,
-    eyebrow: translate(periodLabels[selection.period], context.locale || getLocale()),
-    headline: interpolate(template.headline, selection.period, subject, context),
-    detail: interpolate(template.detail, selection.period, subject, context),
     highlight: channelName,
     programTitle: subject?.program?.title,
     action: hasPlayableSubject && subject

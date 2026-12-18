@@ -1,4 +1,5 @@
 import type { StatsCardData } from './statsCalculator';
+import { getLocale, translate } from './i18n';
 
 export const STATS_CARD_WIDTH = 1200;
 export const STATS_CARD_HEIGHT = 736;
@@ -92,7 +93,7 @@ function drawCard(context: CanvasRenderingContext2D, data: StatsCardData, logo: 
   // Draw Heatmap Header with Dates inside
   context.fillStyle = 'rgba(244, 247, 255, 0.4)';
   context.font = '700 13px system-ui, -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, sans-serif';
-  context.fillText('ACTIVITY HISTORY', panelX + 24, panelY + 32);
+  context.fillText(translate('ACTIVITY HISTORY'), panelX + 24, panelY + 32);
 
   context.fillStyle = 'rgba(244, 247, 255, 0.7)';
   context.font = '600 14px system-ui, -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, sans-serif';
@@ -123,9 +124,9 @@ function drawHeatmap(context: CanvasRenderingContext2D, data: StatsCardData) {
   context.fillStyle = 'rgba(244, 247, 255, 0.45)';
   context.font = '600 11px system-ui, -apple-system, BlinkMacSystemFont, sans-serif';
   context.textAlign = 'end';
-  context.fillText('Mon', startX - 12, startY + 1 * 18 + 11);
-  context.fillText('Wed', startX - 12, startY + 3 * 18 + 11);
-  context.fillText('Fri', startX - 12, startY + 5 * 18 + 11);
+  context.fillText(translate('Mon'), startX - 12, startY + 1 * 18 + 11);
+  context.fillText(translate('Wed'), startX - 12, startY + 3 * 18 + 11);
+  context.fillText(translate('Fri'), startX - 12, startY + 5 * 18 + 11);
   context.textAlign = 'start'; // restore
 
   // 2. Draw Month labels dynamically above columns
@@ -136,7 +137,7 @@ function drawHeatmap(context: CanvasRenderingContext2D, data: StatsCardData) {
       const date = data.heatmapCells[cellIndex].date;
       const month = date.getMonth();
       if (month !== lastMonth) {
-        const monthName = date.toLocaleDateString('en-US', { month: 'short' });
+        const monthName = date.toLocaleDateString(getLocale(), { month: 'short' });
         const labelX = startX + col * (size + gap);
         context.fillStyle = 'rgba(244, 247, 255, 0.45)';
         context.font = '600 11px system-ui, -apple-system, BlinkMacSystemFont, sans-serif';
@@ -166,7 +167,7 @@ function drawHeatmap(context: CanvasRenderingContext2D, data: StatsCardData) {
   const legendY = panelY + 203;
   context.fillStyle = 'rgba(244, 247, 255, 0.4)';
   context.font = '600 11px system-ui, -apple-system, BlinkMacSystemFont, sans-serif';
-  context.fillText('Less', legendX, legendY);
+  context.fillText(translate('Less'), legendX, legendY);
 
   const boxSize = 10;
   const boxGap = 4;
@@ -179,7 +180,7 @@ function drawHeatmap(context: CanvasRenderingContext2D, data: StatsCardData) {
   });
 
   context.fillStyle = 'rgba(244, 247, 255, 0.4)';
-  context.fillText('More', legendX + 32 + 5 * (boxSize + boxGap) + 4, legendY);
+  context.fillText(translate('More'), legendX + 32 + 5 * (boxSize + boxGap) + 4, legendY);
 }
 
 function drawMetrics(context: CanvasRenderingContext2D, data: StatsCardData) {
@@ -222,7 +223,7 @@ function drawMetrics(context: CanvasRenderingContext2D, data: StatsCardData) {
     // Label
     context.fillStyle = 'rgba(244, 247, 255, 0.45)';
     context.font = '700 13px system-ui, -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, sans-serif';
-    context.fillText('TIME WATCHED', centreX, cardY + 230);
+    context.fillText(translate('TIME WATCHED'), centreX, cardY + 230, cardW - 24);
   }
 
   // 2. Column 1: Stacked SESSIONS (Top) & UNIQUE CHANNELS (Bottom)
@@ -246,7 +247,7 @@ function drawMetrics(context: CanvasRenderingContext2D, data: StatsCardData) {
       // Label
       context.fillStyle = 'rgba(244, 247, 255, 0.45)';
       context.font = '700 11px system-ui, -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, sans-serif';
-      context.fillText('SESSIONS', centreX, cardY + 105);
+      context.fillText(translate('SESSIONS'), centreX, cardY + 105, cardW - 24);
     }
 
     // Bottom Card: UNIQUE CHANNELS
@@ -263,7 +264,7 @@ function drawMetrics(context: CanvasRenderingContext2D, data: StatsCardData) {
       // Label
       context.fillStyle = 'rgba(244, 247, 255, 0.45)';
       context.font = '700 11px system-ui, -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, sans-serif';
-      context.fillText('UNIQUE CHANNELS', centreX, cardY + 105);
+      context.fillText(translate('UNIQUE CHANNELS'), centreX, cardY + 105, cardW - 24);
     }
   }
 
@@ -311,7 +312,7 @@ function drawMetrics(context: CanvasRenderingContext2D, data: StatsCardData) {
     // Label
     context.fillStyle = 'rgba(244, 247, 255, 0.45)';
     context.font = '700 13px system-ui, -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, sans-serif';
-    context.fillText('LONGEST SESSION', centreX, cardY + 230);
+    context.fillText(translate('LONGEST SESSION'), centreX, cardY + 230, cardW - 24);
   }
 
   // 4. Column 3: FAVORITE CHANNEL (Full height)
@@ -333,7 +334,7 @@ function drawMetrics(context: CanvasRenderingContext2D, data: StatsCardData) {
     // Label
     context.fillStyle = 'rgba(244, 247, 255, 0.45)';
     context.font = '700 13px system-ui, -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, sans-serif';
-    context.fillText('FAVORITE CHANNEL', centreX, cardY + 230);
+    context.fillText(translate('FAVOURITE CHANNEL'), centreX, cardY + 230, cardW - 24);
   }
 
   context.textAlign = 'start';

@@ -92,10 +92,13 @@ describe('home greeting periods', () => {
     assert.equal(at(21, 0), 'night');
   });
 
-  it('provides at least 80 curated templates and 25 always-available fallbacks', () => {
+  it('keeps the stored template ids stable for greeting history', () => {
     assert.ok(HOME_GREETING_TEMPLATE_IDS.length >= 80);
     assert.ok(GENERIC_HOME_GREETING_TEMPLATE_IDS.length >= 25);
     assert.equal(new Set(HOME_GREETING_TEMPLATE_IDS).size, HOME_GREETING_TEMPLATE_IDS.length);
+    assert.equal(HOME_GREETING_TEMPLATE_IDS.length, 81);
+    assert.equal(HOME_GREETING_TEMPLATE_IDS[0], 'top-program-01');
+    assert.equal(GENERIC_HOME_GREETING_TEMPLATE_IDS.at(-1), 'generic-25');
   });
 });
 
@@ -125,7 +128,6 @@ describe('home greeting selection', () => {
     assert.equal(selection.family, 'top-program');
     assert.equal(greeting.highlight, 'RTP 1');
     assert.equal(greeting.programTitle, 'Telejornal');
-    assert.match(`${greeting.headline} ${greeting.detail}`, /Telejornal/);
     assert.deepEqual(greeting.action, { kind: 'play-channel', label: 'Watch RTP 1', channelId: 'rtp' });
   });
 
@@ -157,7 +159,7 @@ describe('home greeting selection', () => {
     const greeting = resolveHomeGreeting(selection, context);
 
     assert.equal(greeting.highlight, 'Sport TV 5');
-    assert.doesNotMatch(`${greeting.headline} ${greeting.detail}`, /PT:|Full HD/i);
+    assert.doesNotMatch(greeting.highlight ?? '', /PT:|Full HD/i);
     assert.deepEqual(greeting.action, {
       kind: 'play-channel',
       label: 'Watch Sport TV 5',
@@ -178,8 +180,8 @@ describe('home greeting selection', () => {
     const greeting = resolveHomeGreeting(selection, context);
 
     assert.equal(selection.family, 'program');
-    assert.match(`${greeting.headline} ${greeting.detail}`, /Familiar Show/);
-    assert.doesNotMatch(`${greeting.headline} ${greeting.detail}`, /Random Show/);
+    assert.equal(greeting.programTitle, 'Familiar Show');
+    assert.equal(greeting.highlight, 'Familiar TV');
   });
 
   it('relaxes from a recently used top-program template to another relevant programme template', () => {
@@ -224,8 +226,8 @@ describe('home greeting selection', () => {
     const after = resolveHomeGreeting(selection, context);
 
     assert.equal(before.id, after.id);
-    assert.match(`${before.headline} ${before.detail}`, /Telejornal/);
-    assert.match(`${after.headline} ${after.detail}`, /Linha da Frente/);
+    assert.equal(before.programTitle, 'Telejornal');
+    assert.equal(after.programTitle, 'Linha da Frente');
   });
 
   it('returns a navigable generic greeting when no viewing data is available', () => {
@@ -234,7 +236,8 @@ describe('home greeting selection', () => {
     const greeting = resolveHomeGreeting(selection, context);
 
     assert.equal(selection.family, 'generic');
-    assert.ok(greeting.headline.length > 0);
+    assert.equal(greeting.highlight, undefined);
+    assert.ok(greeting.action.label.length > 0);
     assert.equal(greeting.action.kind, 'navigate');
   });
 

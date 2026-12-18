@@ -81,15 +81,16 @@ test('shows live programme progress between the channel and player buttons', asy
     await page.reload();
     await page.getByRole('button', { name: en ? 'Live TV' : 'TV em direto', exact: true }).click();
     await page.locator('.channel-card > button').first().click();
-    await page.getByRole('button', { name: en ? 'Expand Player' : 'Expandir leitor', exact: true }).click();
+    await page.getByRole('button', { name: en ? 'Expand player' : 'Expandir leitor', exact: true }).click();
     const hud = page.locator('.hud-controls-shell');
     const progress = hud.getByRole('progressbar', { name: /^Current Channel/ });
     await expect(progress).toHaveAttribute('aria-valuenow', '50');
     const times = [-30, 30].map(offset => new Date(now + offset * 60_000)
       .toLocaleTimeString(en ? 'en-US' : 'pt-PT', { hour: '2-digit', minute: '2-digit' }));
     await expect(hud.locator('.hud-programme time')).toHaveText(times);
-    const remaining = en ? '60 min · 30 min left' : '60 min · Faltam 30 min';
-    await expect(progress).toHaveAttribute('aria-valuetext', `${times.join(' – ')} · ${remaining}`);
+    const remaining = en ? '30 min left' : 'Faltam 30 min';
+    await expect(hud.locator('.hud-programme-minutes span')).toHaveText(['60 min', remaining]);
+    await expect(progress).toHaveAttribute('aria-valuetext', `${times.join(' – ')} · 60 min · ${remaining}`);
     for (const width of [1024, 1201, 1280, 1321, 1440]) {
       await resizeNative(width, 688);
       await revealHud(page);
@@ -101,20 +102,26 @@ test('shows live programme progress between the channel and player buttons', asy
           return { left, right, top, bottom, overflow: node.scrollWidth - node.clientWidth };
         }));
       expect(programme.overflow).toBeLessThanOrEqual(1);
+      const [duration, left] = await hud.locator('.hud-programme-minutes span').evaluateAll(nodes =>
+        nodes.map(node => node.getBoundingClientRect()));
+      expect(duration.left).toBeCloseTo(programme.left);
+      expect(left.right).toBeCloseTo(programme.right);
+      expect(duration.right).toBeLessThan(left.left);
       expect((await progress.boundingBox()).width).toBeGreaterThan(30);
       expect(programme.right).toBeLessThan(transport.left);
       expect(channel.right < programme.left || channel.bottom < programme.top).toBe(true);
       if (width >= 1440) expect(channel.right).toBeLessThan(programme.left);
     }
     const more = hud.getByRole('button', { name: en ? 'More options' : 'Mais opções' });
-    const pip = hud.getByRole('button', { name: en ? 'Picture-in-Picture' : 'Imagem na imagem' });
+    const pip = hud.getByRole('button', { name: en ? 'Picture-in-picture' : 'Imagem na imagem' });
     const actions = hud.locator('.player-popover--right');
     const initial = await transportPosition();
     await expect(pip).toBeVisible();
     await expect(actions).toBeHidden();
     await clickHud(more);
     await expect(actions).toBeInViewport();
-    await expect(actions.getByRole('button')).toHaveCount(4);
+    // Screenshot, recording, statistics, two channels, mini player, picture size, sleep timer.
+    await expect(actions.getByRole('button')).toHaveCount(7);
     await expect(actions.getByRole('button').first()).toBeFocused();
     await page.keyboard.press('ArrowDown');
     await expect(actions.getByRole('button').nth(1)).toBeFocused();
@@ -133,6 +140,8 @@ test('shows live programme progress between the channel and player buttons', asy
     const engine = hud.getByRole('combobox');
     await expect(engine).toBeHidden();
     await clickHud(hud.locator('.player-quality-button'));
+    await expect(engine).toBeHidden();
+    await hud.getByRole('button', { name: en ? 'Advanced' : 'Avançadas', exact: true }).click();
     await expect(engine).toBeInViewport();
     await page.keyboard.press('Escape');
     await expect(engine).toBeHidden();
@@ -148,7 +157,7 @@ test('shows live programme progress between the channel and player buttons', asy
   const initialPosition = await transportPosition();
   await page.clock.setSystemTime(now);
   await page.clock.fastForward(29 * 60_000);
-  await expect(page.locator('.hud-programme span')).toHaveText('60 min · 1 min left');
+  await expect(page.locator('.hud-programme-minutes span')).toHaveText(['60 min', '1 min left']);
   await page.clock.fastForward(60_000);
   await expect(page.locator('.hud-programme strong')).toHaveText(/^Next Channel/);
   await page.clock.fastForward(60 * 60_000);
@@ -257,7 +266,7 @@ test('scrolls settings behind the compact player and brings the last controls ab
     await guide.focus();
     const focused = await guide.boundingBox();
     expect(focused.y + focused.height).toBeLessThan(bar.y);
-    const sync = page.getByRole('button', { name: en ? 'Synchronize now' : 'Sincronizar agora', exact: true });
+    const sync = page.getByRole('button', { name: en ? 'Synchronise now' : 'Sincronizar agora', exact: true });
     await panel.evaluate(el => { el.scrollTop = el.scrollHeight; });
     const actions = await page.locator('.settings-save-bar').boundingBox();
     const last = await sync.boundingBox();
@@ -287,7 +296,7 @@ test('keeps every screen and all settings categories usable across native window
   await seedChannels();
   for(const language of ['en','pt-PT']){
     await page.evaluate(async lang=>{const s=await window.electron.loadSettings();await window.electron.saveSettings({...s,language:lang});},language);await page.reload();
-    const labels=language==='en'?['Home','Live TV','Favorites','TV Guide','Statistics','Recordings','About','Settings']:['Início','TV em direto','Favoritos','Guia TV','Estatísticas','Gravações','Sobre','Definições'];
+    const labels=language==='en'?['Home','Live TV','Favourites','TV Guide','Statistics','Recordings','About','Settings']:['Início','TV em direto','Favoritos','Guia TV','Estatísticas','Gravações','Sobre','Definições'];
     const categories=language==='en'?['Sources','Playback','Appearance','Privacy','Advanced']:['Fontes','Reprodução','Aspeto','Privacidade','Avançadas'];
     for(const [width,height] of sizes){
       await resizeNative(width,height);

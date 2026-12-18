@@ -2,7 +2,7 @@ export const playbackOptionLabels = {
   autoQuality: 'Automatic quality',
   smartEngine: 'Smart engine selection',
   autoReconnect: 'Automatic reconnection',
-  normalizeVolume: 'Volume normalization'
+  normalizeVolume: 'Volume normalisation'
 } as const;
 
 export type PlaybackOptions = Record<keyof typeof playbackOptionLabels, boolean>;

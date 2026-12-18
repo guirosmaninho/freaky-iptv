@@ -1,8 +1,46 @@
-const { contextBridge, ipcRenderer } = require('electron');
+const { contextBridge, ipcRenderer, webUtils } = require('electron');
 
 // Keep optional provider metadata within the host's IPC limits. Long artwork URLs
 // cannot be shortened without changing the resource, so let Discord use the app icon.
 const activityText = value => typeof value === 'string' ? value.trim().slice(0, 256) : '';
+
+function subscribe(channel, callback) {
+  const listener = (_event, value) => callback(value);
+  ipcRenderer.on(channel, listener);
+  return () => ipcRenderer.removeListener(channel, listener);
+}
+
+// Only the File object's path leaves the renderer; main validates and approves it.
+function droppedFilePath(file) {
+  try {
+    return webUtils.getPathForFile(file) || '';
+  } catch {
+    return '';
+  }
+}
+
+// Preferences saved by versions that ran at file:// are handed over once. Only
+// keys this origin does not have yet are written, before any page script runs.
+function applyLegacyStorage() {
+  let entries;
+  try {
+    entries = ipcRenderer.sendSync('legacy-storage-entries');
+  } catch {
+    return;
+  }
+  if (!Array.isArray(entries) || entries.length === 0) return;
+  try {
+    for (const entry of entries) {
+      if (!Array.isArray(entry) || typeof entry[0] !== 'string' || typeof entry[1] !== 'string') continue;
+      if (window.localStorage.getItem(entry[0]) === null) window.localStorage.setItem(entry[0], entry[1]);
+    }
+    ipcRenderer.send('legacy-storage-migrated');
+  } catch {
+    // Storage unavailable or full: the next load tries again.
+  }
+}
+
+applyLegacyStorage();
 
 contextBridge.exposeInMainWorld('electron', {
   platform: process.platform,
@@ -11,6 +49,22 @@ contextBridge.exposeInMainWorld('electron', {
   patchSettings: (patch) => ipcRenderer.invoke('patch-settings', patch),
   loadCache: (playlistId) => ipcRenderer.invoke('load-cache', playlistId),
   saveCache: (snapshot, playlistId) => ipcRenderer.invoke('save-cache', snapshot, playlistId),
+  loadCacheBytes: (playlistId) => ipcRenderer.invoke('load-cache-bytes', playlistId),
+  saveCacheBytes: (bytes, playlistId) => ipcRenderer.invoke('save-cache-bytes', bytes, playlistId),
+  pruneHistory: (beforeUtcIso) => ipcRenderer.invoke('prune-history', beforeUtcIso),
+  getStorageHealth: () => ipcRenderer.invoke('get-storage-health'),
+  setParentalPin: (request) => ipcRenderer.invoke('set-parental-pin', request),
+  verifyParentalPin: (pin) => ipcRenderer.invoke('verify-parental-pin', pin),
+  selectLocalSource: (kind) => ipcRenderer.invoke('select-local-source', kind),
+  approveDroppedSource: (file, kind) => {
+    const filePath = droppedFilePath(file);
+    return filePath
+      ? ipcRenderer.invoke('approve-local-source', filePath, kind)
+      : Promise.resolve({ ok: false, error: 'Choose a local file.' });
+  },
+  downloadSourceText: (url, validators) => ipcRenderer.invoke('download-source-text', url, validators),
+  setAlwaysOnTop: (enabled) => ipcRenderer.invoke('set-always-on-top', enabled),
+  onPowerStateChange: (callback) => subscribe('power-state-changed', callback),
   loadHistory: () => ipcRenderer.invoke('load-history'),
   saveHistory: (sessions) => ipcRenderer.invoke('save-history', sessions),
   appendHistory: (session) => ipcRenderer.invoke('append-history', session),
@@ -31,7 +85,6 @@ contextBridge.exposeInMainWorld('electron', {
   checkForUpdates: () => ipcRenderer.invoke('check-for-updates'),
   downloadUpdate: () => ipcRenderer.invoke('download-update'),
   installUpdate: () => ipcRenderer.invoke('install-update'),
-  openReleasePage: () => ipcRenderer.invoke('open-release-page'),
   getPendingInstalledRelease: () => ipcRenderer.invoke('get-pending-installed-release'),
   getInstalledReleaseNotes: () => ipcRenderer.invoke('get-installed-release-notes'),
   acknowledgeInstalledRelease: () => ipcRenderer.invoke('acknowledge-installed-release'),
@@ -41,8 +94,6 @@ contextBridge.exposeInMainWorld('electron', {
     ipcRenderer.on('app-update-status', listener);
     return () => ipcRenderer.removeListener('app-update-status', listener);
   },
-  getDataDirectory: () => ipcRenderer.invoke('get-data-directory'),
-  openDataDirectory: () => ipcRenderer.invoke('open-data-directory'),
   openExternalUrl: (url) => ipcRenderer.invoke('open-external-url', url),
   exportBackup: (password) => ipcRenderer.invoke('export-backup', password),
   importBackup: (password) => ipcRenderer.invoke('import-backup', password),

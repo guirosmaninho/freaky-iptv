@@ -7,128 +7,18 @@ import {
 } from './liveTimeshift';
 import { sha256Short } from './utils';
 
+// Engine names of the legacy per-URL cache. engineFallback.ts reads it once to
+// migrate a remembered transcode to the per-channel preference.
 export type PlaybackEngine = 'native' | 'hls' | 'mpegts' | 'proxy-copy' | 'proxy-hardware';
 
-export type PlaybackStartupAction = 'wait' | 'fallback' | 'network-error';
-export type PlaybackStartupProfile = 'default' | 'fast-fallback' | 'proxy';
-export type PlaybackStreamKind = 'native' | 'hls' | 'mpegts';
-
-export const DATA_WITHOUT_FRAME_TIMEOUT_MS = 3000;
-export const NO_DATA_TIMEOUT_MS = 8000;
-export const FAST_DATA_WITHOUT_FRAME_TIMEOUT_MS = 1200;
-export const FAST_NO_DATA_TIMEOUT_MS = 1800;
-export const PROXY_DATA_WITHOUT_FRAME_TIMEOUT_MS = 12000;
-export const PROXY_NO_DATA_TIMEOUT_MS = 8000;
-export const PROXY_RECENT_DATA_GRACE_MS = 3000;
-export const PROXY_MAX_STARTUP_TIMEOUT_MS = 18000;
 const REMEMBERED_PLAYBACK_ENGINES_STORAGE_KEY = 'freaky-playback-engine-cache-v1';
 const MAX_REMEMBERED_PLAYBACK_ENGINES = 128;
-
-export interface PlaybackStartupSnapshot {
-  now: number;
-  attemptStartedAt: number;
-  firstDataAt: number | null;
-  lastDataAt?: number | null;
-  hasFirstFrame: boolean;
-  fatalFailure?: 'decode' | 'network' | null;
-  profile?: PlaybackStartupProfile;
-}
 
 export interface PlaybackEnginePreferenceStorage {
   getItem(key: string): string | null;
   setItem(key: string, value: string): void;
   removeItem(key: string): void;
 }
-
-export interface InitialPlaybackEngineInput {
-  sourceUrl: string;
-  streamKind: PlaybackStreamKind;
-  qualityLabel?: string | null;
-  platform?: string;
-  storage?: PlaybackEnginePreferenceStorage | null;
-}
-
-export interface AdaptiveBufferSnapshot {
-  now: number;
-  currentLevel: AdaptiveBufferLevel;
-  stallEvents: number[];
-  hasStartedPlayback: boolean;
-  windowMs: number;
-  threshold: number;
-}
-
-export interface AdaptiveBufferState {
-  level: AdaptiveBufferLevel;
-  stallEvents: number[];
-  increased: boolean;
-}
-
-const startupTimeouts = (profile: PlaybackStartupProfile = 'default') => {
-  if (profile === 'fast-fallback') {
-    return { dataWithoutFrameMs: FAST_DATA_WITHOUT_FRAME_TIMEOUT_MS, noDataMs: FAST_NO_DATA_TIMEOUT_MS };
-  }
-  if (profile === 'proxy') {
-    return { dataWithoutFrameMs: PROXY_DATA_WITHOUT_FRAME_TIMEOUT_MS, noDataMs: PROXY_NO_DATA_TIMEOUT_MS };
-  }
-  return { dataWithoutFrameMs: DATA_WITHOUT_FRAME_TIMEOUT_MS, noDataMs: NO_DATA_TIMEOUT_MS };
-};
-
-export const isHighDemandPlaybackQuality = (qualityLabel?: string | null) => {
-  const normalized = String(qualityLabel || '').trim().toUpperCase();
-  return normalized === 'FHD' || normalized === 'HEVC' || normalized === '4K';
-};
-
-export const chooseInitialPlaybackEngine = ({
-  sourceUrl,
-  streamKind,
-  qualityLabel = null,
-  platform = 'win32',
-  storage = undefined
-}: InitialPlaybackEngineInput): PlaybackEngine => {
-  const rememberedEngine = getRememberedPlaybackEngine(sourceUrl, storage);
-  if (rememberedEngine) return rememberedEngine;
-  if (streamKind === 'hls') return 'hls';
-  if (streamKind === 'native') return 'native';
-  // VideoToolbox is a valuable fallback on macOS, but opening a fresh encoder
-  // is slower than feeding a normal H.264 transport stream directly to MSE.
-  // Start with the lightweight path and retain copy -> VideoToolbox -> software
-  // fallback if the stream needs conversion.
-  return isHighDemandPlaybackQuality(qualityLabel) && platform !== 'darwin'
-    ? 'proxy-hardware'
-    : 'mpegts';
-};
-
-export const nextAdaptiveBufferState = ({
-  now,
-  currentLevel,
-  stallEvents,
-  hasStartedPlayback,
-  windowMs,
-  threshold
-}: AdaptiveBufferSnapshot): AdaptiveBufferState => {
-  if (!hasStartedPlayback) {
-    return { level: currentLevel, stallEvents: [], increased: false };
-  }
-
-  const nextStallEvents = [...stallEvents, now]
-    .filter(timestamp => now - timestamp <= windowMs);
-  if (nextStallEvents.length < threshold || currentLevel >= 2) {
-    return { level: currentLevel, stallEvents: nextStallEvents, increased: false };
-  }
-
-  return {
-    level: (currentLevel + 1) as AdaptiveBufferLevel,
-    stallEvents: [],
-    increased: true
-  };
-};
-
-export const adaptiveEscalationThreshold = (level: AdaptiveBufferLevel): { windowMs: number; threshold: number } => (
-  // Level 0 ramps up quickly: two stalls in half a minute already mean the
-  // default target is too tight for this source. Higher levels need stronger
-  // evidence before trading more latency for stability.
-  level === 0 ? { windowMs: 30_000, threshold: 2 } : { windowMs: 45_000, threshold: 3 }
-);
 
 export interface MpegTsBufferProfile {
   stashInitialSize: number;
@@ -324,69 +214,11 @@ export const applyMpegTsRuntimeProfile = (
   }
 };
 
-export const evaluatePlaybackStartup = ({
-  now,
-  attemptStartedAt,
-  firstDataAt,
-  lastDataAt = null,
-  hasFirstFrame,
-  fatalFailure = null,
-  profile = 'default'
-}: PlaybackStartupSnapshot): PlaybackStartupAction => {
-  if (hasFirstFrame) return 'wait';
-  if (fatalFailure === 'decode') return 'fallback';
-  if (fatalFailure === 'network') return 'network-error';
-  const { dataWithoutFrameMs, noDataMs } = startupTimeouts(profile);
-  if (profile === 'proxy') {
-    if (firstDataAt === null) {
-      return now - attemptStartedAt >= noDataMs ? 'network-error' : 'wait';
-    }
-    if (now - attemptStartedAt >= PROXY_MAX_STARTUP_TIMEOUT_MS) {
-      return 'fallback';
-    }
-    const mostRecentDataAt = lastDataAt ?? firstDataAt;
-    if (now - mostRecentDataAt <= PROXY_RECENT_DATA_GRACE_MS && now - firstDataAt >= dataWithoutFrameMs) {
-      return 'wait';
-    }
-    return now - firstDataAt >= dataWithoutFrameMs ? 'fallback' : 'wait';
-  }
-  if (firstDataAt !== null) {
-    return now - firstDataAt >= dataWithoutFrameMs ? 'fallback' : 'wait';
-  }
-  return now - attemptStartedAt >= noDataMs ? 'network-error' : 'wait';
-};
-
-export const nextPlaybackStartupCheckDelay = ({
-  now,
-  attemptStartedAt,
-  firstDataAt,
-  lastDataAt = null,
-  hasFirstFrame,
-  profile = 'default'
-}: PlaybackStartupSnapshot): number | null => {
-  if (hasFirstFrame) return null;
-  const { dataWithoutFrameMs, noDataMs } = startupTimeouts(profile);
-  let deadline: number;
-  if (profile === 'proxy' && firstDataAt !== null) {
-    const dataDeadline = firstDataAt + dataWithoutFrameMs;
-    const recentDataDeadline = (lastDataAt ?? firstDataAt) + PROXY_RECENT_DATA_GRACE_MS;
-    const maxDeadline = attemptStartedAt + PROXY_MAX_STARTUP_TIMEOUT_MS;
-    deadline = Math.min(maxDeadline, Math.max(dataDeadline, recentDataDeadline));
-  } else {
-    deadline = firstDataAt === null
-      ? attemptStartedAt + noDataMs
-      : firstDataAt + dataWithoutFrameMs;
-  }
-  return Math.max(0, deadline - now);
-};
-
 interface StoredPlaybackEngine {
   urlHash: string;
   engine: PlaybackEngine;
   rememberedAt: number;
 }
-
-const successfulEngineByUrlHash = new Map<string, PlaybackEngine>();
 
 const isPlaybackEngine = (value: unknown): value is PlaybackEngine => (
   value === 'native' ||
@@ -429,45 +261,12 @@ const readStoredPlaybackEngines = (storage?: PlaybackEnginePreferenceStorage | n
   }
 };
 
-const writeStoredPlaybackEngines = (
-  entries: StoredPlaybackEngine[],
-  storage?: PlaybackEnginePreferenceStorage | null
-) => {
-  const resolvedStorage = resolvePlaybackEngineStorage(storage);
-  if (!resolvedStorage) return;
-  try {
-    resolvedStorage.setItem(
-      REMEMBERED_PLAYBACK_ENGINES_STORAGE_KEY,
-      JSON.stringify(entries.slice(-MAX_REMEMBERED_PLAYBACK_ENGINES))
-    );
-  } catch {
-    // Remembering a playback engine is an optimisation; playback must not fail if storage is unavailable.
-  }
-};
-
-export const rememberSuccessfulPlaybackEngine = (
-  url: string,
-  engine: PlaybackEngine,
-  storage?: PlaybackEnginePreferenceStorage | null
-) => {
-  const urlHash = playbackEngineUrlHash(url);
-  successfulEngineByUrlHash.set(urlHash, engine);
-  const stored = readStoredPlaybackEngines(storage)
-    .filter(entry => entry.urlHash !== urlHash);
-  stored.push({ urlHash, engine, rememberedAt: Date.now() });
-  writeStoredPlaybackEngines(stored, storage);
-};
-
 export const getRememberedPlaybackEngine = (
   url: string,
   storage?: PlaybackEnginePreferenceStorage | null
 ) => {
   const urlHash = playbackEngineUrlHash(url);
-  const memoryEngine = successfulEngineByUrlHash.get(urlHash);
-  if (memoryEngine) return memoryEngine;
-  const storedEngine = readStoredPlaybackEngines(storage).find(entry => entry.urlHash === urlHash)?.engine ?? null;
-  if (storedEngine) successfulEngineByUrlHash.set(urlHash, storedEngine);
-  return storedEngine;
+  return readStoredPlaybackEngines(storage).find(entry => entry.urlHash === urlHash)?.engine ?? null;
 };
 
 export const forgetRememberedPlaybackEngine = (
@@ -475,17 +274,16 @@ export const forgetRememberedPlaybackEngine = (
   storage?: PlaybackEnginePreferenceStorage | null
 ) => {
   const urlHash = playbackEngineUrlHash(url);
-  const deleted = successfulEngineByUrlHash.delete(urlHash);
   const stored = readStoredPlaybackEngines(storage);
   const filtered = stored.filter(entry => entry.urlHash !== urlHash);
-  if (filtered.length !== stored.length) writeStoredPlaybackEngines(filtered, storage);
-  return deleted || filtered.length !== stored.length;
-};
-
-export const clearRememberedPlaybackEngines = (storage?: PlaybackEnginePreferenceStorage | null) => {
-  successfulEngineByUrlHash.clear();
-  const resolvedStorage = resolvePlaybackEngineStorage(storage);
-  if (resolvedStorage) resolvedStorage.removeItem(REMEMBERED_PLAYBACK_ENGINES_STORAGE_KEY);
+  if (filtered.length !== stored.length) {
+    try {
+      resolvePlaybackEngineStorage(storage)?.setItem(REMEMBERED_PLAYBACK_ENGINES_STORAGE_KEY, JSON.stringify(filtered));
+    } catch {
+      // The legacy cache is an optimisation; playback must not fail if storage is unavailable.
+    }
+  }
+  return filtered.length !== stored.length;
 };
 
 interface StoredAdaptiveLevel {
@@ -496,7 +294,13 @@ interface StoredAdaptiveLevel {
 
 const REMEMBERED_ADAPTIVE_LEVELS_STORAGE_KEY = 'freaky-adaptive-buffer-level-cache-v1';
 const MAX_REMEMBERED_ADAPTIVE_LEVELS = 128;
-const rememberedAdaptiveLevelsByUrlHash = new Map<string, AdaptiveBufferLevel>();
+const ADAPTIVE_LEVEL_TTL_MS = 24 * 60 * 60 * 1000;
+const rememberedAdaptiveLevelsByUrlHash = new Map<string, StoredAdaptiveLevel>();
+
+const isRecentAdaptiveLevel = (entry: StoredAdaptiveLevel) => {
+  const age = Date.now() - entry.rememberedAt;
+  return age >= 0 && age < ADAPTIVE_LEVEL_TTL_MS;
+};
 
 const isAdaptiveBufferLevel = (value: unknown): value is AdaptiveBufferLevel => value === 0 || value === 1 || value === 2;
 
@@ -515,7 +319,7 @@ const readStoredAdaptiveLevels = (storage?: PlaybackEnginePreferenceStorage | nu
         typeof entry.urlHash === 'string' &&
         /^[a-f0-9]{16}$/.test(entry.urlHash) &&
         isAdaptiveBufferLevel(entry.level) &&
-        Number.isFinite(entry.rememberedAt)
+        Number.isFinite(entry.rememberedAt) && isRecentAdaptiveLevel(entry)
       ))
       .slice(-MAX_REMEMBERED_ADAPTIVE_LEVELS);
   } catch {
@@ -557,10 +361,11 @@ export const rememberAdaptiveBufferLevel = (
     if (filtered.length !== stored.length) writeStoredAdaptiveLevels(filtered, storage);
     return;
   }
-  rememberedAdaptiveLevelsByUrlHash.set(urlHash, level);
+  const remembered = { urlHash, level, rememberedAt: Date.now() };
+  rememberedAdaptiveLevelsByUrlHash.set(urlHash, remembered);
   const stored = readStoredAdaptiveLevels(storage)
     .filter(entry => entry.urlHash !== urlHash);
-  stored.push({ urlHash, level, rememberedAt: Date.now() });
+  stored.push(remembered);
   writeStoredAdaptiveLevels(stored, storage);
 };
 
@@ -569,11 +374,12 @@ export const getRememberedAdaptiveBufferLevel = (
   storage?: PlaybackEnginePreferenceStorage | null
 ): AdaptiveBufferLevel => {
   const urlHash = playbackEngineUrlHash(url);
-  const memoryLevel = rememberedAdaptiveLevelsByUrlHash.get(urlHash);
-  if (memoryLevel !== undefined) return memoryLevel;
-  const storedLevel = readStoredAdaptiveLevels(storage).find(entry => entry.urlHash === urlHash)?.level;
-  if (storedLevel !== undefined) rememberedAdaptiveLevelsByUrlHash.set(urlHash, storedLevel);
-  return storedLevel ?? 0;
+  const cached = rememberedAdaptiveLevelsByUrlHash.get(urlHash);
+  if (cached && isRecentAdaptiveLevel(cached)) return cached.level;
+  if (cached) rememberedAdaptiveLevelsByUrlHash.delete(urlHash);
+  const stored = readStoredAdaptiveLevels(storage).find(entry => entry.urlHash === urlHash);
+  if (stored) rememberedAdaptiveLevelsByUrlHash.set(urlHash, stored);
+  return stored?.level ?? 0;
 };
 
 export const forgetRememberedAdaptiveBufferLevel = (
@@ -593,3 +399,11 @@ export const clearRememberedAdaptiveBufferLevels = (storage?: PlaybackEnginePref
   const resolvedStorage = resolvePlaybackEngineStorage(storage);
   if (resolvedStorage) resolvedStorage.removeItem(REMEMBERED_ADAPTIVE_LEVELS_STORAGE_KEY);
 };
+
+// Seconds of media the player gathers before starting, and before resuming
+// after an interruption, at each adaptive buffer level.
+export const STARTUP_RESERVE_SECONDS: Record<AdaptiveBufferLevel, number> = { 0: 2, 1: 3, 2: 4 };
+export const REBUFFER_TARGET_SECONDS: Record<AdaptiveBufferLevel, number> = { 0: 4, 1: 5, 2: 7 };
+
+export const reservePercent = (seconds: number, target: number) =>
+  seconds >= target ? 100 : Math.min(99, Math.round(seconds / target * 100));

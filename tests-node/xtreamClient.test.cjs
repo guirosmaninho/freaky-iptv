@@ -20,7 +20,7 @@ async function fixture(t) {
     },
     get_live_categories: [{ category_id: '7', category_name: 'News' }],
     get_live_streams: [
-      { stream_id: 42, category_id: 7, stream_icon: 'https://images.invalid/news.png', name: 'News HD',
+      { stream_id: 42, num: 12, category_id: 7, stream_icon: 'https://images.invalid/news.png', name: 'News HD',
         epg_channel_id: 'news.example', tv_archive: '1', tv_archive_duration: '5' },
       { stream_id: '43', category_id: '8', name: 'Other' },
       { stream_id: 42, name: 'Duplicate' }, { stream_id: '../44' }, null
@@ -64,8 +64,9 @@ test('Xtream joins categories and stream IDs, maps guide and archive fields, and
   assert.deepEqual(metadata, {
     id: 'xtream-42', streamId: '42', categoryId: '7', name: 'News HD', groupTitle: 'News', duration: -1,
     epgChannelId: 'news.example', tvgId: 'news.example', logoUrl: 'https://images.invalid/news.png',
-    tvArchive: 1, tvArchiveDuration: 5, attributes: { 'stream-id': '42' }
+    tvArchive: 1, tvArchiveDuration: 5, attributes: { 'stream-id': '42', 'tvg-chno': '12' }
   });
+  assert.equal(channels[1].attributes['tvg-chno'], undefined);
   assert.equal(channels[1].tvArchive, 0);
   assert.equal(channels[1].tvArchiveDuration, 0);
   assert.equal(channels[1].groupTitle, '');
@@ -152,4 +153,20 @@ test('Xtream filters provider secrets from cached and shareable channel metadata
   assert.ok(streamUrl);
   assert.doesNotMatch(JSON.stringify(metadata), secret);
   assert.equal(metadata.logoUrl, '');
+});
+
+test('builds Xtream channels in a worker thread and falls back when the worker is unavailable', async () => {
+  const path = require('node:path');
+  const { createXtreamChannelBuilder } = require('../electron/xtreamParser.cjs');
+  const { buildXtreamChannels } = require('../electron/xtreamClient.cjs');
+  const source = { serverUrl: 'https://xtream.invalid', username: 'viewer', password: 'secret-pass', container: 'ts' };
+  const categories = JSON.stringify([{ category_id: '1', category_name: 'News' }]);
+  const streams = JSON.stringify([{ stream_id: 7, name: 'Seven', category_id: '1', tv_archive: 1, tv_archive_duration: '2' }]);
+  const expected = buildXtreamChannels(source, categories, streams);
+  const inWorker = createXtreamChannelBuilder({ workerPath: path.join(__dirname, '..', 'electron', 'xtreamWorker.cjs') });
+  assert.deepEqual(await inWorker(source, categories, streams), expected);
+  await assert.rejects(inWorker(source, '{', streams), error => error.message === 'Could not read Xtream data.');
+  const missing = createXtreamChannelBuilder({ workerPath: path.join(__dirname, 'missing-worker.cjs') });
+  assert.deepEqual(await missing(source, categories, streams), expected);
+  assert.equal(expected[0].groupTitle, 'News');
 });

@@ -3,7 +3,9 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
-const { _electron: electron } = require('playwright');
+const { checkLibVlcRuntime } = require('./check-libvlc-runtime.cjs');
+const { assertPinnedFfmpeg } = require('./ffmpeg-runtime.cjs');
+const { assertFuses, assertLicenses, assertPrunedPlugins, filteredEnvironment, runSelfTest } = require('./package-checks.cjs');
 
 const projectRoot = path.resolve(__dirname, '..');
 const releaseDirectory = path.join(projectRoot, 'release');
@@ -50,12 +52,11 @@ function runWithoutInstalledDotnet(executable, args, input) {
   return spawnSync(executable, args, {
     input,
     encoding: 'utf8',
-    env: {
-      ...process.env,
+    env: filteredEnvironment({
       DOTNET_ROOT: path.join(os.tmpdir(), 'freaky-no-system-dotnet'),
       DOTNET_ROOT_X64: path.join(os.tmpdir(), 'freaky-no-system-dotnet'),
       DOTNET_MULTILEVEL_LOOKUP: '0'
-    },
+    }),
     windowsHide: true,
     timeout: 15_000
   });
@@ -65,6 +66,7 @@ function readWindowsVersionInfo(executable) {
   const escapedPath = executable.replace(/'/g, "''");
   const command = `(Get-Item -LiteralPath '${escapedPath}').VersionInfo | Select-Object ProductName,FileDescription,InternalName,CompanyName,ProductVersion | ConvertTo-Json -Compress`;
   const result = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', command], {
+    env: filteredEnvironment(),
     encoding: 'utf8',
     windowsHide: true,
     timeout: 15_000
@@ -80,7 +82,7 @@ function verifyAuthenticode(files) {
     'foreach ($file in $files) { (Get-AuthenticodeSignature -LiteralPath $file).Status.ToString() }'
   ].join('; ');
   const result = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', command], {
-    env: { ...process.env, FREAKYIPTV_VERIFY_FILES: JSON.stringify(files) },
+    env: filteredEnvironment({ FREAKYIPTV_VERIFY_FILES: JSON.stringify(files) }),
     encoding: 'utf8',
     windowsHide: true,
     timeout: 120_000
@@ -94,31 +96,12 @@ function verifyAuthenticode(files) {
   console.log(`Verified Authenticode signatures on ${files.length} Windows executables.`);
 }
 
+// The packaged app ignores the E2E and data-directory overrides, and its
+// fuses reject the inspector flags Playwright needs. --self-test starts it with a
+// fresh temporary profile, waits for the renderer and exits with a JSON result.
 async function verifyPackagedAppStarts() {
-  const temporaryData = fs.mkdtempSync(path.join(os.tmpdir(), 'freaky-package-smoke-'));
-  let application;
-  try {
-    application = await electron.launch({
-      executablePath: unpackedExecutable,
-      // The build verifier can run inside CI/desktop sandboxes without a usable
-      // GPU process. This flag only affects the smoke test, not the packaged app.
-      args: ['--disable-gpu'],
-      env: {
-        ...process.env,
-        FREAKYIPTV_E2E: '1',
-        FREAKYIPTV_DATA_DIR: path.join(temporaryData, 'data'),
-        FREAKYIPTV_RECORDINGS_DIR: path.join(temporaryData, 'recordings'),
-        ELECTRON_DISABLE_SECURITY_WARNINGS: 'true'
-      },
-      timeout: 20_000
-    });
-    const page = await application.firstWindow({ timeout: 20_000 });
-    await page.waitForSelector('.app-shell', { state: 'visible', timeout: 20_000 });
-    assert.equal(await page.title(), 'Freaky IPTV');
-  } finally {
-    await application?.close();
-    fs.rmSync(temporaryData, { recursive: true, force: true });
-  }
+  const report = await runSelfTest(unpackedExecutable, { expectedVersion: version });
+  console.log(`Self-test passed: ${JSON.stringify(report)}`);
 }
 
 async function main() {
@@ -140,6 +123,12 @@ async function main() {
   requireFile(findFile(proxyDirectory, 'libvlc.dll'), 100 * 1024);
   requireDirectory(path.join(proxyDirectory, 'libvlc', 'win-x64', 'plugins'));
   assert.equal(fs.existsSync(path.join(proxyDirectory, 'libvlc', 'win-x86')), false);
+  for (const unused of ['lua', 'hrtfs']) assert.equal(fs.existsSync(path.join(proxyDirectory, 'libvlc', 'win-x64', unused)), false);
+  assertPrunedPlugins(path.join(proxyDirectory, 'libvlc', 'win-x64', 'plugins'));
+  assert.equal(fs.existsSync(path.join(nativeRuntime, 'licenses')), false, 'Native licence staging must not ship inside app.asar.unpacked.');
+  assertPinnedFfmpeg('win-x64', ffmpegExecutable);
+  assertFuses(unpackedExecutable);
+  assertLicenses(unpackedResources, 'win-x64');
   assert.equal(fs.existsSync(path.join(unpackedDirectory, 'electron.exe')), false);
 
   if (process.env.REQUIRE_CODE_SIGNING === 'true' || process.env.WIN_CSC_LINK || process.env.CSC_LINK) {
@@ -160,7 +149,7 @@ async function main() {
     'Add-Type -AssemblyName System.Security',
     '$plain = [Text.Encoding]::UTF8.GetBytes("freaky-package-check")',
     '[Convert]::ToBase64String([Security.Cryptography.ProtectedData]::Protect($plain, $null, "CurrentUser"))'
-  ].join('; ')], { encoding: 'utf8', windowsHide: true, timeout: 15_000 });
+  ].join('; ')], { env: filteredEnvironment(), encoding: 'utf8', windowsHide: true, timeout: 15_000 });
   assert.equal(protectedResult.status, 0, 'Windows could not create the DPAPI fixture.');
   const unprotectedResult = runWithoutInstalledDotnet(dpapiExecutable, ['unprotect'], protectedResult.stdout.trim());
   assert.equal(unprotectedResult.status, 0, 'DPAPI helper failed to read a legacy credential.');
@@ -168,7 +157,9 @@ async function main() {
 
   const proxyResult = runWithoutInstalledDotnet(proxyExecutable, []);
   assert.equal(proxyResult.status, 2, proxyResult.stderr || 'LibVLC proxy helper returned an unexpected status.');
-  assert.match(proxyResult.stderr, /Missing IPTV_PROXY_SOURCE_URL or IPTV_PROXY_PORT/);
+  assert.match(proxyResult.stderr, /Missing IPTV_PROXY_SOURCE_URL/);
+  const pipeline = await checkLibVlcRuntime({ helper: proxyExecutable, ffmpeg: ffmpegExecutable });
+  console.log(`LibVLC pipeline verified: ${pipeline.version}`);
 
   let startupVerified = true;
   try {
@@ -181,8 +172,8 @@ async function main() {
     console.warn('Packaged app startup skipped: the Codex CI sandbox cannot launch Electron GPU child processes.');
   }
 
-  const startupResult = startupVerified ? 'packaged app startup' : 'startup deferred outside the Codex sandbox';
-  console.log(`Windows package verified: portable, installer, embedded runtimes, DPAPI, LibVLC, FFmpeg and ${startupResult}.`);
+  const startupResult = startupVerified ? 'packaged app self-test' : 'self-test deferred outside the Codex sandbox';
+  console.log(`Windows package verified: portable, installer, fuses, licences, DPAPI, pruned LibVLC pipeline, pinned FFmpeg and ${startupResult}.`);
 }
 
 main().catch((error) => {

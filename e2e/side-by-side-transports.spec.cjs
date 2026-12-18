@@ -75,14 +75,16 @@ test('keeps HLS playing when the second channel switches from MPEG-TS to HLS', a
     await page.getByRole('button', { name: 'Watch two channels', exact: true }).click();
     const picker = page.getByRole('combobox', { name: 'Second channel', exact: true });
     const transportFetched = page.waitForResponse(response => response.url() === `${origin}/direct.ts` && response.ok());
-    await picker.selectOption({ label: 'Transport Two' });
+    await picker.fill('Transport Two');
+    await page.getByRole('option', { name: 'Transport Two', exact: true }).click();
     await transportFetched;
     const transport = page.getByLabel('Transport Two live video', { exact: true });
     await expect.poll(() => transport.evaluate(video => video.currentTime)).toBeGreaterThan(0.25);
     const transportSource = await transport.evaluate(video => video.currentSrc);
 
     const hlsFetched = page.waitForResponse(response => response.url() === `${origin}/fixture.m3u8?channel=3` && response.ok());
-    await picker.selectOption({ label: 'HLS Three' });
+    await picker.fill('HLS Three');
+    await page.getByRole('option', { name: 'HLS Three', exact: true }).click();
     await hlsFetched;
     const secondHls = page.getByLabel('HLS Three live video', { exact: true });
     await expect.poll(() => secondHls.evaluate(video => video.currentSrc)).not.toBe(transportSource);

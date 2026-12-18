@@ -5,6 +5,40 @@ const RELEASE_CACHE_KEY = 'freaky-iptv:latest-release:v1';
 const RELEASE_CACHE_TTL_MS = 15 * 60 * 1000;
 const RELEASE_FETCH_TIMEOUT_MS = 5000;
 const CLICK_WAIT_TIMEOUT_MS = 2500;
+const PUBLIC_STATS_POLL_MS = 60 * 1000;
+const PREVIEW_SCREENS = ['home', 'live', 'guide', 'stats'];
+
+function previewSrcset(screen, format) {
+  const base = `assets/app-previews/${screen}`;
+  return `${base}-1440.${format} 1440w, ${base}-2880.${format} 2880w`;
+}
+
+// Runs `task` immediately and then every `intervalMs`, but only while the document is
+// visible. Hidden tabs stop polling; returning to the tab refreshes stale data at once.
+function createVisibilityPoller({ doc, task, intervalMs, now = () => Date.now(), setIntervalFn = setInterval, clearIntervalFn = clearInterval }) {
+  let timer = null;
+  let lastRunAt = null;
+  const run = () => {
+    lastRunAt = now();
+    task();
+  };
+  const start = () => {
+    if (timer !== null) return;
+    if (lastRunAt === null || now() - lastRunAt >= intervalMs) run();
+    timer = setIntervalFn(run, intervalMs);
+  };
+  const stop = () => {
+    if (timer !== null) clearIntervalFn(timer);
+    timer = null;
+  };
+  const sync = () => {
+    if (doc.visibilityState === 'hidden') stop();
+    else start();
+  };
+  doc.addEventListener('visibilitychange', sync);
+  sync();
+  return { stop, isRunning: () => timer !== null };
+}
 
 function isTrustedDownloadUrl(rawUrl) {
   if (typeof rawUrl !== 'string' || !rawUrl) return false;
@@ -442,10 +476,15 @@ if (typeof document !== 'undefined') {
   const buttons = document.querySelectorAll('.screen-tab');
   const screenImage = document.querySelector('#showcase-image');
   buttons.forEach((button) => button.addEventListener('click', () => {
-    const screen = screens[button.dataset.screen];
-    if (!screen || !screenImage) return;
+    const key = button.dataset.screen;
+    if (!PREVIEW_SCREENS.includes(key) || !screenImage) return;
+    const screen = screens[key];
     buttons.forEach((item) => { const selected = item === button; item.classList.toggle('active', selected); item.setAttribute('aria-pressed', String(selected)); });
-    screenImage.src = `assets/app-previews/${button.dataset.screen}.png`;
+    const picture = screenImage.closest('picture');
+    picture?.querySelector('source[type="image/avif"]')?.setAttribute('srcset', previewSrcset(key, 'avif'));
+    picture?.querySelector('source[type="image/webp"]')?.setAttribute('srcset', previewSrcset(key, 'webp'));
+    screenImage.srcset = previewSrcset(key, 'webp');
+    screenImage.src = `assets/app-previews/${key}-1440.webp`;
     screenImage.alt = screen.alt;
     document.querySelector('#screen-title').textContent = screen.title;
     document.querySelector('#screen-description').textContent = screen.description;
@@ -512,8 +551,7 @@ if (typeof document !== 'undefined') {
         // Keep static placeholders when telemetry API is unreachable (e.g. static local preview).
       }
     };
-    loadPublicStats();
-    setInterval(loadPublicStats, 60 * 1000);
+    createVisibilityPoller({ doc: document, task: loadPublicStats, intervalMs: PUBLIC_STATS_POLL_MS });
   }
 
   initDirectDownloads();

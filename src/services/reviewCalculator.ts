@@ -1,5 +1,7 @@
 import { translate } from './i18n';
 import { localeDateFormatter } from './localeDateFormatter';
+import { formatHourOfDay } from './localeFormat';
+import { UNCATEGORIZED_GROUP } from './channelVisibility';
 import type {
   AnnualReviewData,
   AvailableReview,
@@ -52,8 +54,11 @@ export function computeAvailableReviews(
   now = new Date(),
   qualityMappings?: Record<string, string>
 ): AvailableReview[] {
-  const normalized = normalizeWatchSessions(sessions, qualityMappings);
   const periods = resolveReviewPeriods(now);
+  if (periods.length === 0) return [];
+  // Rows ending before the earliest candidate period cannot contribute.
+  const earliestMs = Math.min(...periods.map(period => new Date(period.startUtc).getTime()));
+  const normalized = normalizeWatchSessions(sessions, qualityMappings).filter(session => !Number.isFinite(earliestMs) || session.statEndMs > earliestMs);
 
   return periods.flatMap(period => {
     const slices = sliceSessions(normalized, period);
@@ -152,7 +157,9 @@ function resolveReviewPeriods(now: Date): ReviewPeriod[] {
     periods.push(createPeriod(
       'weekly',
       `weekly:${toLocalDateKey(start)}`,
-      `Week of ${SHORT_DATE.format(start)} - ${SHORT_DATE.format(inclusiveEnd)}, ${inclusiveEnd.getFullYear()}`,
+      translate('Week of {start} - {end}, {year}', undefined, {
+        start: SHORT_DATE.format(start), end: SHORT_DATE.format(inclusiveEnd), year: inclusiveEnd.getFullYear()
+      }),
       start,
       end,
       start.getFullYear()
@@ -262,9 +269,9 @@ function buildAnnualReviewData(summary: ReviewSummary, slices: ReviewSlice[]): A
   let failureCount = 0;
 
   for (const slice of slices) {
-    addMapTotal(groupTotals, slice.session.channelGroup || 'Uncategorised', slice.durationMs);
+    addMapTotal(groupTotals, reviewGroupName(slice.session.channelGroup), slice.durationMs);
     if (slice.session.qualityLabel) addMapTotal(qualityTotals, slice.session.qualityLabel, slice.durationMs);
-    if (slice.session.streamMode) addMapTotal(streamModeTotals, formatStreamMode(slice.session.streamMode), slice.durationMs);
+    if (slice.session.streamMode) addMapTotal(streamModeTotals, translate(formatStreamMode(slice.session.streamMode)), slice.durationMs);
 
     if ((slice.session.startupLatencyMs || 0) > 0) startupLatencies.push(slice.session.startupLatencyMs || 0);
     if ((slice.session.bufferingDurationMs || 0) > 0) {
@@ -306,7 +313,7 @@ function buildAnnualReviewData(summary: ReviewSummary, slices: ReviewSlice[]): A
     hourTotals: hourTotals.map((totalTimeMs, hour) => ({ label: formatHour(hour), totalTimeMs })),
     qualityTotals: mapToNamedTotals(qualityTotals, summary.totalWatchMs),
     streamModeTotals: mapToNamedTotals(streamModeTotals, summary.totalWatchMs),
-    busiestWeekLabel: busiestWeekStart ? `Week of ${SHORT_DATE.format(busiestWeekStart)}` : '',
+    busiestWeekLabel: busiestWeekStart ? translate('Week of {start}', undefined, { start: SHORT_DATE.format(busiestWeekStart) }) : '',
     busiestWeekMs: busiestWeek?.[1] || 0,
     longestStreakDays: computeLongestStreak(activeDates),
     telemetry: {
@@ -330,7 +337,7 @@ function buildChannelRankings(slices: ReviewSlice[]): ReviewRankingEntry[] {
     const current = channels.get(key) || {
       key,
       name: slice.session.statChannelName || slice.session.channelName,
-      group: slice.session.channelGroup || 'Uncategorised',
+      group: reviewGroupName(slice.session.channelGroup),
       totalTimeMs: 0,
       sessionCount: 0
     };
@@ -399,21 +406,23 @@ function proportionalTelemetry(slice: ReviewSlice, value: number): number {
   return Math.round(value * Math.min(1, slice.durationMs / slice.session.statDurationMs));
 }
 
+/** English catalogue labels; the review translates them when it renders. */
+const STREAM_MODE_LABELS: Readonly<Record<string, string>> = {
+  native: 'Native', direct: 'Direct', hls: 'HLS', mpegts: 'MPEG-TS', 'mpegts-relay': 'MPEG-TS relay',
+  copy: 'Copy', hardware: 'Hardware', ffmpeg: 'FFmpeg', libvlc: 'LibVLC'
+};
+
+function reviewGroupName(group: string | undefined): string {
+  return !group || group === UNCATEGORIZED_GROUP ? translate('Uncategorised') : group;
+}
+
 function formatStreamMode(value: string): string {
-  if (value === 'ffmpeg') return 'FFmpeg';
-  if (value === 'libvlc') return 'LibVLC';
-  return value
-    .replace(/^proxy-/, '')
-    .split('-')
-    .map(part => part.charAt(0).toUpperCase() + part.slice(1))
-    .join(' ');
+  const mode = value.replace(/^proxy-/, '');
+  return STREAM_MODE_LABELS[mode] ?? mode;
 }
 
 function formatHour(hour: number): string {
-  if (hour === 0) return '12 AM';
-  if (hour < 12) return `${hour} AM`;
-  if (hour === 12) return '12 PM';
-  return `${hour - 12} PM`;
+  return formatHourOfDay(hour);
 }
 
 function pad(value: number): string {

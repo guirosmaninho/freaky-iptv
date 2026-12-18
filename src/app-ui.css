@@ -7,7 +7,9 @@
   --ui-surface-hover: #292929;
   --ui-selection: #222222;
   --ui-border: #2c2c2c;
-  --ui-control-border: #494949;
+  /* Control outlines: at least 3:1 against the canvas and both surfaces. */
+  --ui-control-border: #6e6e6e;
+  --ui-track: #494949;
   --ui-text-primary: #f5f5f5;
   --ui-text-secondary: #b4b4b4;
   --ui-text-tertiary: #949494;
@@ -17,6 +19,7 @@
   --ui-radius-card: 16px;
   --ui-radius-control: 8px;
   --ui-primary-ink: #121212;
+  --ui-ease: cubic-bezier(0.16, 1, 0.3, 1);
 }
 :root[data-theme="light"] {
   --ui-canvas: #fafafa;
@@ -25,7 +28,8 @@
   --ui-surface-hover: #e0e0e0;
   --ui-selection: #e9e9e9;
   --ui-border: #dedede;
-  --ui-control-border: #aaaaaa;
+  --ui-control-border: #808080;
+  --ui-track: #aaaaaa;
   --ui-text-primary: #171717;
   --ui-text-secondary: #555555;
   --ui-text-tertiary: #666666;
@@ -48,7 +52,7 @@
   flex-direction: column;
   width: 220px;
   height: 100%;
-  z-index: 10;
+  z-index: var(--z-sidebar);
   overflow: hidden;
   position: relative;
   background: var(--ui-canvas) !important;
@@ -191,7 +195,7 @@
 .home-page .review-banner:hover,
 .home-page .review-banner:focus-within { transform: none; border-color: var(--ui-control-border); box-shadow: none; }
 .home-page .review-banner-copy strong { font-size: 22px; font-weight: 600; }
-.home-page :is(.review-banner-eyebrow,.review-banner-metric small,.review-banner-copy > span:last-child) { color: var(--ui-text-secondary); }
+.home-page :is(.review-banner-metric small,.review-banner-copy > span:last-child) { color: var(--ui-text-secondary); }
 .home-page .review-banner-metric { border-color: var(--ui-border); background: var(--ui-surface-2); }
 .home-page .review-banner-metric b { color: var(--ui-text-primary); }
 .home-page .review-banner-dismiss { color: var(--ui-text-secondary); border-color: var(--ui-control-border); background: transparent; }
@@ -223,7 +227,7 @@
 .channel-card-copy h3 { overflow: hidden; margin: 0 0 5px; color: var(--ui-text-primary); font-size: 13px; line-height: 18px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
 .channel-programme { display: flex; flex: 1; min-width: 0; flex-direction: column; gap: 5px; }
 .channel-programme-title { overflow: hidden; color: var(--ui-text-secondary); font-size: 11px; line-height: 16px; text-overflow: ellipsis; white-space: nowrap; }
-.channel-programme-progress { height: 2px; margin-top: auto; overflow: hidden; background: var(--ui-control-border); border-radius: 2px; }
+.channel-programme-progress { height: 2px; margin-top: auto; overflow: hidden; background: var(--ui-track); border-radius: 2px; }
 .channel-programme-progress > span { display: block; height: 100%; background: var(--ui-accent); }
 .channel-programme-time { display: flex; justify-content: space-between; color: var(--ui-text-tertiary); font-size: 11px; line-height: 12px; font-variant-numeric: tabular-nums; }
 .channel-card-tools { position: absolute; top: 8px; right: 8px; z-index: 3; display: flex; gap: 3px; }
@@ -234,7 +238,7 @@
 .channel-card:hover .channel-play-affordance, .channel-card:focus-within .channel-play-affordance { opacity: 1; }
 .channel-on-air { position: absolute; left: 8px; bottom: 7px; display: flex; align-items: center; gap: 5px; color: var(--ui-text-primary); font-size: 11px; line-height: 16px; }
 .channel-on-air i { width: 5px; height: 5px; border-radius: 50%; background: var(--ui-accent); }
-.channel-quality-menu { position: absolute; z-index: 20; top: 40px; right: 8px; width: 132px; padding: 4px; border: 1px solid var(--ui-control-border); border-radius: 8px; background: var(--ui-surface-2); box-shadow: 0 8px 24px #0003; }
+.channel-quality-menu { position: absolute; z-index: 20; top: 40px; right: 8px; padding: 4px; border: 1px solid var(--ui-control-border); border-radius: 8px; background: var(--ui-surface-2); box-shadow: 0 8px 24px #0003; }
 .channel-quality-menu button { display: flex; align-items: center; justify-content: space-between; width: 100%; min-height: 32px; padding: 6px 10px; border: 0; border-radius: 4px; background: transparent; color: var(--ui-text-secondary); font: inherit; font-size: 12px; cursor: pointer; }
 .channel-quality-menu button:hover, .channel-quality-menu button[aria-checked="true"] { color: var(--ui-text-primary); background: var(--ui-surface-hover); }
 
@@ -260,14 +264,13 @@
 
 /* Guide rows keep the 148px contract used by collectionWindow. */
 .navigation-guide.tv-guide-tab { gap: 18px; padding: 0; }
-.navigation-guide .tv-guide-header-row { background: var(--ui-canvas); color: var(--ui-text-tertiary); font-size: 12px; font-weight: 500; text-transform: none; letter-spacing: 0; backdrop-filter: none; }
+.navigation-guide .tv-guide-header-row { background: var(--ui-canvas); color: var(--ui-text-tertiary); font-size: 12px; font-weight: 500; text-transform: none; letter-spacing: 0; }
 .navigation-guide .tv-guide-row { background: var(--ui-surface-1); border: 0; border-radius: 12px; }
 .navigation-guide .tv-guide-row:hover { background: var(--ui-surface-2); }
 .navigation-guide .tv-guide-logo { background: var(--ui-surface-2); border: 0; border-radius: 8px; }
 .navigation-guide :is(.tv-guide-channel-name,.tv-guide-program-title) { color: var(--ui-text-primary); font-size: 13px; font-weight: 550; }
-.navigation-guide :is(.tv-guide-channel-group,.tv-guide-program-time,.tv-guide-empty) { color: var(--ui-text-secondary); font-size: 12px; }
-.navigation-guide :is(.tv-guide-cell-label,.tv-guide-now-label) { font-size: 11px; text-transform: none; letter-spacing: 0; }
-.navigation-guide .tv-guide-reminder-button { background: transparent; border-color: var(--ui-control-border); color: var(--ui-text-secondary); box-shadow: none; -webkit-backdrop-filter: none; backdrop-filter: none; }
+.navigation-guide :is(.tv-guide-program-time,.tv-guide-empty) { color: var(--ui-text-secondary); font-size: 12px; }
+.navigation-guide .tv-guide-reminder-button { background: transparent; border-color: var(--ui-control-border); color: var(--ui-text-secondary); box-shadow: none; }
 .navigation-guide .navigation-guide-play { justify-content: flex-start; }
 .navigation-guide .tv-guide-reminder-button:hover, .navigation-guide .tv-guide-reminder-button.is-active { color: var(--ui-text-primary); background: var(--ui-surface-2); box-shadow: none; }
 
@@ -279,7 +282,6 @@
 .settings-page--grouped .settings-group { padding: 24px; border: 0; border-radius: 16px; background: var(--ui-surface-1); }
 .settings-page--grouped .settings-group-heading h3 { font-size: 16px !important; }
 .settings-page--grouped .settings-group-heading { padding-bottom: 18px; }
-.settings-page--grouped .settings-source-card { background: var(--ui-canvas); border-color: var(--ui-border); }
 .settings-page--grouped .settings-switch-row { background: transparent !important; border: 0; padding-inline: 0; }
 .settings-page--grouped .settings-field > span { color: var(--ui-text-secondary); font-size: 13px; }
 
@@ -308,40 +310,12 @@
   .app-main-surface { padding: 22px !important; }
   .settings-page--grouped .settings-workspace { grid-template-columns: 140px minmax(0, 1fr); gap: 14px; }
 }
-@media (max-width: 760px) {
-  .app-main-surface { padding: 18px 16px !important; }
-  .app-shell .liquid-sidebar { width: 60px; }
-  .app-shell .liquid-sidebar.is-collapsed { width: 60px; }
-  .app-shell .liquid-sidebar .sidebar-header { flex-direction: column; justify-content: center; padding: 0; gap: 7px; }
-  .liquid-sidebar.is-collapsed .sidebar-brand, .liquid-sidebar.is-collapsed .sidebar-toggle-button { translate: none; }
-  .sidebar-brand-name, .sidebar-nav-item > span:nth-child(2), .sidebar-footer-button > span { display: none; }
-  .app-shell .liquid-sidebar nav, .app-shell .sidebar-footer-nav { padding-inline: 6px; }
-  .app-shell .liquid-sidebar .sidebar-nav-item, .app-shell .liquid-sidebar .sidebar-footer-button { justify-content: center; min-height: 44px; padding: 0; }
-  .settings-page--grouped .settings-workspace { display: flex; gap: 14px; }
-  .settings-page--grouped .settings-group { padding: 18px; }
-  .home-page .home-greeting-hero { padding: 0 0 20px; }
-  .home-page .home-greeting-copy h2 { font-size: 24px; }
-  .home-page .empty-state { flex-wrap: wrap; }
-  .recordings-library .recordings-header, .recordings-library .recordings-header-aside { flex-wrap: wrap; align-items: center; }
-}
 @media (prefers-reduced-motion: reduce) {
   .channel-card, .channel-play-affordance { transition: none; }
 }
 
 
-/* First-launch anonymous telemetry opt-in dialog */
-.telemetry-modal-backdrop {
-  position: fixed;
-  inset: 0;
-  z-index: 900;
-  display: grid;
-  place-items: center;
-  padding: 24px;
-  background: rgba(0, 0, 0, 0.72);
-}
-:root[data-theme="light"] .telemetry-modal-backdrop {
-  background: rgba(16, 18, 24, 0.42);
-}
+/* First-launch anonymous telemetry opt-in dialog (native <dialog>, see telemetryConsent.css) */
 .telemetry-modal {
   display: flex;
   flex-direction: column;
@@ -382,16 +356,6 @@
   flex-direction: column;
   gap: 6px;
   min-width: 0;
-}
-.telemetry-modal-badge {
-  align-self: flex-start;
-  padding: 3px 9px;
-  border-radius: 999px;
-  background: var(--ui-accent-soft);
-  color: var(--ui-accent);
-  font-size: 11px;
-  font-weight: 650;
-  letter-spacing: 0.02em;
 }
 .telemetry-modal-heading h2 {
   margin: 0;
@@ -502,9 +466,104 @@
 .telemetry-modal-actions .btn-secondary:hover {
   background: var(--ui-surface-hover);
 }
-@media (max-width: 640px) {
-  .telemetry-modal { padding: 20px; gap: 16px; }
-  .telemetry-modal-grid { grid-template-columns: 1fr; }
-  .telemetry-modal-footer { flex-direction: column; align-items: stretch; }
-  .telemetry-modal-actions { justify-content: flex-end; }
+
+/* Transient notices: an always-mounted polite live region. Empty, it has no size
+   and no border; with text it is a small pill above the player controls. */
+.app-status-notice {
+  position: absolute;
+  bottom: 24px;
+  left: 50%;
+  z-index: var(--z-status-notice);
+  max-width: min(520px, calc(100% - 48px));
+  padding: 8px 16px;
+  transform: translateX(-50%);
+  border: 1px solid var(--ui-control-border);
+  border-radius: 18px;
+  background: var(--ui-surface-2);
+  color: var(--ui-text-primary);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.28);
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 18px;
+  text-align: center;
+  overflow-wrap: anywhere;
+  pointer-events: none;
+}
+.app-status-notice:empty { padding: 0; border: 0; box-shadow: none; }
+/* Clear the compact bar, and the immersive HUD (which is shorter than the bar). */
+.app-main-surface--compact-player .app-status-notice {
+  bottom: calc(var(--compact-player-bottom) + var(--compact-player-height) + 12px);
+}
+
+/* Keyboard focus: one ring for every control. Mouse focus shows none (:focus-visible).
+   Component rules may change the offset; dark player surfaces use a white ring. */
+:focus-visible {
+  outline: var(--focus-ring-width) solid var(--focus-ring-color);
+  outline-offset: var(--focus-ring-offset);
+}
+:is(.player-shell:not(.player-shell--split), .player-popover, .pip-return-prompt) { --focus-ring-color: #fff; }
+/* Programmatic focus target for the review's keyboard handling, not a control. */
+.annual-review:focus-visible { outline: none; }
+/* Text fields already show an accent border and halo when focused. */
+.text-input:focus-visible { outline-offset: 1px; }
+
+/* Reduce visual effects (Settings > Appearance): no backdrop blur or decorative
+   blur anywhere, and solid backgrounds for the surfaces that relied on them. */
+:root[data-visual-effects="reduced"] *,
+:root[data-visual-effects="reduced"] *::before,
+:root[data-visual-effects="reduced"] *::after {
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+}
+:root[data-visual-effects="reduced"] .review-banner::before { filter: none; }
+:root[data-visual-effects="reduced"] .player-shell.player-shell--compact { background: rgb(20, 24, 34); }
+:root[data-visual-effects="reduced"] .player-shell:not(.player-shell--split) .hud-glass-layer { background: rgb(14, 17, 26); }
+:root[data-visual-effects="reduced"] .pip-return-button { background: rgb(24, 27, 34); }
+:root[data-visual-effects="reduced"] .zap-overlay { background: rgb(18, 21, 28); }
+:root[data-visual-effects="reduced"] .player-stats-panel { background: rgb(12, 15, 23); }
+:root[data-visual-effects="reduced"] .player-error-panel { background: rgb(24, 20, 27); }
+:root[data-visual-effects="reduced"] .player-media-notice { background: rgb(20, 23, 30); }
+:root[data-visual-effects="reduced"] .player-loading--immersive { background: rgb(8, 10, 15); }
+:root[data-visual-effects="reduced"] .annual-review-metric-grid > div { background: rgba(0, 0, 0, 0.3); }
+
+/* Windows high contrast and other forced-colour modes. */
+@media (forced-colors: active) {
+  :focus-visible { outline: 2px solid Highlight !important; outline-offset: 2px; }
+  /* Borderless buttons still need a visible boundary. */
+  :is(button, [role="button"], summary, select):not(:focus-visible) { outline: 1px solid ButtonText; outline-offset: -1px; }
+  :is(button, select, input):disabled { color: GrayText; outline-color: GrayText; }
+  :is(button, label, [role="option"])[aria-current="page"],
+  :is(button, label, [role="option"], [role="menuitemradio"]):is([aria-pressed="true"], [aria-checked="true"], [aria-selected="true"]),
+  :is(.segmented-control button, .settings-category-nav button, .appearance-radios label).is-selected {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+  .channel-card[aria-current="true"] { outline: 2px solid Highlight; outline-offset: 2px; }
+  .appearance-radios label:has(input:focus-visible) { outline: 2px solid Highlight; }
+
+  /* Dialogs, menus and overlays keep an edge over the canvas and the video. */
+  :is(dialog, .app-dialog, .confirm-dialog, .telemetry-modal, .player-popover, .hud-volume-slider,
+      .channel-quality-menu, .split-view-options, .zap-overlay, .app-status-notice:not(:empty),
+      .player-error-panel, .player-media-notice, .player-stats-panel, .player-loading--immersive,
+      .pip-return-button) {
+    border-color: CanvasText;
+    background: Canvas;
+    color: CanvasText;
+  }
+
+  /* Player: the WebGL glass is not colour-adjusted, so show the plain layer instead. */
+  .player-shell--compact { border-color: CanvasText; background: Canvas; }
+  .hud-controls-shell > canvas { display: none; }
+  .hud-controls-shell [data-glass-fallback] { visibility: visible !important; }
+  .hud-glass-layer { border: 1px solid CanvasText; background: Canvas; }
+  :is(.player-circle-button, .player-ghost-button)::before,
+  :is(.player-circle-button, .player-ghost-button)::after { display: none; }
+
+  /* Gradient tracks and fills disappear in forced colours: draw them in system colours. */
+  :is(.player-progress-fill, .channel-programme-progress > span, .tv-guide-progress span, .player-stats-speed-track i,
+      .player-buffer-health i, .player-network-chart i) {
+    forced-color-adjust: none;
+    background: Highlight;
+  }
+  .player-range, .player-range::-webkit-slider-thumb { -webkit-appearance: auto; appearance: auto; background: none; }
 }

@@ -30,8 +30,7 @@ test('imports large sources in workers, bounds the DOM and retains the guide aft
     // Keep the production SSRF restriction intact. This disposable adapter
     // permits only this fixture server in the test app's main process.
     await app.evaluate(({ ipcMain }, fixtureOrigin) => {
-      ipcMain.removeHandler('download-url-text');
-      ipcMain.handle('download-url-text', async (_event, value) => {
+      process.getBuiltinModule('node:module').createRequire(`${process.cwd()}/package.json`)('./e2e/sourceStub.cjs').installSourceStub(ipcMain, async value => {
         const url = new URL(value);
         if (url.origin !== fixtureOrigin) throw new Error('Unexpected fixture URL.');
         const requireFromApp = process.getBuiltinModule('node:module').createRequire(`${process.cwd()}/package.json`);
@@ -61,7 +60,7 @@ test('imports large sources in workers, bounds the DOM and retains the guide aft
     await page.getByRole('button', { name: 'Add playlist', exact: true }).click();
     await page.locator('#settings-playlist-url').fill(`${origin}/channels.m3u`);
     await page.locator('#settings-epg-url').fill(`${origin}/guide.xml`);
-    await page.getByRole('button', { name: 'Synchronize now', exact: true }).click();
+    await page.getByRole('button', { name: 'Synchronise now', exact: true }).click();
     await expect(page.getByRole('heading', { name: /^Live TV/, level: 2 })).toBeVisible();
     expect(await page.evaluate(() => window.__parserWorkers)).toBe(2);
     await expect(page.locator('.page-result-count')).toHaveText('2,000');
@@ -80,7 +79,7 @@ test('imports large sources in workers, bounds the DOM and retains the guide aft
     malformed = true;
     await page.getByRole('button', { name: 'Test connection', exact: true }).click();
     await expect(page.locator('.settings-save-bar')).toContainText('Playlist connected: 2,000 channels. The TV guide source returned invalid XMLTV.');
-    await page.getByRole('button', { name: 'Synchronize now', exact: true }).click();
+    await page.getByRole('button', { name: 'Synchronise now', exact: true }).click();
     await expect(page.getByRole('heading', { name: /^Live TV/, level: 2 })).toBeVisible();
     await page.getByRole('button', { name: 'TV Guide', exact: true }).click();
     await expect(page.getByText('Bulletin 0', { exact: true })).toBeVisible();

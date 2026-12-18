@@ -55,7 +55,7 @@ for (const mode of ['normal', 'recording', 'missing-ack', 'dirty-cancel']) {
                 mark('canceled');
                 await window.webContents.executeJavaScript('window.electron.loadHistory()');
                 mark('store-usable');
-                await window.webContents.executeJavaScript('window.confirm = () => true; undefined');
+                // The responder below accepts the second "Discard unsaved settings changes?" dialog.
                 app.quit();
               });
               await window.webContents.executeJavaScript(\`(async () => {
@@ -70,7 +70,15 @@ for (const mode of ['normal', 'recording', 'missing-ack', 'dirty-cancel']) {
                 Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(field, 'https://settings.example.test/source.m3u');
                 field.dispatchEvent(new Event('input', { bubbles: true }));
                 await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-                window.confirm = () => false;
+                // Keep editing on the first in-app discard dialog, discard on the next one.
+                const answers = [false, true];
+                const answer = () => {
+                  const dialog = document.querySelector('dialog.confirm-dialog[open]');
+                  if (!dialog || dialog.dataset.answered) return;
+                  dialog.dataset.answered = 'true';
+                  dialog.querySelector(answers.shift() ? '.confirm-dialog-confirm' : '.confirm-dialog-cancel').click();
+                };
+                new MutationObserver(answer).observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['open'] });
               })()\`);
             }
             app.quit();

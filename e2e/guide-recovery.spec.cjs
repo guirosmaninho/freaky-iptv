@@ -12,6 +12,8 @@ const xmlTime = ms => new Date(ms).toISOString().slice(0, 19).replace(/[-:T]/g, 
 test('repairs an expired guide while watching and publishes programme changes to Discord', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'freaky-guide-recovery-'));
   const activities = [];
+  let rejected = false;
+  let visibleActivity;
   const rpc = net.createServer(socket => {
     let buffer = Buffer.alloc(0);
     socket.on('data', chunk => {
@@ -21,13 +23,26 @@ test('repairs an expired guide while watching and publishes programme changes to
         const op = buffer.readUInt32LE(0);
         const message = JSON.parse(buffer.subarray(8, end));
         buffer = buffer.subarray(end);
-        if (op === 0) {
-          const body = Buffer.from(JSON.stringify({ evt: 'READY' }));
+        if (op === 0 || message.cmd === 'SET_ACTIVITY') {
+          let reply = { evt: 'READY' };
+          if (op !== 0) {
+            const activity = message.args.activity;
+            activities.push(activity);
+            reply = { cmd: message.cmd, nonce: message.nonce };
+            if (!rejected && activity?.details === 'Sporting TV') {
+              rejected = true;
+              reply.evt = 'ERROR';
+              reply.data = { code: 4000 };
+            } else {
+              visibleActivity = activity;
+            }
+          }
+          const body = Buffer.from(JSON.stringify(reply));
           const header = Buffer.alloc(8);
           header.writeUInt32LE(1);
           header.writeUInt32LE(body.length, 4);
           socket.write(Buffer.concat([header, body]));
-        } else if (message.cmd === 'SET_ACTIVITY') activities.push(message.args.activity);
+        }
       }
     });
   });
@@ -52,8 +67,7 @@ test('repairs an expired guide while watching and publishes programme changes to
       const connect = net.createConnection.bind(net);
       net.createConnection = (address, ...args) => typeof address === 'string' && address.includes('discord-ipc-')
         ? connect(port, '127.0.0.1') : connect(address, ...args);
-      ipcMain.removeHandler('download-url-text');
-      ipcMain.handle('download-url-text', (_event, url) => {
+      process.getBuiltinModule('node:module').createRequire(`${process.cwd()}/package.json`)('./e2e/sourceStub.cjs').installSourceStub(ipcMain, url => {
         if (url === epgUrl) return xml;
         throw new Error('Playlist temporarily unavailable');
       });
@@ -88,20 +102,41 @@ test('repairs an expired guide while watching and publishes programme changes to
     const eveningXml = `<tv><programme channel="news" start="${xmlTime(later-60000)}" stop="${xmlTime(later+3600000)}"><title>Evening news</title></programme></tv>`;
     await app.evaluate(({ ipcMain }, { epgUrl, eveningXml }) => {
       let failGuide = true;
-      ipcMain.removeHandler('download-url-text');
-      ipcMain.handle('download-url-text', (_event, url) => {
+      process.getBuiltinModule('node:module').createRequire(`${process.cwd()}/package.json`)('./e2e/sourceStub.cjs').installSourceStub(ipcMain, url => {
         if (url !== epgUrl) throw new Error('Playlist offline');
         if (failGuide) { failGuide = false; throw new Error('ECONNRESET'); }
         return eveningXml;
       });
     }, { epgUrl, eveningXml });
     await page.clock.fastForward(5 * 3600000);
-    await expect(page.getByRole('status').filter({ hasText: 'The guide source closed the connection.' })).toBeVisible();
+    await expect(page.getByRole('status').filter({ hasText: 'The guide source could not be reached.' })).toBeVisible();
     await expect.poll(() => page.evaluate(async () => (await window.electron.loadCache()).guideUpdatedAtUtc)).toBe(stored.guideUpdatedAtUtc);
     await page.clock.fastForward(5 * 60000);
     await expect(current).toHaveText('Evening news');
     await expect.poll(() => page.evaluate(async () => Date.parse((await window.electron.loadCache()).guideUpdatedAtUtc))).toBeGreaterThanOrEqual(later);
     await expect.poll(() => activities.at(-1)?.state).toBe('Evening news');
+
+    await page.evaluate(() => window.electron.setDiscordActivity('Sport TV 1', new Date().toISOString(), '', 'Preview'));
+    await expect.poll(() => visibleActivity?.details).toBe('Sport TV 1');
+    const beforeSwitch = activities.length;
+    await page.evaluate(async () => {
+      await window.electron.saveSettings(await window.electron.loadSettings());
+      await window.electron.setDiscordActivity('Sporting TV', new Date().toISOString(), '', 'Live');
+    });
+    await expect.poll(() => visibleActivity?.details).toBe('Sporting TV');
+    expect(activities.slice(beforeSwitch).map(activity => activity.details)).toEqual(['Sporting TV', 'Sporting TV']);
+    const changeDiscord = patch => page.evaluate(async changes => {
+      await window.electron.saveSettings({ ...await window.electron.loadSettings(), ...changes });
+    }, patch);
+    await changeDiscord({ discordShowChannel: false, discordShowProgram: false, discordShowArtwork: false });
+    const hidden = { details: 'Watching Live TV', state: 'Watching Freaky IPTV' };
+    await expect.poll(() => visibleActivity).toMatchObject(hidden);
+    await changeDiscord({ discordRpcEnabled: false });
+    await expect.poll(() => visibleActivity).toBeNull();
+    await changeDiscord({ discordRpcEnabled: true });
+    await expect.poll(() => visibleActivity).toMatchObject(hidden);
+    await page.evaluate(() => window.electron.clearDiscordActivity());
+    await expect.poll(() => visibleActivity?.state).toBe('Idle');
   } finally {
     await closeTestApp(app);
     await new Promise(resolve => rpc.close(resolve));

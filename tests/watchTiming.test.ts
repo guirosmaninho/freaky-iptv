@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createPlaybackClock } from '../src/services/playbackClock';
-import { updateWatchTiming } from '../src/services/watchTiming';
+import { resumeWatchTiming, suspendWatchTiming, updateWatchTiming, type WaitingRef } from '../src/services/watchTiming';
 import { playbackOptions } from '../src/services/playbackOptions';
 import { createNormalizer } from '../src/hooks/useVolumeNormalization';
 import type { WatchSession } from '../src/types';
@@ -29,6 +29,24 @@ test('watching, stalls, failures and explicit pauses are disjoint during recover
   assert.equal(session.bytesSource, 'proxy');
 });
 
+test('a short resumption counts as viewing but not as a second outage', () => {
+  const clock = createPlaybackClock();
+  const waiting = { current: null };
+  const session: WatchSession = { channelId: 'fixture', channelName: 'Fixture', channelGroup: '',
+    bytesConsumed: 0, startTimeUtc: '', endTimeUtc: '' };
+  const at = (ms: number) => new Date(ms).toISOString();
+  const play = (ms: number) => updateWatchTiming(session, clock, waiting,
+    { type: 'playing', atUtc: at(ms), streamMode: 'direct', startupLatencyMs: 0 });
+  play(0);
+  updateWatchTiming(session, clock, waiting, { type: 'stalled', atUtc: at(1000) });
+  play(3000);
+  updateWatchTiming(session, clock, waiting, { type: 'stalled', atUtc: at(3160), continuation: true });
+  play(5160);
+  assert.equal(session.stallCount, 1);
+  assert.equal(session.bufferingDurationMs, 4000);
+  assert.equal(clock.elapsedAt(5160), 1160);
+});
+
 test('older profiles retain original audio and opt into bounded recovery', () => {
   assert.deepEqual(playbackOptions(), { normalizeVolume: false, autoQuality: true, smartEngine: true, autoReconnect: true });
   const explicit = { normalizeVolume: true, autoQuality: false, smartEngine: false, autoReconnect: false };
@@ -54,3 +72,51 @@ test('normalization bypass restores the original audio route without changing mu
   graph.close();
   assert.equal(output, null);
 });
+
+test('sleep is neither watch time nor buffering, and waking does not add a stall', () => {
+  const clock = createPlaybackClock();
+  const waiting: WaitingRef = { current: null };
+  const session: WatchSession = { channelId: 'fixture', channelName: 'Fixture', channelGroup: '',
+    bytesConsumed: 0, startTimeUtc: '', endTimeUtc: '' };
+  const at = (ms: number) => new Date(ms).toISOString();
+  updateWatchTiming(session, clock, waiting, { type: 'playing', atUtc: at(0), streamMode: 'direct', startupLatencyMs: 0 });
+  suspendWatchTiming(session, clock, waiting, 60_000);
+  updateWatchTiming(session, clock, waiting, { type: 'stalled', atUtc: at(61_000) });
+  resumeWatchTiming(clock, waiting, 3_600_000);
+  assert.equal(clock.elapsedAt(3_600_000), 60_000);
+  assert.equal(session.stallCount || 0, 0);
+
+  updateWatchTiming(session, clock, waiting, { type: 'playing', atUtc: at(3_601_000), streamMode: 'direct', startupLatencyMs: 0 });
+  updateWatchTiming(session, clock, waiting, { type: 'buffering-start', atUtc: at(3_611_000) });
+  suspendWatchTiming(session, clock, waiting, 3_612_000);
+  resumeWatchTiming(clock, waiting, 7_200_000);
+  updateWatchTiming(session, clock, waiting, { type: 'playing', atUtc: at(7_203_000), streamMode: 'direct', startupLatencyMs: 0 });
+  assert.equal(session.stallCount, 1);
+  assert.equal(session.bufferingDurationMs, 4_000);
+  assert.equal(clock.elapsedAt(7_204_000), 71_000);
+});
+
+test('playback that resumes during a suspended stall counts as watching only after waking', () => {
+  const clock = createPlaybackClock();
+  const waiting: WaitingRef = { current: null };
+  const session: WatchSession = { channelId: 'fixture', channelName: 'Fixture', channelGroup: '',
+    bytesConsumed: 0, startTimeUtc: '', endTimeUtc: '' };
+  const at = (ms: number) => new Date(ms).toISOString();
+  updateWatchTiming(session, clock, waiting, { type: 'playing', atUtc: at(0), streamMode: 'direct', startupLatencyMs: 0 });
+  // 10 s watching, then a stall that is still open when the computer sleeps 1 s later.
+  updateWatchTiming(session, clock, waiting, { type: 'buffering-start', atUtc: at(10_000) });
+  suspendWatchTiming(session, clock, waiting, 11_000);
+  // The stream recovers while asleep; the app wakes an hour later and runs 10 s more.
+  updateWatchTiming(session, clock, waiting, { type: 'playing', atUtc: at(20_000), streamMode: 'direct', startupLatencyMs: 0 });
+  resumeWatchTiming(clock, waiting, 3_600_000);
+  const end = 3_610_000;
+  updateWatchTiming(session, clock, waiting, { type: 'paused', atUtc: at(end) });
+  const watched = clock.elapsedAt(end);
+  const buffering = session.bufferingDurationMs || 0;
+  assert.equal(watched, 20_000);
+  assert.equal(buffering, 1_000);
+  // 21 s awake: watching and buffering never overlap.
+  assert.equal(watched + buffering, 21_000);
+  assert.equal(session.stallCount, 1);
+});
+

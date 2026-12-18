@@ -28,8 +28,7 @@ test('switches saved playlists with independent guides, caches and favorites', a
     const page = await app.firstWindow();
     await page.getByRole('button', { name: 'Add playlist' }).waitFor();
     await app.evaluate(({ ipcMain }, responseTexts) => {
-      ipcMain.removeHandler('download-url-text');
-      ipcMain.handle('download-url-text', (_event, url) => {
+      process.getBuiltinModule('node:module').createRequire(`${process.cwd()}/package.json`)('./e2e/sourceStub.cjs').installSourceStub(ipcMain, url => {
         if (Object.hasOwn(responseTexts, url)) return responseTexts[url];
         throw new Error('Unknown fixture source.');
       });
@@ -42,7 +41,7 @@ test('switches saved playlists with independent guides, caches and favorites', a
     await page.reload();
 
     await page.getByRole('button', { name: 'Live TV', exact: true }).click();
-    await page.getByRole('button', { name: 'Add Alpha News to favorites', exact: true }).click({ timeout: 8000 });
+    await page.getByRole('button', { name: 'Add Alpha News to favourites', exact: true }).click({ timeout: 8000 });
     await page.getByRole('button', { name: 'TV Guide', exact: true }).click();
     const programme = page.locator('.tv-guide-program-title--current');
     await expect(programme).toHaveText('Alpha programme');
@@ -55,8 +54,8 @@ test('switches saved playlists with independent guides, caches and favorites', a
     await page.getByLabel('M3U playlist URL').fill(`${base}/beta.m3u`);
     await page.getByLabel('XMLTV EPG URL (optional)', { exact: true }).fill(`${base}/beta.xml`);
     await expect(page.getByLabel('M3U playlist URL', { exact: true })).toHaveAttribute('type', 'password');
-    await page.getByRole('button', { name: 'Synchronize now', exact: true }).click();
-    await expect(page.getByRole('button', { name: 'Add Beta News to favorites', exact: true })).toBeVisible();
+    await page.getByRole('button', { name: 'Synchronise now', exact: true }).click();
+    await expect(page.getByRole('button', { name: 'Add Beta News to favourites', exact: true })).toBeVisible();
     await page.getByRole('button', { name: 'TV Guide', exact: true }).click();
     await expect(programme).toHaveText('Beta programme');
     await expect(page.getByText('Alpha programme', { exact: true })).toHaveCount(0);
@@ -68,8 +67,7 @@ test('switches saved playlists with independent guides, caches and favorites', a
     expect(file).not.toContain(base);
 
     await app.evaluate(({ ipcMain }) => {
-      ipcMain.removeHandler('download-url-text');
-      ipcMain.handle('download-url-text', () => { throw new Error('Fixture is offline.'); });
+      process.getBuiltinModule('node:module').createRequire(`${process.cwd()}/package.json`)('./e2e/sourceStub.cjs').installSourceStub(ipcMain, () => { throw new Error('Fixture is offline.'); });
     });
     await page.reload();
     await page.getByRole('button', { name: 'TV Guide', exact: true }).click();
@@ -78,8 +76,8 @@ test('switches saved playlists with independent guides, caches and favorites', a
     await savedPlaylists.selectOption({ label: 'Alpha' });
     await page.getByRole('button', { name: 'Save changes', exact: true }).click();
     await expect(page.locator('.settings-save-bar')).toContainText('Settings saved.');
-    await page.getByRole('button', { name: 'Favorites', exact: true }).click();
-    await expect(page.getByRole('button', { name: 'Remove Alpha News from favorites', exact: true })).toBeVisible();
+    await page.getByRole('button', { name: 'Favourites', exact: true }).click();
+    await expect(page.getByRole('button', { name: 'Remove Alpha News from favourites', exact: true })).toBeVisible();
     await page.getByRole('button', { name: 'TV Guide', exact: true }).click();
     await expect(programme).toHaveText('Alpha programme');
   } finally {

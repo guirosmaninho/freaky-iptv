@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useI18n } from '../hooks/useI18n';
-import { normalizeSearchText } from '../services/searchText';
+import { plural } from '../services/plural';
+import { filterChannelsByQuery } from '../services/searchText';
 import type { Channel } from '../types';
 import './splitView.css';
 
@@ -13,32 +14,94 @@ interface SplitViewToolbarProps {
   onClose: () => void;
 }
 
-const MAX_SUGGESTIONS = 80;
+// Rendered options; the search narrows the rest. Every channel stays reachable.
+const MAX_OPTIONS = 100;
 
 export function SplitViewToolbar({ channels, secondChannel, secondAudio, onSelect, onSelectAudio, onClose }: SplitViewToolbarProps) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
+  const listId = useId();
+  const optionPrefix = useId();
   const [query, setQuery] = useState('');
-  const searchRef = useRef<HTMLInputElement>(null);
-  useEffect(() => { searchRef.current?.focus(); }, []);
+  const [open, setOpen] = useState(false);
+  const [active, setActive] = useState(0);
+  const inputRef = useRef<HTMLInputElement>(null);
+  useEffect(() => { inputRef.current?.focus(); }, []);
 
-  const search = normalizeSearchText(query.trim());
-  const matches: Channel[] = [];
-  for (const channel of channels) {
-    if (!search || normalizeSearchText(channel.name).includes(search)) matches.push(channel);
-    if (matches.length === MAX_SUGGESTIONS) break;
-  }
-  const foundMatches = matches.length > 0;
-  if (secondChannel && !matches.some(channel => channel.id === secondChannel.id)) matches.unshift(secondChannel);
+  const { matches, total } = useMemo(() => {
+    const found = filterChannelsByQuery(channels, query, undefined, { scope: 'split-view' }).channels;
+    return { matches: found.length > MAX_OPTIONS ? found.slice(0, MAX_OPTIONS) : found, total: found.length };
+  }, [channels, query]);
+
+  const activeIndex = Math.min(active, Math.max(0, matches.length - 1));
+  const expanded = open && matches.length > 0;
+
+  const choose = (channel: Channel) => {
+    onSelect(channel.id);
+    setQuery('');
+    setOpen(false);
+  };
 
   return (
     <div className="split-view-toolbar" role="group" aria-label={t('Watch two channels')}>
       <div className="split-view-source-controls">
-        <input ref={searchRef} type="search" value={query} onChange={event => setQuery(event.target.value)}
-          aria-label={t('Search for a second channel')} placeholder={t('Search for a second channel')} />
-        <select aria-label={t('Second channel')} value={secondChannel?.id ?? ''} onChange={event => onSelect(event.target.value)}>
-          <option value="">{t(foundMatches || !query ? 'Select second channel' : 'No matching channels')}</option>
-          {matches.map(channel => <option key={channel.id} value={channel.id}>{channel.name}</option>)}
-        </select>
+        <div className="split-view-combobox">
+          <input ref={inputRef} type="text" role="combobox" value={query}
+            aria-label={t('Second channel')}
+            aria-autocomplete="list"
+            aria-expanded={expanded}
+            aria-controls={listId}
+            aria-activedescendant={expanded ? `${optionPrefix}-${activeIndex}` : undefined}
+            placeholder={secondChannel?.name ?? t('Search for a second channel')}
+            onFocus={() => setOpen(true)}
+            onBlur={event => {
+              if (!event.currentTarget.parentElement?.contains(event.relatedTarget)) setOpen(false);
+            }}
+            onChange={event => {
+              setQuery(event.target.value);
+              setActive(0);
+              setOpen(true);
+            }}
+            onKeyDown={event => {
+              if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+                event.preventDefault();
+                if (!expanded) return setOpen(true);
+                const step = event.key === 'ArrowDown' ? 1 : -1;
+                setActive((activeIndex + step + matches.length) % matches.length);
+              } else if (event.key === 'Enter' && expanded) {
+                event.preventDefault();
+                choose(matches[activeIndex]);
+              } else if (event.key === 'Escape' && expanded) {
+                event.preventDefault();
+                event.stopPropagation();
+                setOpen(false);
+              }
+            }} />
+          <div className="split-view-options" hidden={!expanded}>
+            <ul id={listId} role="listbox" aria-label={t('Second channel')}>
+              {matches.map((channel, index) => (
+                <li key={channel.id} id={`${optionPrefix}-${index}`} role="option"
+                  aria-selected={channel.id === secondChannel?.id}
+                  className={index === activeIndex ? 'split-view-option split-view-option--active' : 'split-view-option'}
+                  onPointerDown={event => event.preventDefault()}
+                  onPointerMove={() => setActive(index)}
+                  onClick={() => choose(channel)}>
+                  {channel.name}
+                </li>
+              ))}
+            </ul>
+            {total > matches.length && (
+              <p className="split-view-options-more">
+                {plural(locale, total, {
+                  one: t('Showing {shown} of {count} channel.', { shown: matches.length.toLocaleString(locale) }),
+                  other: t('Showing {shown} of {count} channels.', { shown: matches.length.toLocaleString(locale) })
+                })}
+              </p>
+            )}
+          </div>
+        </div>
+        <span className="split-view-result" role="status">
+          {open && query.trim() && total === 0 ? t('No matching channels') : ''}
+        </span>
       </div>
       <div className="split-view-actions">
         <div className="split-view-audio" role="group" aria-label={t('Playback audio')}>

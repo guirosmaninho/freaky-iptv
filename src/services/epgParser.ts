@@ -1,9 +1,14 @@
 import { SaxesParser } from 'saxes';
-import type { EpgGuide, EPGProgram, ParserIssue, Channel } from '../types';
+import type { EpgGuide, EPGProgram } from '../types';
+import { createIssueCollector } from './parserIssues';
 import { parseXmlTvDate } from './programmeTime';
 import { normalizeKey } from './utils';
+import { UNTITLED_PROGRAMME_TITLE, type EpgParseOptions } from './epgShared';
 
 export { parseXmlTvDate };
+
+export { UNTITLED_PROGRAMME_TITLE, displayProgrammeTitle, guideRetentionWindow } from './epgShared';
+export type { EpgParseOptions } from './epgShared';
 
 // Only http(s) icon URLs are kept: an untrusted XMLTV document must not be
 // able to smuggle javascript:/data: URLs into the renderer.
@@ -20,8 +25,9 @@ function sanitizeIconUrl(url: string): string {
 export { downloadAndParseEPG } from './epgDownload';
 
 /** Parse XMLTV once, without constructing a second in-memory XML document. */
-export function parseEPG(xmlText: string): EpgGuide {
-  const issues: ParserIssue[] = [];
+export function parseEPG(xmlText: string, options: EpgParseOptions = {}): EpgGuide {
+  const collector = createIssueCollector('XMLTV');
+  const issues = collector.sink;
   // Source identifiers are untrusted, including names such as __proto__.
   const displayNames: Record<string, string> = Object.create(null);
   const normalizedNames: Record<string, string> = Object.create(null);
@@ -71,13 +77,14 @@ export function parseEPG(xmlText: string): EpgGuide {
     }
     const programme: EPGProgram = {
       channelId,
-      title: fields.title?.trim() || 'Untitled programme',
+      title: fields.title?.trim() || UNTITLED_PROGRAMME_TITLE,
       subTitle: fields['sub-title']?.trim() || '',
       description: fields.desc?.trim() || '',
       category: fields.category?.trim() || '',
       iconUrl: sanitizeIconUrl(fields.icon?.trim() || ''),
-      startUtc: start, stopUtc: stop || '', rawStart, rawStop
-    };
+      // Raw XMLTV timestamps are not kept: only pre-v2 caches needed them.
+      startUtc: start, stopUtc: stop || ''
+    } as EPGProgram;
     (programsByChannel[channelId] ||= []).push(programme);
     if (!stop) {
       channelsWithMissingStops.add(channelId);
@@ -114,37 +121,32 @@ export function parseEPG(xmlText: string): EpgGuide {
   try { parser.write(xmlText).close(); }
   catch (error) { throw new Error(`XML parsing error: ${error instanceof Error ? error.message : 'invalid XMLTV document'}`, { cause: error }); }
 
+  const hasWindow = options.keepPastMs !== undefined || options.keepFutureMs !== undefined;
+  const nowMs = options.nowMs ?? Date.now();
+  // ISO strings from parseXmlTvDate sort chronologically, so compare strings.
+  const pastCutoff = options.keepPastMs !== undefined ? new Date(nowMs - Math.max(0, options.keepPastMs)).toISOString() : '';
+  const futureCutoff = options.keepFutureMs !== undefined ? new Date(nowMs + Math.max(0, options.keepFutureMs)).toISOString() : '';
   for (const [id, programs] of Object.entries(programsByChannel)) {
     programs.sort((a, b) => a.startUtc < b.startUtc ? -1 : a.startUtc > b.startUtc ? 1 : 0);
-    if (!channelsWithMissingStops.has(id)) continue;
-    // Infer only from a strictly later start on this channel, including unsorted feeds and simultaneous entries.
-    let nextStart = '';
-    for (let i = programs.length - 1; i >= 0; i--) {
-      const current = programs[i];
-      if (i + 1 < programs.length && programs[i + 1].startUtc > current.startUtc) nextStart = programs[i + 1].startUtc;
-      if (current.stopUtc) continue;
-      current.stopUtc = nextStart;
-      if (!nextStart) {
-        issues.push({ sourceType: 'XMLTV', lineNumber: missingStops.get(current)! + 1, message: 'Programme has no stop or later start on this channel.' });
+    if (channelsWithMissingStops.has(id)) {
+      // Infer only from a strictly later start on this channel, including unsorted feeds and simultaneous entries.
+      let nextStart = '';
+      for (let i = programs.length - 1; i >= 0; i--) {
+        const current = programs[i];
+        if (i + 1 < programs.length && programs[i + 1].startUtc > current.startUtc) nextStart = programs[i + 1].startUtc;
+        if (current.stopUtc) continue;
+        current.stopUtc = nextStart;
+        if (!nextStart) {
+          issues.push({ sourceType: 'XMLTV', lineNumber: missingStops.get(current)! + 1, message: 'Programme has no stop or later start on this channel.' });
+        }
       }
     }
-    programsByChannel[id] = programs.filter(programme => programme.stopUtc);
+    // Trim after stop inference so a dropped programme still bounds its predecessor.
+    if (!channelsWithMissingStops.has(id) && !hasWindow) continue;
+    const kept = programs.filter(programme => programme.stopUtc &&
+      (!pastCutoff || programme.stopUtc > pastCutoff) && (!futureCutoff || programme.startUtc <= futureCutoff));
+    if (kept.length || !hasWindow) programsByChannel[id] = kept;
+    else delete programsByChannel[id];
   }
-  return { programsByChannel, displayNames, normalizedNames, issues };
-}
-
-export function findProgramsForChannel(channel: Channel, guide: EpgGuide): EPGProgram[] {
-  // 1. Try to find by tvg-id
-  if (channel.tvgId && guide.programsByChannel[channel.tvgId]) {
-    return guide.programsByChannel[channel.tvgId];
-  }
-  
-  // 2. Try to find by normalized channel name
-  const normalized = normalizeKey(channel.name);
-  const guideChannelId = guide.normalizedNames[normalized];
-  if (guideChannelId && guide.programsByChannel[guideChannelId]) {
-    return guide.programsByChannel[guideChannelId];
-  }
-  
-  return [];
+  return { programsByChannel, displayNames, normalizedNames, issues: collector.finish() };
 }

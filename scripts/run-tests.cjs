@@ -3,11 +3,12 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const root = path.resolve(__dirname, '..');
-const dist = path.join(root, '.test-dist');
+// FREAKYIPTV_TEST_DIST lets parallel runs compile into separate directories.
+const dist = path.resolve(root, process.env.FREAKYIPTV_TEST_DIST || '.test-dist');
 
 const tsc = spawnSync(
   process.execPath,
-  [path.join(root, 'node_modules', 'typescript', 'bin', 'tsc'), '-p', 'tsconfig.test.json'],
+  [path.join(root, 'node_modules', 'typescript', 'bin', 'tsc'), '-p', 'tsconfig.test.json', '--outDir', dist],
   { cwd: root, stdio: 'inherit' }
 );
 

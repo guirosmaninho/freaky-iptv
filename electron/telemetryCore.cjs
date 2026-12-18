@@ -510,7 +510,7 @@ function createTelemetryController(options) {
 
   function savePendingCrashes(crashes) {
     if (!crashes.length) {
-      try { fs.rmSync(pendingCrashesFile, { force: true }); } catch {}
+      try { fs.rmSync(pendingCrashesFile, { force: true }); } catch { /* Retried on the next flush. */ }
       return;
     }
     writeJsonSafe(pendingCrashesFile, crashes.slice(-MAX_PENDING_CRASHES));

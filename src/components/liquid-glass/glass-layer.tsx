@@ -50,6 +50,8 @@ import {
   clamp,
   cohesionSoftness,
   getGlassEngine,
+  getGlassEngineGeneration,
+  subscribeGlassEngine,
   lerp,
   mixRgb,
   rgbCss,
@@ -281,6 +283,8 @@ const GROW = 24
  * toast), and the whole page can then be dragged sideways.
  */
 const GROW_WIDE = 128
+/** Live glass (over video) reads its backdrop at most this often: 20 Hz, not the display's refresh rate. */
+const LIVE_REPAINT_MS = 50
 
 /** The CSS the glass relies on. Rendered once per page by <GlassStyles /> (React 19 dedupes it). */
 export const GLASS_CSS = `
@@ -531,8 +535,14 @@ export function GlassLayer({
   // Tint, frost and optics are read on every frame: changing them redraws, never rebuilds.
   const tuneRef = useRef({ tint, blur, optics, restHeight })
   tuneRef.current = { tint, blur, optics, restHeight }
+  // `live` is read on every frame as well: turning it on or off wakes the engine instead of
+  // tearing down and rebuilding the glass (a HUD that shows and hides toggles it often).
+  const liveRef = useRef(live)
+  liveRef.current = live
+  // A lost WebGL context is replaced by a new engine: every glass registers with it again.
+  const engineGeneration = useSyncExternalStore(subscribeGlassEngine, getGlassEngineGeneration, getGlassEngineGeneration)
   const pokeRef = useRef<(() => void) | null>(null)
-  useEffect(() => pokeRef.current?.(), [droplet, tint, blur, optics, restHeight])
+  useEffect(() => pokeRef.current?.(), [droplet, tint, blur, optics, restHeight, live])
   // A pulse plays when the value changes, never for the one the glass was mounted with.
   const pulseRef = useRef<(() => void) | null>(null)
   const pulseHoldRef = useRef(pulseHold)
@@ -742,7 +752,7 @@ export function GlassLayer({
         view.grow = scale.x
         const fading = 1 - colorT > 0.004
         colorT = fading ? colorT + (1 - colorT) * Math.min(1, dt * 14) : 1
-        return a || b || c || d || e || greeting || nodding || nodDue || bend > 0 || fading || (clear && live && view.visible)
+        return a || b || c || d || e || greeting || nodding || nodDue || bend > 0 || fading || (clear && liveRef.current && view.visible)
       },
       lens: (refresh) => {
         if (refresh) {
@@ -978,7 +988,7 @@ export function GlassLayer({
           // What the rim of clear glass mirrors: the page around it. Tinted glass mirrors nothing.
           reflection: !clear ? undefined : {
             height: sh,
-            live,
+            live: liveRef.current,
             paint: (around, reach) => {
               const r = host.getBoundingClientRect()
               const box = { left: r.left + (r.width - w) / 2 - padX, top: r.top + (r.height - h) / 2 - padTop, width: w + 2 * padX + spare, height: h + padTop + padBottom }
@@ -1024,6 +1034,7 @@ export function GlassLayer({
                     scrollX === page.sx && scrollY === page.sy
                       ? touching.every((el) => page.painted.includes(el))
                       : page.rigid && !touching.length && !page.pins.some((b) => b.right > dx - padX && b.left < dx + w + padX && b.bottom > dy - padTop && b.top < dy + h + padBottom)
+                  const live = liveRef.current
                   const rides = !live && still && page.size === `${target.width}:${target.height}` && Math.abs(dx) < 0.05 && Math.abs(dy) < 0.05
                   // A picture taken with room to spare (`slack`) still holds the page behind glass that
                   // has moved or grown since, as long as all the glass reads lies inside it: the same
@@ -1051,13 +1062,13 @@ export function GlassLayer({
                     page.stale = true
                   }
                   // The page is re-painted when the glass moves over it, and at most every 120 ms otherwise.
-                  // `live` reads it again every frame at 60 Hz, and every second or third frame on a faster display.
+                  // `live` reads it again every LIVE_REPAINT_MS (20 Hz) whatever the display's refresh rate.
                   // Not while the page scrolls and the glass rides along (`carried`): nothing behind it
                   // changes then, and a picture every 120 ms of a scroll is a hitch every 120 ms on a
                   // phone. It takes one once the scroll has ended instead, for what the scroll brought in.
                   // (Glass inside its picture takes the next one where it comes to rest, or at once
                   // when the colour of the page itself has changed: a theme.)
-                  const aged = now - page.at > (live ? 12 : 120)
+                  const aged = now - page.at > (live ? LIVE_REPAINT_MS : 120)
                   const carried = rides && byScroll
                   const again = !!page.ctx && (page.stale || (holds ? recoloured : (moved && !rides) || (aged && !carried)))
                   clearTimeout(page.timer)
@@ -1296,7 +1307,7 @@ export function GlassLayer({
       nodRef.current = null
       unlit()
     }
-  }, [material, backdrop, live, roomX, roomY, fixedWidth, except, trigger, disabled, swell, pull])
+  }, [material, backdrop, roomX, roomY, fixedWidth, except, trigger, disabled, swell, pull, engineGeneration])
 
   return (
     <>

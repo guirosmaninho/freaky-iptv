@@ -2,6 +2,7 @@ import { getLocale, translate } from './i18n';
 import { localeDateFormatter } from './localeDateFormatter';
 import type { WatchSession } from '../types';
 import { getChannelBaseNamePreserveCase } from './utils';
+import { formatBytes, formatDuration, formatHourOfDay } from './localeFormat';
 
 export interface ChannelStatEntry {
   name: string;
@@ -48,6 +49,7 @@ export interface ComputedStats {
   peakDay: string;
   uniqueChannelsWatched: string;
   unmeasuredSessions: string;
+  unmeasuredSessionCount: number;
   unmeasuredWatchTime: string;
   topChannelsAllTime: ChannelStatEntry[];
   topChannelsLastMonth: ChannelStatEntry[];
@@ -127,40 +129,57 @@ const SESSION_DATE_TIME_FORMATTER = localeDateFormatter({
   year: 'numeric',
   hour: '2-digit',
   minute: '2-digit'
-}, 'en-GB');
+});
 
+type NormalizedCacheEntry = { mappings: Record<string, string> | undefined; value: NormalizedWatchSession | null };
+// History rows are immutable once appended, so each row is normalised once per
+// mapping set instead of on every review/statistics recomputation.
+const normalizedSessionCache = new WeakMap<WatchSession, NormalizedCacheEntry>();
+
+function normalizeStoredSession(session: WatchSession, qualityMappings?: Record<string, string>): NormalizedWatchSession | null {
+  const cached = normalizedSessionCache.get(session);
+  if (cached && cached.mappings === qualityMappings) return cached.value;
+  const legacy = session as LegacyWatchSession;
+  const value = normalizeSessionForStats({
+    sessionId: legacy.sessionId || legacy.SessionId || '',
+    channelId: legacy.channelId || legacy.ChannelId || '',
+    canonicalChannelId: legacy.canonicalChannelId || legacy.CanonicalChannelId || '',
+    channelName: legacy.channelName || legacy.ChannelName || '',
+    baseChannelName: legacy.baseChannelName || legacy.BaseChannelName || '',
+    channelGroup: legacy.channelGroup || legacy.ChannelGroup || '',
+    selectedAtUtc: legacy.selectedAtUtc || legacy.SelectedAtUtc || '',
+    playbackStartedAtUtc: legacy.playbackStartedAtUtc || legacy.PlaybackStartedAtUtc || '',
+    startTimeUtc: legacy.startTimeUtc || legacy.StartTimeUtc || '',
+    endTimeUtc: legacy.endTimeUtc || legacy.EndTimeUtc || '',
+    bytesConsumed: Number(legacy.bytesConsumed ?? legacy.BytesConsumed ?? 0),
+    bytesSource: legacy.bytesSource || legacy.BytesSource,
+    playingDurationMs: Number(legacy.playingDurationMs ?? legacy.PlayingDurationMs ?? 0),
+    bufferingDurationMs: Number(legacy.bufferingDurationMs ?? legacy.BufferingDurationMs ?? 0),
+    startupLatencyMs: Number(legacy.startupLatencyMs ?? legacy.StartupLatencyMs ?? 0),
+    stallCount: Number(legacy.stallCount ?? legacy.StallCount ?? 0),
+    stallDurationMs: Number(legacy.stallDurationMs ?? legacy.StallDurationMs ?? 0),
+    failureReason: legacy.failureReason || legacy.FailureReason || '',
+    streamMode: legacy.streamMode || legacy.StreamMode || '',
+    qualityLabel: legacy.qualityLabel || legacy.QualityLabel || ''
+  }, qualityMappings);
+  if (session && typeof session === 'object') normalizedSessionCache.set(session, { mappings: qualityMappings, value });
+  return value;
+}
+
+/**
+ * Normalise stored history rows for statistics. Returned rows may be shared
+ * between calls and must be treated as read-only.
+ */
 export function normalizeWatchSessions(
   sessions: WatchSession[],
   qualityMappings?: Record<string, string>
 ): NormalizedWatchSession[] {
-  return sessions
-    .map((session): WatchSession => {
-      const legacy = session as LegacyWatchSession;
-      return {
-        sessionId: legacy.sessionId || legacy.SessionId || '',
-        channelId: legacy.channelId || legacy.ChannelId || '',
-        canonicalChannelId: legacy.canonicalChannelId || legacy.CanonicalChannelId || '',
-        channelName: legacy.channelName || legacy.ChannelName || '',
-        baseChannelName: legacy.baseChannelName || legacy.BaseChannelName || '',
-        channelGroup: legacy.channelGroup || legacy.ChannelGroup || '',
-        selectedAtUtc: legacy.selectedAtUtc || legacy.SelectedAtUtc || '',
-        playbackStartedAtUtc: legacy.playbackStartedAtUtc || legacy.PlaybackStartedAtUtc || '',
-        startTimeUtc: legacy.startTimeUtc || legacy.StartTimeUtc || '',
-        endTimeUtc: legacy.endTimeUtc || legacy.EndTimeUtc || '',
-        bytesConsumed: Number(legacy.bytesConsumed ?? legacy.BytesConsumed ?? 0),
-        bytesSource: legacy.bytesSource || legacy.BytesSource,
-        playingDurationMs: Number(legacy.playingDurationMs ?? legacy.PlayingDurationMs ?? 0),
-        bufferingDurationMs: Number(legacy.bufferingDurationMs ?? legacy.BufferingDurationMs ?? 0),
-        startupLatencyMs: Number(legacy.startupLatencyMs ?? legacy.StartupLatencyMs ?? 0),
-        stallCount: Number(legacy.stallCount ?? legacy.StallCount ?? 0),
-        stallDurationMs: Number(legacy.stallDurationMs ?? legacy.StallDurationMs ?? 0),
-        failureReason: legacy.failureReason || legacy.FailureReason || '',
-        streamMode: legacy.streamMode || legacy.StreamMode || '',
-        qualityLabel: legacy.qualityLabel || legacy.QualityLabel || ''
-      };
-    })
-    .map(session => normalizeSessionForStats(session, qualityMappings))
-    .filter((session): session is NormalizedWatchSession => session !== null);
+  const result: NormalizedWatchSession[] = [];
+  for (const session of sessions) {
+    const normalized = normalizeStoredSession(session, qualityMappings);
+    if (normalized) result.push(normalized);
+  }
+  return result;
 }
 
 export function computeStats(sessions: WatchSession[], options: ComputeStatsOptions = {}): ComputedStats {
@@ -210,6 +229,7 @@ export function computeStats(sessions: WatchSession[], options: ComputeStatsOpti
       peakDay: '-',
       uniqueChannelsWatched: '0',
       unmeasuredSessions: '0',
+      unmeasuredSessionCount: 0,
       unmeasuredWatchTime: '0m',
       topChannelsAllTime: [],
       topChannelsLastMonth: [],
@@ -297,6 +317,7 @@ export function computeStats(sessions: WatchSession[], options: ComputeStatsOpti
     peakDay: topDay,
     uniqueChannelsWatched: uniqueChannels.size.toLocaleString(getLocale()),
     unmeasuredSessions: unmeasuredSessionCount.toLocaleString(getLocale()),
+    unmeasuredSessionCount,
     unmeasuredWatchTime: formatDuration(unmeasuredDurationMs),
     topChannelsAllTime: buildTopChannels(validSessions, 10),
     topChannelsLastMonth: buildTopChannels(validSessions, 10, startOfCurrentMonthMs),
@@ -413,9 +434,7 @@ function buildHourBars(sessions: NormalizedWatchSession[]): HourBar[] {
 
   return Array.from({ length: 24 }, (_, hour) => {
     const ms = byHour[hour];
-    const label = getLocale() === 'pt-PT'
-      ? `${String(hour).padStart(2, '0')}:00`
-      : `${hour % 12 || 12} ${hour < 12 ? 'AM' : 'PM'}`;
+    const label = formatHourOfDay(hour);
     return {
       hour,
       label,
@@ -620,36 +639,7 @@ export function toLocalDateKey(date: Date): string {
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
 }
 
-export function formatDuration(ms: number): string {
-  const totalSeconds = ms / 1000;
-  const totalMinutes = totalSeconds / 60;
-  const totalHours = totalMinutes / 60;
-
-  if (totalHours >= 1) {
-    const hours = Math.floor(totalHours);
-    const minutes = Math.floor(totalMinutes % 60);
-    return `${hours}h ${minutes}m`;
-  }
-
-  if (totalMinutes >= 1) {
-    return `${Math.floor(totalMinutes)}m`;
-  }
-
-  return `${Math.floor(totalSeconds)}s`;
-}
-
-export function formatBytes(bytes: number): string {
-  if (bytes <= 0) return '0 MB';
-  const format = (value: number, digits: number) => value.toLocaleString(getLocale(), {
-    minimumFractionDigits: digits, maximumFractionDigits: digits
-  });
-  const gb = bytes / (1024 * 1024 * 1024);
-  if (gb >= 1.0) return `${format(gb, 2)} GB`;
-  const mb = bytes / (1024 * 1024);
-  if (mb >= 1.0) return `${format(mb, 1)} MB`;
-  const kb = bytes / 1024;
-  return `${format(kb, 0)} KB`;
-}
+export { formatBytes, formatDuration };
 
 function formatSessionDateTime(value: string): string {
   const date = new Date(value);

@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
+const { pruneLibVlcPlugins } = require('./libvlc-plugins.cjs');
 
 const architecture = process.argv[2];
 const targets = {
@@ -53,21 +54,19 @@ try {
   // LibVLC locates plugins relative to its library: lib/vlc/plugins.
   const plugins = path.join(destination, 'vlc', 'plugins');
   fs.cpSync(path.join(source, 'plugins'), plugins, { recursive: true, preserveTimestamps: true, verbatimSymlinks: true });
-  // The helper is headless. These VLC desktop plugins require GUI frameworks
-  // that are not part of the compatibility runtime; its relocated cache is stale.
-  for (const filename of ['plugins.dat', 'libmacosx_plugin.dylib', 'libosx_notifications_plugin.dylib']) {
-    fs.rmSync(path.join(plugins, filename), { force: true });
-  }
+  // Ship only the headless helper's pipeline (scripts/libvlc-plugins.cjs). This
+  // also drops the relocated plugins.dat cache, GUI modules and GPL-only codecs.
+  const { kept, removed } = pruneLibVlcPlugins(plugins);
   // Remove the Intel-only NuGet runtime if an older publish left it behind.
   fs.rmSync(path.join(output, 'libvlc.dylib'), { force: true });
-  fs.writeFileSync(path.join(output, 'vlc', 'runtime.json'), `${JSON.stringify({ version, architecture, source: filename, sha256: target.sha256 }, null, 2)}\n`);
+  fs.writeFileSync(path.join(output, 'vlc', 'runtime.json'), `${JSON.stringify({ version, architecture, source: filename, sha256: target.sha256, plugins: kept }, null, 2)}\n`);
   const expected = architecture === 'arm64' ? /arm64/ : /x86_64/;
   for (const name of ['libvlc.dylib', 'libvlccore.dylib']) {
     const library = path.join(destination, name);
     assert.ok(fs.realpathSync(library).startsWith(`${fs.realpathSync(destination)}${path.sep}`), `Library link escapes the runtime: ${name}`);
     assert.match(run('file', ['-bL', library]), expected, `Wrong architecture for ${name}`);
   }
-  console.log(`Prepared official LibVLC ${version} runtime for macOS ${architecture}.`);
+  console.log(`Prepared official LibVLC ${version} runtime for macOS ${architecture}: ${kept.length} plugins kept, ${removed.length} files removed.`);
 } finally {
   if (mounted) run('hdiutil', ['detach', mount]);
   fs.rmSync(mount, { recursive: true, force: true });

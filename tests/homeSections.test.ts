@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { frequentlyWatched, homeLayout, loadHomeLayout, moveSection, saveHomeLayout, upcomingProgrammes } from '../src/services/homeSections';
+import { frequentlyWatched, homeLayout, liveNowChannels, loadHomeLayout, moveSection, saveHomeLayout, upcomingProgrammes } from '../src/services/homeSections';
 import { clearResumePositions, pruneResumePositions, readResumePositions, recordingPosition, resolveResumePositions,
   saveArchivePosition, saveRecordingPosition, updateRecordingIdentity } from '../src/services/resume';
 import { createChannelEpgReader } from '../src/services/epgSchedule';
@@ -120,4 +120,30 @@ test('resume entries observe retention limits and tolerate unavailable or corrup
   assert.deepEqual(readResumePositions(), []);
   Reflect.deleteProperty(globalThis, 'window');
   assert.doesNotThrow(() => saveRecordingPosition(entry, 3, 10));
+});
+
+test('live now excludes favourites and prefers recently viewed channels', () => {
+  const lineup = Array.from({ length: 10 }, (_, index) => ({ ...channel, id: `source:live-${index}` }));
+  const favorites = [lineup[0], lineup[1]];
+  const recent = [lineup[7], lineup[0]];
+  const live = liveNowChannels(lineup, favorites, recent, item => item.id !== 'source:live-3');
+  assert.deepEqual(live.map(item => item.id), ['source:live-7', 'source:live-2', 'source:live-4', 'source:live-5', 'source:live-6', 'source:live-8']);
+  assert.equal(live.some(item => favorites.includes(item)), false);
+});
+
+test('upcoming programmes read favourites, recents and reminders first and stop scanning when full', () => {
+  const lineup = Array.from({ length: 500 }, (_, index) => ({ ...channel, id: `source:many-${index}` }));
+  const reads = new Set<string>();
+  const read = (item: Channel) => {
+    reads.add(item.id);
+    return { upcoming: [programme(item.id === 'source:many-400' ? 50 : 10)] };
+  };
+  const favorites = [lineup[400]];
+  const recent = [lineup[450]];
+  const result = upcomingProgrammes(lineup, favorites, [], new Map(), now, read, recent);
+  assert.deepEqual(result.next.map(item => item.channel.id), ['source:many-400']);
+  assert.equal(result.soon.length, 6);
+  assert.equal(result.soon[0].channel.id, 'source:many-450');
+  assert.ok(reads.has('source:many-450'));
+  assert.ok(reads.size <= 8, `read ${reads.size} channels`);
 });

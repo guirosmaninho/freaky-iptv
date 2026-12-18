@@ -19,16 +19,6 @@ export const loadMpegTsModule = () => {
   return mpegTsModulePromise;
 };
 
-export const isHlsStreamUrl = (url: string) => {
-  const lower = url.toLowerCase();
-  return lower.includes('.m3u8') || lower.includes('m3u8');
-};
-
-export const isDirectMediaFileUrl = (url: string) => {
-  const lower = url.toLowerCase().split('?')[0];
-  return lower.endsWith('.mp4') || lower.endsWith('.webm') || lower.endsWith('.m4v') || lower.endsWith('.mov');
-};
-
 export const bufferedSecondsAhead = ({ buffered, currentTime }: HTMLVideoElement) => {
   for (let index = 0; index < buffered.length; index++) {
     const end = buffered.end(index);
@@ -61,6 +51,21 @@ export function jumpBufferGaps(video: HTMLVideoElement) {
       video.currentTime = start + 0.2;
       return;
     }
+  }
+}
+
+export type PlayMediaResult = 'playing' | 'blocked' | 'aborted' | 'failed';
+
+// Shared by the primary and secondary players: autoplay may be refused until
+// the user interacts, and a superseded load aborts the pending play request.
+export async function playMedia(video: HTMLVideoElement): Promise<PlayMediaResult> {
+  try {
+    await video.play();
+    return 'playing';
+  } catch (error) {
+    if (error instanceof DOMException && error.name === 'NotAllowedError') return 'blocked';
+    if (error instanceof DOMException && error.name === 'AbortError') return 'aborted';
+    return 'failed';
   }
 }
 

@@ -1,4 +1,5 @@
 import { useI18n } from '../hooks/useI18n';
+import { plural } from '../services/plural';
 import { formatBytes, formatDuration } from '../services/statsCalculator';
 import type { summarizePlayback } from '../services/playbackQuality';
 import './playbackStatistics.css';
@@ -11,13 +12,13 @@ interface PlaybackStatisticsProps {
 export function PlaybackStatistics({ quality, names }: PlaybackStatisticsProps) {
   const { t, locale } = useI18n();
   const { attempts, successes, startupMs, bufferingMs, bestEngine, mostWatchedQuality, bytesPerHour, topFailures } = quality;
-  const seconds = (ms: number) => (ms / 1000).toLocaleString(locale, { maximumFractionDigits: 2 }) + ' s';
+  const seconds = (ms: number) => new Intl.NumberFormat(locale, { style: 'unit', unit: 'second', unitDisplay: 'narrow', maximumFractionDigits: 2 }).format(ms / 1000);
   const percent = (ratio: number) => ratio.toLocaleString(locale, { style: 'percent', maximumFractionDigits: 1 });
   return (
     <section className="stats-panel stats-quality" aria-labelledby="stats-quality-title">
       <div className="stats-panel-header">
         <h3 id="stats-quality-title">{t('Playback quality')}</h3>
-        <span>{attempts === 1 ? t('1 playback attempt') : t('{count} playback attempts', { count: attempts.toLocaleString(locale) })}</span>
+        <span>{plural(locale, attempts, { one: t('{count} playback attempt'), other: t('{count} playback attempts') })}</span>
       </div>
       {attempts > 0 ? (
         <dl>

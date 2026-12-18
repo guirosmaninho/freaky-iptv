@@ -44,8 +44,8 @@ export interface EPGProgram {
   iconUrl: string;
   startUtc: string; // ISO String
   stopUtc: string;  // ISO String
-  rawStart: string;
-  rawStop: string;
+  rawStart?: string;
+  rawStop?: string;
 }
 
 export interface EpgGuide {
@@ -207,7 +207,28 @@ export interface AppSettings extends Partial<PlaybackOptions> {
   telemetryConsent?: TelemetryConsent;
   telemetryEnabled?: boolean;
   crashReportsEnabled?: boolean;
+  /** Disables liquid glass and backdrop blur. */
+  reduceVisualEffects?: boolean;
+  /** Keys are `${playlistId}\n${groupTitle}`; at most 2000 items of 600 characters. */
+  hiddenGroupKeys?: string[];
+  /**
+   * Stable channel restriction keys: `${playlistId}\n` + `tvg:<id>`, `name:<normalised>` or
+   * `sha:<hash>` (never the stream URL); at most 20000 items of up to 1024 characters.
+   */
+  hiddenChannelIds?: string[];
+  /** User group order, same key format as hiddenGroupKeys; at most 2000 items. */
+  groupOrder?: string[];
+  videoFit?: VideoFit;
+  /** Read-only: derived by the host from the stored PIN hash. Ignored on save. */
+  readonly parentalLockEnabled?: boolean;
+  /** Read-only: the stored PIN record exists but cannot be read. The lock stays
+   *  on (parentalLockEnabled is true) until a new PIN is set without the old one. */
+  readonly parentalLockDamaged?: boolean;
+  /** Host-owned save counter. Ignored on save. */
+  readonly settingsRevision?: number;
 }
+
+export type VideoFit = 'contain' | 'cover' | 'fill';
 
 export type ReviewKind = 'weekly' | 'monthly' | 'annual';
 
@@ -303,10 +324,13 @@ export interface PlaybackFailure {
 export interface RecordingState {
   status: 'idle' | 'recording' | 'finalizing' | 'completed' | 'failed';
   mode: RecordingMode | null;
-  path: string | null;
+  /** Never sent by the host; kept optional for existing renderer state. */
+  path?: string | null;
   startedAtUtc: string | null;
   bytes: number;
   error: string | null;
+  /** True while a recording waits for the source to send data again. */
+  reconnecting?: boolean;
 }
 
 export interface RecordingResult {
@@ -338,9 +362,10 @@ export interface BackupResult {
 }
 
 export interface MigrationStatus {
-  status: 'migrated' | 'already-current' | 'no-legacy-data';
+  status: 'migrated' | 'already-current' | 'no-legacy-data' | 'test-isolated' | 'not-applicable';
+  migrated?: boolean;
   copied: string[];
-  markerPath: string;
+  markerPath?: string;
 }
 
 export interface CacheSnapshot {
@@ -389,7 +414,12 @@ export type PlaybackSessionEvent =
       streamMode: string;
     }
   | {
-      type: 'buffering-start' | 'stalled' | 'paused' | 'ended';
+      type: 'stalled';
+      continuation?: boolean;
+      atUtc: string;
+    }
+  | {
+      type: 'buffering-start' | 'paused' | 'ended';
       atUtc: string;
     }
   | {
@@ -425,30 +455,53 @@ export interface StorageInfo {
   cacheUpdatedAtUtc: string;
   historyUpdatedAtUtc: string;
   databaseBytes?: number;
-  databaseHealth?: { healthy: boolean; databaseBytes: number } | null;
   recoveryNotice?: { message: string; quarantinedPath?: string } | null;
   migrationStatus: MigrationStatus;
 }
 
-export type AppErrorAction = 'retry' | 'open-settings' | 'copy-diagnostics' | 'switch-engine' | 'choose-folder' | 'refresh-sources';
-
-export interface AppError {
-  code: string;
-  message: string;
-  severity: 'warning' | 'error';
-  actions: AppErrorAction[];
-  diagnosticId?: string;
+export interface StorageHealth {
+  healthy: boolean;
+  databaseBytes: number;
+  recoveryNotice?: string | null;
 }
 
-export interface SettingsEnvelope {
-  revision: number;
-  settings: AppSettings;
-  recoveryNotices: string[];
+export type LocalSourceKind = 'playlist' | 'guide';
+
+export interface LocalSourceResult {
+  ok: boolean;
+  url?: string;
+  name?: string;
+  canceled?: boolean;
+  error?: string;
+}
+
+export type SourceDownloadErrorCode = 'too-large' | 'timeout' | 'unauthorized' | 'forbidden' | 'not-found' | 'http' | 'network' | 'invalid';
+
+export type SourceDownloadResult =
+  | { ok: true; notModified: false; text: string; etag?: string; lastModified?: string }
+  | { ok: true; notModified: true }
+  | { ok: false; code: SourceDownloadErrorCode };
+
+export type PowerState = 'suspend' | 'resume';
+
+export interface ParentalPinResult {
+  ok: boolean;
+  error?: 'invalid-current' | 'invalid-format' | 'locked';
+  /** The stored PIN cannot be read: only setting a new PIN (without currentPin) is accepted. */
+  damaged?: boolean;
+}
+
+export interface ParentalPinVerifyResult {
+  ok: boolean;
+  lockedForMs?: number;
+  /** The stored PIN cannot be read; verification always fails until a new PIN is set. */
+  damaged?: boolean;
 }
 
 export type SettingsPatch = Partial<Pick<AppSettings,
   'volume' | 'appearance' | 'language' | 'liveTimeshiftEnabled' | 'discordRpcEnabled' | 'discordShowChannel' |
-  'discordShowProgram' | 'discordShowArtwork' | 'telemetryConsent' | 'telemetryEnabled' | 'crashReportsEnabled'>>;
+  'discordShowProgram' | 'discordShowArtwork' | 'telemetryConsent' | 'telemetryEnabled' | 'crashReportsEnabled' |
+  'reduceVisualEffects' | 'videoFit' | 'hiddenGroupKeys' | 'hiddenChannelIds' | 'groupOrder'>>;
 
 export interface Reminder {
   id: string;
@@ -465,31 +518,6 @@ export interface RecordingEntry {
   bytes: number;
   modifiedAtUtc: string;
   status: 'ready' | 'missing' | 'failed';
-}
-
-export interface VideoPresentationSettings {
-  fit: 'auto' | 'contain' | 'cover' | '4:3' | '16:9' | '21:9';
-  zoom: number;
-  deinterlace: 'auto' | 'off' | 'bwdif';
-  hdr: 'auto' | 'tone-map-sdr';
-}
-
-export interface VideoCapabilityMatrix {
-  deinterlace: boolean;
-  hdrToneMap: boolean;
-}
-
-export interface CastDevice {
-  id: string;
-  name: string;
-  protocol: 'airplay' | 'google-cast' | 'dlna';
-  capabilities: string[];
-}
-
-export interface CastSessionState {
-  status: 'idle' | 'discovering' | 'connecting' | 'playing' | 'error';
-  deviceId?: string;
-  error?: string;
 }
 
 export type UpdateStatus = 'idle' | 'unsupported' | 'checking' | 'up-to-date' | 'available' | 'downloading' | 'downloaded' | 'installing' | 'error';
@@ -512,7 +540,22 @@ declare global {
       patchSettings: (patch: SettingsPatch) => Promise<{ ok: boolean; settings?: AppSettings; revision?: number; error?: string }>;
       loadCache: (playlistId?: string) => Promise<CacheSnapshot | null>;
       saveCache: (snapshot: CacheSnapshot, playlistId?: string) => Promise<boolean>;
+      /** UTF-8 JSON of a CacheSnapshot. An omitted id means the active playlist.
+       *  Resolves null only when no cache exists; rejects when a saved cache cannot be read. */
+      loadCacheBytes: (playlistId?: string) => Promise<Uint8Array | null>;
+      /** The buffer is transferred to the data worker. */
+      saveCacheBytes: (bytes: Uint8Array, playlistId?: string) => Promise<boolean>;
       loadHistory: () => Promise<WatchSession[]>;
+      pruneHistory: (beforeUtcIso: string) => Promise<boolean>;
+      getStorageHealth: () => Promise<StorageHealth>;
+      /** Without currentPin, a new PIN is accepted only when the stored PIN is damaged. */
+      setParentalPin: (request: { currentPin?: string; newPin: string | null }) => Promise<ParentalPinResult>;
+      verifyParentalPin: (pin: string) => Promise<ParentalPinVerifyResult>;
+      selectLocalSource: (kind: LocalSourceKind) => Promise<LocalSourceResult>;
+      approveDroppedSource: (file: File, kind: LocalSourceKind) => Promise<LocalSourceResult>;
+      downloadSourceText: (url: string, validators?: { etag?: string; lastModified?: string }) => Promise<SourceDownloadResult>;
+      setAlwaysOnTop: (enabled: boolean) => Promise<boolean>;
+      onPowerStateChange: (callback: (state: PowerState) => void) => () => void;
       saveHistory: (sessions: WatchSession[]) => Promise<boolean>;
       appendHistory: (session: WatchSession) => Promise<boolean>;
       getStorageInfo: () => Promise<StorageInfo>;
@@ -528,14 +571,11 @@ declare global {
       checkForUpdates: () => Promise<UpdateCheckResult>;
       downloadUpdate: () => Promise<UpdateCheckResult>;
       installUpdate: () => Promise<UpdateCheckResult>;
-      openReleasePage: () => Promise<boolean>;
       getPendingInstalledRelease: () => Promise<string | null>;
       getInstalledReleaseNotes: () => Promise<string | null>;
       acknowledgeInstalledRelease: () => Promise<void>;
       openInstalledReleasePage: () => Promise<boolean>;
       onUpdateStatus: (callback: (state: UpdateCheckResult) => void) => () => void;
-      getDataDirectory: () => Promise<string>;
-      openDataDirectory: () => Promise<{ ok: boolean; path?: string; error?: string }>;
       openExternalUrl: (url: string) => Promise<boolean>;
       exportBackup: (password: string) => Promise<BackupResult>;
       importBackup: (password: string) => Promise<BackupResult>;

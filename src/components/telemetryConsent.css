@@ -1,0 +1,5 @@
+/* The consent prompt is a native modal <dialog>; ::backdrop replaces the old wrapper. */
+dialog.telemetry-modal { margin: auto; max-width: calc(100vw - 48px); }
+dialog.telemetry-modal:not([open]) { display: none; }
+dialog.telemetry-modal::backdrop { background: rgba(0, 0, 0, 0.72); }
+:root[data-theme="light"] dialog.telemetry-modal::backdrop { background: rgba(16, 18, 24, 0.42); }

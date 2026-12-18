@@ -1,4 +1,7 @@
 README.md
 compose.yaml
 .DS_Store
+**/.DS_Store
 telemetry-server/data/
+# Full-size screenshots are only kept for the repository README; the site serves WebP/AVIF.
+assets/app-previews/*.png

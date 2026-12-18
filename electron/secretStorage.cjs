@@ -8,31 +8,40 @@ function decodeBase64(value) {
   return bytes;
 }
 
-function createSecretStorage({ safeStorage, platform, unprotectDpapi, decryptLegacyAes }) {
-  function requireOsStorage() {
-    if (!['darwin', 'win32'].includes(platform) || !safeStorage.isEncryptionAvailable()) {
+/**
+ * Electron 45 deprecates the synchronous safeStorage API (removed in 46).
+ * Values written by encryptString remain readable through decryptStringAsync,
+ * so the stored `v2:safeStorage:` format is unchanged.
+ */
+function createSecretStorage({ safeStorage, platform, unprotectDpapi, decryptLegacyAes, onShouldReEncrypt = () => {} }) {
+  async function requireOsStorage() {
+    if (!['darwin', 'win32'].includes(platform) || !(await safeStorage.isAsyncEncryptionAvailable())) {
       throw new Error('OS credential storage is unavailable.');
     }
   }
 
-  function encrypt(value) {
+  async function encrypt(value) {
     if (value === '') return '';
     try {
-      requireOsStorage();
       if (typeof value !== 'string') throw new TypeError();
-      return CURRENT_PREFIX + safeStorage.encryptString(value).toString('base64');
+      await requireOsStorage();
+      return CURRENT_PREFIX + Buffer.from(await safeStorage.encryptStringAsync(value)).toString('base64');
     } catch {
       throw new Error('Could not protect credentials using OS credential storage.');
     }
   }
 
-  function decrypt(value) {
+  async function decrypt(value) {
     if (value === '') return '';
     try {
+      if (typeof value !== 'string') throw new TypeError();
       if (value.startsWith(CURRENT_PREFIX) || value.startsWith(PREVIOUS_PREFIX)) {
         const prefix = value.startsWith(CURRENT_PREFIX) ? CURRENT_PREFIX : PREVIOUS_PREFIX;
-        requireOsStorage();
-        return safeStorage.decryptString(decodeBase64(value.slice(prefix.length)));
+        await requireOsStorage();
+        const { result, shouldReEncrypt } = await safeStorage.decryptStringAsync(decodeBase64(value.slice(prefix.length)));
+        if (typeof result !== 'string') throw new Error();
+        if (shouldReEncrypt) onShouldReEncrypt();
+        return result;
       }
       // Early settings files stored source URLs as plain text.
       if (/^https?:\/\//i.test(value)) return value;
@@ -40,14 +49,14 @@ function createSecretStorage({ safeStorage, platform, unprotectDpapi, decryptLeg
       if (value.startsWith('fallback:')) return decryptLegacyAes(value);
       const blob = value.startsWith('v1:dpapi:') ? value.slice('v1:dpapi:'.length) : value;
       decodeBase64(blob);
-      return unprotectDpapi(blob);
+      return await unprotectDpapi(blob);
     } catch {
       // Exceptions from OS providers and subprocesses can include their inputs.
       throw new Error('Could not read protected credentials for this OS account.');
     }
   }
 
-  function migrateSettings(data) {
+  async function migrateSettings(data) {
     // Migrate only known secret fields, including old aliases and inactive profiles.
     // Keep unknown settings and the settings revision intact across an upgrade.
     const records = [data, ...(Array.isArray(data.Playlists) ? data.Playlists : [])]
@@ -58,9 +67,9 @@ function createSecretStorage({ safeStorage, platform, unprotectDpapi, decryptLeg
 
     const replacements = new Map();
     for (const value of values) {
-      const plaintext = decrypt(value);
+      const plaintext = await decrypt(value);
       if (!plaintext) throw new Error('Could not migrate protected credentials.');
-      if (!value.startsWith(CURRENT_PREFIX)) replacements.set(value, encrypt(plaintext));
+      if (!value.startsWith(CURRENT_PREFIX)) replacements.set(value, await encrypt(plaintext));
     }
     function migrateRecord(record) {
       if (!record || typeof record !== 'object') return record;
@@ -78,4 +87,4 @@ function createSecretStorage({ safeStorage, platform, unprotectDpapi, decryptLeg
   return { encrypt, decrypt, migrateSettings };
 }
 
-module.exports = { createSecretStorage };
+module.exports = { CURRENT_PREFIX, createSecretStorage };

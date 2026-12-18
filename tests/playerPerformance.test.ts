@@ -4,10 +4,16 @@ import { join } from 'node:path';
 import test from 'node:test';
 
 const readProjectFile = (fileName: string) => readFileSync(join(process.cwd(), fileName), 'utf8');
+// The player's leaf hooks live next to it; read them together with the component.
+const readPlayerSources = () => [
+  'src/components/VideoPlayer.tsx',
+  'src/hooks/usePlayerNativeFullscreen.ts',
+  'src/hooks/usePlayerPlaybackStats.ts'
+].map(readProjectFile).join('\n');
 
 test('keeps player presentation state local and settles fullscreen from the native event', () => {
   const appSource = readProjectFile('src/App.tsx');
-  const playerSource = readProjectFile('src/components/VideoPlayer.tsx');
+  const playerSource = readPlayerSources();
 
   assert.doesNotMatch(appSource, /isPlayerExpanded/);
   assert.match(playerSource, /collapseRequest: number/);
@@ -45,29 +51,27 @@ test('does not fight the decoder with gap seeks during startup or display change
 });
 
 test('keeps full history rewrites and analytics out of the zapping path', () => {
-  const appSource = readProjectFile('src/App.tsx').replace(/\r\n/g, '\n');
+  const sessionSource = readProjectFile('src/hooks/useWatchSession.ts').replace(/\r\n/g, '\n');
   const preloadSource = readProjectFile('preload.cjs');
   const mainSource = readProjectFile('main.cjs');
-  const endSessionStart = appSource.indexOf('const endCurrentSession = useCallback');
-  const endSessionEnd = appSource.indexOf('useEffect(() => {\n    endCurrentSessionRef.current', endSessionStart);
-  const endSessionSource = appSource.slice(endSessionStart, endSessionEnd);
+  const finalizeStart = sessionSource.indexOf('export function finalizeActiveSession');
+  const finalizeEnd = sessionSource.indexOf('export function createWatchSession', finalizeStart);
+  const finalizeSource = sessionSource.slice(finalizeStart, finalizeEnd);
 
   assert.match(preloadSource, /appendHistory:\s*\(session\)\s*=>\s*ipcRenderer\.invoke\('append-history', session\)/);
   assert.match(mainSource, /registerTrustedHandle\('append-history'/);
-  assert.match(endSessionSource, /window\.electron\.appendHistory\(completedSession\)/);
-  assert.doesNotMatch(endSessionSource, /computeStats\(/);
+  assert.match(finalizeSource, /bridge\.appendHistory\(completedSession\)/);
+  assert.doesNotMatch(finalizeSource, /computeStats\(|saveHistory\(/);
 });
 
 test('keeps the active channel update urgent while history review data is deferred', () => {
   const appSource = readProjectFile('src/App.tsx').replace(/\r\n/g, '\n');
-  const endSessionStart = appSource.indexOf('const endCurrentSession = useCallback');
-  const endSessionEnd = appSource.indexOf('useEffect(() => {\n    endCurrentSessionRef.current', endSessionStart);
-  const endSessionSource = appSource.slice(endSessionStart, endSessionEnd);
+  const sessionSource = readProjectFile('src/hooks/useWatchSession.ts');
   const playChannelStart = appSource.indexOf('const playChannel = useCallback');
   const playChannelEnd = appSource.indexOf('\n  const playArchive =', playChannelStart);
   const playChannelSource = appSource.slice(playChannelStart, playChannelEnd);
 
-  assert.match(endSessionSource, /startTransition\(\(\) => setWatchHistory\(updatedHistory\)\)/);
+  assert.match(sessionSource, /onHistoryChange: history => startTransition\(\(\) => setWatchHistory\(history\)\)/);
   assert.match(playChannelSource, /const previousSessionSave = endCurrentSessionRef\.current\(\);/);
   assert.ok(
     playChannelSource.indexOf('setActiveChannel(playbackChannel)') < playChannelSource.indexOf('await previousSessionSave'),
@@ -99,13 +103,14 @@ test('skips the full Live TV filter scan when no category, search, or favourites
   assert.doesNotMatch(gridSource, /On now|Starting soon|nowOnly|startingSoonMinutes/);
 });
 
-test('indexes favorites before rebuilding refreshed playlist rows', () => {
-  const appSource = readProjectFile('src/App.tsx');
-  const refreshStart = appSource.indexOf('const refreshSources = async');
-  const refreshEnd = appSource.indexOf('const checkSourceRefresh', refreshStart);
-  const refreshSource = appSource.slice(refreshStart, refreshEnd);
+test('scopes refreshed playlist rows without baking favourite flags into them', () => {
+  const settingsSource = readProjectFile('src/hooks/useSettingsStore.ts');
+  const syncSource = readProjectFile('src/hooks/useSourceSync.ts');
+  const refreshStart = syncSource.indexOf('const refreshSources = useCallback');
+  const refreshEnd = syncSource.indexOf('const loadSelectionCache', refreshStart);
+  const refreshSource = syncSource.slice(refreshStart, refreshEnd);
 
-  assert.match(appSource, /\[favoriteChannelIds, setFavoriteChannelIds\] = useState<Set<string>>/);
-  assert.match(refreshSource, /const id = scopePlaylistChannelId\(targetPlaylistId, channel\.id\)/);
-  assert.match(refreshSource, /isFavorite: favoriteChannelIds\.has\(id\)/);
+  assert.match(settingsSource, /\[favoriteChannelIds, setFavoriteChannelIds\] = useState<Set<string>>/);
+  assert.match(refreshSource, /id: scopePlaylistChannelId\(targetPlaylistId, channel\.id\)/);
+  assert.doesNotMatch(refreshSource, /isFavorite/);
 });

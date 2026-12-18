@@ -53,8 +53,18 @@ describe('macOS distribution contract', () => {
     assert.match(verifier, /verifySignature\(zipApp\)/);
     assert.match(verifier, /verifyRuntime\(zipApp\)/);
     assert.match(verifier, /if \(process.arch === arch\) await verifyStartup\(zipApp\)/);
-    assert.match(verifier, /FREAKYIPTV_E2E: '1'/);
-    assert.match(verifier, /FREAKYIPTV_DATA_DIR: path.join\(temporaryData, 'data'\)/);
+    // The packaged app creates its own temporary profile for --self-test and ignores E2E overrides.
+    assert.match(verifier, /runSelfTest\(path.join\(appBundle, 'Contents', 'MacOS', 'Freaky IPTV'\), \{ expectedVersion: packageJson.version \}\)/);
+    assert.doesNotMatch(verifier, /require\('playwright'\)|FREAKYIPTV_E2E|FREAKYIPTV_DATA_DIR/);
+    assert.match(verifier, /await verifyLibVlcPipeline\(appBundle\)/);
+    assert.match(verifier, /assertFuses\(path.join\(appBundle, 'Contents', 'Frameworks', 'Electron Framework.framework', 'Electron Framework'\)\)/);
+    assert.match(verifier, /assertLicenses\(resources, `darwin-\$\{arch\}`\)/);
+    assert.match(verifier, /assertPrunedPlugins\(/);
+    // The packaged FFmpeg is re-signed by electron-builder: the verifier pins the
+    // source binary and compares both with their signatures removed.
+    assert.match(verifier, /assertPackagedFfmpegIsPinned\(`darwin-\$\{arch\}`, ffmpeg\)/);
+    assert.match(verifier, /assertPinnedFfmpeg\(runtime, source\)/);
+    assert.match(verifier, /codesign', \['--remove-signature'/);
   });
 
   it('rejects empty or stale portable apps before doing a strict signature check', () => {
@@ -91,6 +101,9 @@ describe('macOS distribution contract', () => {
     assert.match(packageJson.scripts['build:libvlc-proxy:mac:arm64'], /prepare-macos-libvlc\.cjs arm64/);
     assert.doesNotMatch(readProjectFile('libvlc-proxy-helper/LibVlcProxyHelper.csproj'), /VideoLAN\.LibVLC\.Mac/);
     assert.match(readProjectFile('scripts/stage-native-runtime.cjs'), /verbatimSymlinks: true/);
+    // The official VLC.app plugin set is reduced to the helper's allow-list.
+    assert.match(readProjectFile('scripts/prepare-macos-libvlc.cjs'), /pruneLibVlcPlugins\(plugins\)/);
+    assert.match(packageJson.scripts['build:native:mac:arm64'], /collect-licenses\.cjs --native darwin-arm64$/);
   });
 
   it('provides an authenticated command to trigger the multi-platform release workflow', () => {

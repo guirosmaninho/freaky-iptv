@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  quantizeLiveTimeline,
+  sameLiveTimeline,
   getBufferedSeekTime,
   getForwardTarget,
   getLiveTimeline,
@@ -114,4 +116,14 @@ test('drops back-buffer cache and disables delayed playback when live rewind is 
   assert.equal(mpegTsRuntime.autoCleanupMinBackwardDuration, LIVE_REWIND_DISABLED_MPEGTS_MIN_BACKWARD_SECONDS);
   assert.equal(mpegTsRuntime.liveSync, true);
   assert.equal(mpegTsRuntime.liveBufferLatencyChasing, true);
+});
+
+test('quantizes the displayed live timeline so sub-step clock changes do not re-render', () => {
+  const a = quantizeLiveTimeline({ start: 10.01, end: 130.12, position: 125.06 });
+  const b = quantizeLiveTimeline({ start: 10.04, end: 130.1, position: 125.1 });
+  assert.deepEqual(a, { start: 10, end: 130, position: 125 });
+  assert.equal(sameLiveTimeline(a, b), true);
+  assert.equal(sameLiveTimeline(a, quantizeLiveTimeline({ start: 10, end: 130.5, position: 125 })), false);
+  assert.equal(sameLiveTimeline(null, null), true);
+  assert.equal(sameLiveTimeline(a, null), false);
 });

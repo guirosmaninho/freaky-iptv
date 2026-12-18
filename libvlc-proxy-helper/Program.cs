@@ -1,16 +1,23 @@
 using LibVLCSharp.Shared;
 
 var verifyRuntime = args.Length == 1 && args[0] == "--verify-runtime";
+// --stdout writes the transport stream to standard output, so the host serves
+// it from a listener it bound itself and no local port has to be reserved.
+var stdoutOutput = args.Length == 1 && args[0] == "--stdout";
 var streamUrl = Environment.GetEnvironmentVariable("IPTV_PROXY_SOURCE_URL");
 var portText = Environment.GetEnvironmentVariable("IPTV_PROXY_PORT");
 
 var outputKey = Environment.GetEnvironmentVariable("IPTV_PROXY_OUTPUT_KEY");
 var port = 0;
-if (!verifyRuntime && (string.IsNullOrWhiteSpace(streamUrl) ||
-    !int.TryParse(portText, out port) ||
+if (!verifyRuntime && string.IsNullOrWhiteSpace(streamUrl))
+{
+    Console.Error.WriteLine("Missing IPTV_PROXY_SOURCE_URL.");
+    return 2;
+}
+if (!verifyRuntime && !stdoutOutput && (!int.TryParse(portText, out port) ||
     port <= 0 || port > 65535 || outputKey?.Length != 48 || !outputKey.All(Uri.IsHexDigit)))
 {
-    Console.Error.WriteLine("Missing IPTV_PROXY_SOURCE_URL or IPTV_PROXY_PORT.");
+    Console.Error.WriteLine("Missing IPTV_PROXY_PORT or IPTV_PROXY_OUTPUT_KEY.");
     return 2;
 }
 
@@ -42,7 +49,8 @@ try
         "--no-plugins-cache",
         "--avcodec-hw=any",
         "--http-reconnect",
-        "--http-continuous",
+        // No --http-continuous: it makes the HTTP access re-read an HLS
+        // playlist forever instead of reaching its end and fetching segments.
         "--http-host=127.0.0.1",
         "--network-caching=2500",
         "--live-caching=2500",
@@ -56,16 +64,17 @@ try
     using var mediaPlayer = new MediaPlayer(libVlc);
     using var media = new Media(libVlc, new Uri(streamUrl!));
 
-    var destination = $"127.0.0.1:{port}/{outputKey}/stream";
     // Transcode audio only. Pass through the original video track without x264 encoder. Mux as TS.
-    media.AddOption($":sout=#transcode{{acodec=mp4a,ab=192,channels=2,samplerate=48000}}:std{{access=http{{mime=video/MP2T}},mux=ts,dst={destination}}}");
+    var output = stdoutOutput
+        ? "std{access=file,mux=ts,dst=-}"
+        : $"std{{access=http{{mime=video/MP2T}},mux=ts,dst=127.0.0.1:{port}/{outputKey}/stream}}";
+    media.AddOption($":sout=#transcode{{acodec=mp4a,ab=192,channels=2,samplerate=48000}}:{output}");
     media.AddOption(":sout-keep");
     media.AddOption(":network-caching=3000");
     media.AddOption(":live-caching=3000");
     media.AddOption(":avcodec-hw=any");
     media.AddOption(":http-user-agent=VLC/3.0.18 LibVLC/3.0.18");
     media.AddOption(":http-reconnect");
-    media.AddOption(":http-continuous");
     media.AddOption(":no-video-title-show");
     
     mediaPlayer.EncounteredError += (_, _) =>
@@ -86,7 +95,8 @@ try
         return 3;
     }
 
-    Console.WriteLine("LibVLC proxy started.");
+    // Standard output carries media in --stdout mode; status goes to stderr.
+    Console.Error.WriteLine("LibVLC proxy started.");
 
     var stdinMonitor = Task.Run(() =>
     {

@@ -6,8 +6,21 @@ const { DatabaseSync } = require('node:sqlite');
 const PRESENCE_TTL_MS = 7 * 60 * 1000;
 const SEEN_EVENT_TTL_MS = 24 * 60 * 60 * 1000;
 const CRASH_RETENTION_DAYS = 90;
+// The desktop client sends a heartbeat every 5 minutes (and on play/pause changes).
+// A heartbeat may carry at most the wall time elapsed since the same ephemeral
+// session's previous heartbeat (plus a little network slack); the first heartbeat
+// of an unknown session may carry at most one interval plus slack.
+const HEARTBEAT_INTERVAL_SECONDS = 5 * 60;
+const HEARTBEAT_SLACK_SECONDS = 15;
+const FIRST_HEARTBEAT_MAX_SECONDS = HEARTBEAT_INTERVAL_SECONDS + 30;
+// Absolute ceiling per heartbeat (the client retries unsent time up to 600 s).
 const MAX_DELTA_WATCH_SECONDS = 600;
-const MAX_DELTA_BYTES = 20 * 1024 * 1024 * 1024;
+// ~50 Mbit/s of sustained traffic per second of allowed wall time (~2 GB per 330 s).
+const MAX_BYTES_PER_SECOND = 6_250_000;
+const MAX_DELTA_BYTES = MAX_DELTA_WATCH_SECONDS * MAX_BYTES_PER_SECOND;
+const MAX_NEW_CRASH_SIGNATURES_PER_DAY = 200;
+const MAX_CRASH_ROWS = 2000;
+const MAX_SAFE_COUNTER = Number.MAX_SAFE_INTEGER;
 
 const ALLOWED_PLATFORMS = new Set(['win32', 'darwin', 'linux']);
 const ALLOWED_ARCHES = new Set(['x64', 'arm64', 'ia32']);
@@ -58,6 +71,30 @@ function clampInt(value, min, max) {
   const num = Number(value);
   if (!Number.isFinite(num)) return min;
   return Math.max(min, Math.min(max, Math.round(num)));
+}
+
+function safeNumber(value) {
+  if (typeof value === 'bigint') {
+    if (value <= 0n) return 0;
+    return value > BigInt(MAX_SAFE_COUNTER) ? MAX_SAFE_COUNTER : Number(value);
+  }
+  const num = Number(value);
+  if (!Number.isFinite(num) || num <= 0) return 0;
+  return Math.min(num, MAX_SAFE_COUNTER);
+}
+
+// Counter increments saturate at Number.MAX_SAFE_INTEGER so reads never lose precision
+// and SQLite integer arithmetic never overflows.
+function capped(expression) {
+  return `MIN(${expression}, ${MAX_SAFE_COUNTER})`;
+}
+
+function inputError(message) {
+  return Object.assign(new TypeError(message), { statusCode: 400, expose: true });
+}
+
+function rateLimitError(message) {
+  return Object.assign(new Error(message), { statusCode: 429, expose: true });
 }
 
 function toSessionDurationBucket(seconds) {
@@ -235,6 +272,20 @@ function createTelemetryStore({ dbPath, now = () => new Date() }) {
     }
   }
 
+  const presenceColumns = new Set(db.prepare('PRAGMA table_info(active_presence)').all().map(col => col.name));
+  for (const colName of ['counted_day_utc', 'counted_week_utc', 'counted_month_utc']) {
+    if (!presenceColumns.has(colName)) {
+      db.exec(`ALTER TABLE active_presence ADD COLUMN ${colName} TEXT NOT NULL DEFAULT ''`);
+    }
+  }
+  db.exec('CREATE INDEX IF NOT EXISTS crashes_first_seen_idx ON crashes(first_seen_utc)');
+
+  function prepareRead(sql) {
+    const statement = db.prepare(sql);
+    statement.setReadBigInts(true);
+    return statement;
+  }
+
   function runTransaction(work) {
     db.exec('BEGIN IMMEDIATE');
     try {
@@ -259,7 +310,7 @@ function createTelemetryStore({ dbPath, now = () => new Date() }) {
 
   function claimEventId(eventId, nowMs) {
     if (typeof eventId !== 'string' || eventId.length < 8 || eventId.length > 128) {
-      throw new TypeError('Invalid eventId.');
+      throw inputError('Invalid eventId.');
     }
     const existing = db.prepare('SELECT 1 FROM seen_events WHERE event_id = ?').get(eventId);
     if (existing) return false;
@@ -273,15 +324,15 @@ function createTelemetryStore({ dbPath, now = () => new Date() }) {
       INSERT INTO breakdowns(day_utc, dimension, value, count, watch_seconds, bytes_consumed)
       VALUES (?, ?, ?, ?, ?, ?)
       ON CONFLICT(day_utc, dimension, value) DO UPDATE SET
-        count = count + excluded.count,
-        watch_seconds = watch_seconds + excluded.watch_seconds,
-        bytes_consumed = bytes_consumed + excluded.bytes_consumed
+        count = ${capped('count + excluded.count')},
+        watch_seconds = ${capped('watch_seconds + excluded.watch_seconds')},
+        bytes_consumed = ${capped('bytes_consumed + excluded.bytes_consumed')}
     `).run(dayUtc, dimension, value, count, watchSeconds, bytesConsumed);
   }
 
-  function recordHeartbeat(body, { country = '' } = {}) {
+  function recordHeartbeat(body, { country = '', admitNewSession = null } = {}) {
     if (!body || typeof body !== 'object' || Array.isArray(body)) {
-      throw new TypeError('Invalid heartbeat payload.');
+      throw inputError('Invalid heartbeat payload.');
     }
     const currentDate = now();
     const nowMs = currentDate.getTime();
@@ -293,18 +344,18 @@ function createTelemetryStore({ dbPath, now = () => new Date() }) {
     const sessionToken = typeof body.ephemeralSessionId === 'string' && /^[A-Za-z0-9_-]{16,64}$/.test(body.ephemeralSessionId)
       ? body.ephemeralSessionId
       : '';
-    if (!sessionToken) throw new TypeError('Invalid ephemeralSessionId.');
+    if (!sessionToken) throw inputError('Invalid ephemeralSessionId.');
 
     const state = ['idle', 'playing', 'closing'].includes(body.state) ? body.state : 'idle';
-    const deltaWatchSeconds = clampInt(body.deltaWatchSeconds || 0, 0, MAX_DELTA_WATCH_SECONDS);
-    const deltaBytes = clampInt(body.deltaBytes || 0, 0, MAX_DELTA_BYTES);
+    const requestedWatchSeconds = clampInt(body.deltaWatchSeconds || 0, 0, MAX_DELTA_WATCH_SECONDS);
+    const requestedBytes = clampInt(body.deltaBytes || 0, 0, MAX_DELTA_BYTES);
     const bytesSource = pickAllowed(body.bytesSource, ALLOWED_BYTES_SOURCES, 'unknown');
     const localHour = clampInt(body.localHour, 0, 23);
     const localWeekday = clampInt(body.localWeekday, 0, 6);
-    const newDay = body.newDay === true;
-    const newWeek = body.newWeek === true;
-    const newMonth = body.newMonth === true;
-    const newInstall = body.newInstall === true;
+    const requestedNewDay = body.newDay === true;
+    const requestedNewWeek = body.newWeek === true;
+    const requestedNewMonth = body.newMonth === true;
+    const requestedNewInstall = body.newInstall === true;
     const appVersion = sanitizeVersion(body.appVersion);
     const platform = pickAllowed(body.platform, ALLOWED_PLATFORMS, 'win32');
     const arch = pickAllowed(body.arch, ALLOWED_ARCHES, 'x64');
@@ -331,25 +382,59 @@ function createTelemetryStore({ dbPath, now = () => new Date() }) {
         return { accepted: true, duplicate: true };
       }
 
+      const previous = prepareRead(`
+        SELECT last_seen_ms, counted_day_utc, counted_week_utc, counted_month_utc
+        FROM active_presence WHERE session_token = ? AND last_seen_ms >= ?
+      `).get(sessionToken, nowMs - PRESENCE_TTL_MS);
+      if (!previous && typeof admitNewSession === 'function' && !admitNewSession()) {
+        throw rateLimitError('Too many new telemetry sessions.');
+      }
+
+      // Bound the reported deltas by the wall time this session could actually have accumulated.
+      const allowedSeconds = previous
+        ? Math.min(
+          MAX_DELTA_WATCH_SECONDS,
+          Math.floor(Math.max(0, nowMs - safeNumber(previous.last_seen_ms)) / 1000) + HEARTBEAT_SLACK_SECONDS
+        )
+        : FIRST_HEARTBEAT_MAX_SECONDS;
+      const deltaWatchSeconds = Math.min(requestedWatchSeconds, allowedSeconds);
+      const deltaBytes = Math.min(requestedBytes, allowedSeconds * MAX_BYTES_PER_SECOND);
+
+      // Period flags are honoured once per ephemeral session and period; an install is only
+      // counted on the first heartbeat of a session.
+      const newInstall = requestedNewInstall && !previous;
+      const newDay = requestedNewDay && previous?.counted_day_utc !== dayUtc;
+      const newWeek = requestedNewWeek && previous?.counted_week_utc !== weekUtc;
+      const newMonth = requestedNewMonth && previous?.counted_month_utc !== monthUtc;
+
       if (state === 'closing') {
         db.prepare('DELETE FROM active_presence WHERE session_token = ?').run(sessionToken);
       } else {
         db.prepare(`
-          INSERT INTO active_presence(session_token, state, app_version, platform, last_seen_ms)
-          VALUES (?, ?, ?, ?, ?)
+          INSERT INTO active_presence(
+            session_token, state, app_version, platform, last_seen_ms,
+            counted_day_utc, counted_week_utc, counted_month_utc
+          )
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?)
           ON CONFLICT(session_token) DO UPDATE SET
             state = excluded.state,
             app_version = excluded.app_version,
             platform = excluded.platform,
-            last_seen_ms = excluded.last_seen_ms
-        `).run(sessionToken, state, appVersion, platformArch, nowMs);
+            last_seen_ms = excluded.last_seen_ms,
+            counted_day_utc = CASE WHEN excluded.counted_day_utc <> '' THEN excluded.counted_day_utc ELSE active_presence.counted_day_utc END,
+            counted_week_utc = CASE WHEN excluded.counted_week_utc <> '' THEN excluded.counted_week_utc ELSE active_presence.counted_week_utc END,
+            counted_month_utc = CASE WHEN excluded.counted_month_utc <> '' THEN excluded.counted_month_utc ELSE active_presence.counted_month_utc END
+        `).run(
+          sessionToken, state, appVersion, platformArch, nowMs,
+          newDay ? dayUtc : '', newWeek ? weekUtc : '', newMonth ? monthUtc : ''
+        );
       }
 
       db.prepare(`
         UPDATE totals SET
-          total_watch_seconds = total_watch_seconds + ?,
-          total_users = total_users + ?,
-          total_bytes = total_bytes + ?,
+          total_watch_seconds = ${capped('total_watch_seconds + ?')},
+          total_users = ${capped('total_users + ?')},
+          total_bytes = ${capped('total_bytes + ?')},
           updated_at_utc = ?
         WHERE id = 1
       `).run(deltaWatchSeconds, newInstall ? 1 : 0, deltaBytes, isoNow);
@@ -358,24 +443,24 @@ function createTelemetryStore({ dbPath, now = () => new Date() }) {
         INSERT INTO daily_stats(day_utc, watch_seconds, active_users, new_users, bytes_consumed)
         VALUES (?, ?, ?, ?, ?)
         ON CONFLICT(day_utc) DO UPDATE SET
-          watch_seconds = watch_seconds + excluded.watch_seconds,
-          active_users = active_users + excluded.active_users,
-          new_users = new_users + excluded.new_users,
-          bytes_consumed = bytes_consumed + excluded.bytes_consumed
+          watch_seconds = ${capped('watch_seconds + excluded.watch_seconds')},
+          active_users = ${capped('active_users + excluded.active_users')},
+          new_users = ${capped('new_users + excluded.new_users')},
+          bytes_consumed = ${capped('bytes_consumed + excluded.bytes_consumed')}
       `).run(dayUtc, deltaWatchSeconds, newDay ? 1 : 0, newInstall ? 1 : 0, deltaBytes);
 
       if (newWeek) {
         db.prepare(`
           INSERT INTO period_users(period_type, period_key, active_users)
           VALUES ('week', ?, 1)
-          ON CONFLICT(period_type, period_key) DO UPDATE SET active_users = active_users + 1
+          ON CONFLICT(period_type, period_key) DO UPDATE SET active_users = ${capped('active_users + 1')}
         `).run(weekUtc);
       }
       if (newMonth) {
         db.prepare(`
           INSERT INTO period_users(period_type, period_key, active_users)
           VALUES ('month', ?, 1)
-          ON CONFLICT(period_type, period_key) DO UPDATE SET active_users = active_users + 1
+          ON CONFLICT(period_type, period_key) DO UPDATE SET active_users = ${capped('active_users + 1')}
         `).run(monthUtc);
       }
 
@@ -384,8 +469,8 @@ function createTelemetryStore({ dbPath, now = () => new Date() }) {
           INSERT INTO hourly_activity(local_hour, local_weekday, watch_seconds, heartbeats, sessions)
           VALUES (?, ?, ?, ?, 0)
           ON CONFLICT(local_hour, local_weekday) DO UPDATE SET
-            watch_seconds = watch_seconds + excluded.watch_seconds,
-            heartbeats = heartbeats + excluded.heartbeats
+            watch_seconds = ${capped('watch_seconds + excluded.watch_seconds')},
+            heartbeats = ${capped('heartbeats + excluded.heartbeats')}
         `).run(localHour, localWeekday, deltaWatchSeconds, state === 'closing' ? 0 : 1);
       }
 
@@ -423,7 +508,7 @@ function createTelemetryStore({ dbPath, now = () => new Date() }) {
 
   function recordSession(body) {
     if (!body || typeof body !== 'object' || Array.isArray(body)) {
-      throw new TypeError('Invalid session payload.');
+      throw inputError('Invalid session payload.');
     }
     const currentDate = now();
     const nowMs = currentDate.getTime();
@@ -465,8 +550,8 @@ function createTelemetryStore({ dbPath, now = () => new Date() }) {
 
       db.prepare(`
         UPDATE totals SET
-          total_sessions = total_sessions + 1,
-          total_playback_failures = total_playback_failures + ?,
+          total_sessions = ${capped('total_sessions + 1')},
+          total_playback_failures = ${capped('total_playback_failures + ?')},
           updated_at_utc = ?
         WHERE id = 1
       `).run(failed ? 1 : 0, isoNow);
@@ -479,16 +564,16 @@ function createTelemetryStore({ dbPath, now = () => new Date() }) {
         )
         VALUES (?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(day_utc) DO UPDATE SET
-          sessions = sessions + 1,
-          playback_failures = playback_failures + excluded.playback_failures,
-          startup_latency_sum_ms = startup_latency_sum_ms + excluded.startup_latency_sum_ms,
-          startup_latency_count = startup_latency_count + excluded.startup_latency_count,
-          stall_count = stall_count + excluded.stall_count,
-          buffering_ms = buffering_ms + excluded.buffering_ms,
-          dropped_frames = dropped_frames + excluded.dropped_frames,
-          total_video_frames = total_video_frames + excluded.total_video_frames,
-          engine_fallbacks = engine_fallbacks + excluded.engine_fallbacks,
-          fallback_sessions = fallback_sessions + excluded.fallback_sessions
+          sessions = ${capped('sessions + 1')},
+          playback_failures = ${capped('playback_failures + excluded.playback_failures')},
+          startup_latency_sum_ms = ${capped('startup_latency_sum_ms + excluded.startup_latency_sum_ms')},
+          startup_latency_count = ${capped('startup_latency_count + excluded.startup_latency_count')},
+          stall_count = ${capped('stall_count + excluded.stall_count')},
+          buffering_ms = ${capped('buffering_ms + excluded.buffering_ms')},
+          dropped_frames = ${capped('dropped_frames + excluded.dropped_frames')},
+          total_video_frames = ${capped('total_video_frames + excluded.total_video_frames')},
+          engine_fallbacks = ${capped('engine_fallbacks + excluded.engine_fallbacks')},
+          fallback_sessions = ${capped('fallback_sessions + excluded.fallback_sessions')}
       `).run(
         dayUtc,
         failed ? 1 : 0,
@@ -506,7 +591,7 @@ function createTelemetryStore({ dbPath, now = () => new Date() }) {
         INSERT INTO hourly_activity(local_hour, local_weekday, watch_seconds, heartbeats, sessions)
         VALUES (?, ?, 0, 0, 1)
         ON CONFLICT(local_hour, local_weekday) DO UPDATE SET
-          sessions = sessions + 1
+          sessions = ${capped('sessions + 1')}
       `).run(localHour, localWeekday);
 
       bumpBreakdown(dayUtc, 'engine', streamMode, 1, durationSeconds, 0);
@@ -537,10 +622,10 @@ function createTelemetryStore({ dbPath, now = () => new Date() }) {
 
   function recordFeature(body) {
     if (!body || typeof body !== 'object' || Array.isArray(body)) {
-      throw new TypeError('Invalid feature payload.');
+      throw inputError('Invalid feature payload.');
     }
     const feature = pickAllowed(body.feature, ALLOWED_FEATURES, '');
-    if (!feature) throw new TypeError('Unsupported feature name.');
+    if (!feature) throw inputError('Unsupported feature name.');
     const currentDate = now();
     const nowMs = currentDate.getTime();
     const dayUtc = getDayKeyUtc(currentDate);
@@ -557,7 +642,7 @@ function createTelemetryStore({ dbPath, now = () => new Date() }) {
 
   function recordCrash(body) {
     if (!body || typeof body !== 'object' || Array.isArray(body)) {
-      throw new TypeError('Invalid crash payload.');
+      throw inputError('Invalid crash payload.');
     }
     const currentDate = now();
     const nowMs = currentDate.getTime();
@@ -582,13 +667,25 @@ function createTelemetryStore({ dbPath, now = () => new Date() }) {
       }
 
       db.prepare(`
-        UPDATE totals SET total_crashes = total_crashes + 1, updated_at_utc = ? WHERE id = 1
+        UPDATE totals SET total_crashes = ${capped('total_crashes + 1')}, updated_at_utc = ? WHERE id = 1
       `).run(isoNow);
 
       db.prepare(`
         INSERT INTO daily_stats(day_utc, crashes) VALUES (?, 1)
-        ON CONFLICT(day_utc) DO UPDATE SET crashes = crashes + 1
+        ON CONFLICT(day_utc) DO UPDATE SET crashes = ${capped('crashes + 1')}
       `).run(dayUtc);
+
+      // Signatures are client-chosen: cap how many new crash groups can appear per day and
+      // overall so a misbehaving client cannot grow the table without bound.
+      const knownSignature = db.prepare('SELECT 1 FROM crashes WHERE signature = ?').get(signature);
+      if (!knownSignature) {
+        const dayStartIso = `${dayUtc}T00:00:00.000Z`;
+        const newToday = safeNumber(prepareRead('SELECT COUNT(*) AS n FROM crashes WHERE first_seen_utc >= ?').get(dayStartIso)?.n);
+        const totalRows = safeNumber(prepareRead('SELECT COUNT(*) AS n FROM crashes').get()?.n);
+        if (newToday >= MAX_NEW_CRASH_SIGNATURES_PER_DAY || totalRows >= MAX_CRASH_ROWS) {
+          return { accepted: true, duplicate: false, grouped: false };
+        }
+      }
 
       db.prepare(`
         INSERT INTO crashes(
@@ -597,7 +694,7 @@ function createTelemetryStore({ dbPath, now = () => new Date() }) {
         )
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
         ON CONFLICT(signature) DO UPDATE SET
-          count = count + 1,
+          count = ${capped('count + 1')},
           app_version = excluded.app_version,
           platform = excluded.platform,
           arch = excluded.arch,
@@ -618,7 +715,7 @@ function createTelemetryStore({ dbPath, now = () => new Date() }) {
 
   function getPresenceSummary(nowMs) {
     const cutoff = nowMs - PRESENCE_TTL_MS;
-    const rows = db.prepare('SELECT state, app_version, platform FROM active_presence WHERE last_seen_ms >= ?').all(cutoff);
+    const rows = prepareRead('SELECT state, app_version, platform FROM active_presence WHERE last_seen_ms >= ?').all(cutoff);
     let watchingNow = 0;
     let idleNow = 0;
     const byPlatform = new Map();
@@ -642,10 +739,10 @@ function createTelemetryStore({ dbPath, now = () => new Date() }) {
     const currentDate = now();
     const nowMs = currentDate.getTime();
     const monthUtc = getMonthKeyUtc(currentDate);
-    const totals = db.prepare('SELECT * FROM totals WHERE id = 1').get();
-    const mauRow = db.prepare("SELECT active_users FROM period_users WHERE period_type = 'month' AND period_key = ?").get(monthUtc);
+    const totals = prepareRead('SELECT * FROM totals WHERE id = 1').get();
+    const mauRow = prepareRead("SELECT active_users FROM period_users WHERE period_type = 'month' AND period_key = ?").get(monthUtc);
     const presence = getPresenceSummary(nowMs);
-    const totalWatchSeconds = Number(totals?.total_watch_seconds || 0);
+    const totalWatchSeconds = safeNumber(totals?.total_watch_seconds || 0);
     const totalWatchMinutes = Math.round(totalWatchSeconds / 60);
     const totalWatchHours = Math.round((totalWatchSeconds / 3600) * 10) / 10;
 
@@ -653,10 +750,10 @@ function createTelemetryStore({ dbPath, now = () => new Date() }) {
       totalWatchSeconds,
       totalWatchMinutes,
       totalWatchHours,
-      totalSessions: Number(totals?.total_sessions || 0),
-      totalUsers: Number(totals?.total_users || 0),
-      activeMonthlyUsers: Number(mauRow?.active_users || 0),
-      totalBytesConsumed: Number(totals?.total_bytes || 0),
+      totalSessions: safeNumber(totals?.total_sessions || 0),
+      totalUsers: safeNumber(totals?.total_users || 0),
+      activeMonthlyUsers: safeNumber(mauRow?.active_users || 0),
+      totalBytesConsumed: safeNumber(totals?.total_bytes || 0),
       onlineNow: presence.onlineNow,
       watchingNow: presence.watchingNow,
       updatedAtUtc: totals?.updated_at_utc && totals.updated_at_utc !== new Date(0).toISOString()
@@ -668,21 +765,21 @@ function createTelemetryStore({ dbPath, now = () => new Date() }) {
   function queryBreakdown(dimension, sinceDayUtc, limit = 24) {
     const safeLimit = clampInt(limit, 1, 100);
     const rows = sinceDayUtc
-      ? db.prepare(`
-          SELECT value AS name, SUM(count) AS count, SUM(watch_seconds) AS watchSeconds, SUM(bytes_consumed) AS bytesConsumed
+      ? prepareRead(`
+          SELECT value AS name, TOTAL(count) AS count, TOTAL(watch_seconds) AS watchSeconds, TOTAL(bytes_consumed) AS bytesConsumed
           FROM breakdowns WHERE dimension = ? AND day_utc >= ?
           GROUP BY value ORDER BY count DESC, watchSeconds DESC, bytesConsumed DESC LIMIT ?
         `).all(dimension, sinceDayUtc, safeLimit)
-      : db.prepare(`
-          SELECT value AS name, SUM(count) AS count, SUM(watch_seconds) AS watchSeconds, SUM(bytes_consumed) AS bytesConsumed
+      : prepareRead(`
+          SELECT value AS name, TOTAL(count) AS count, TOTAL(watch_seconds) AS watchSeconds, TOTAL(bytes_consumed) AS bytesConsumed
           FROM breakdowns WHERE dimension = ?
           GROUP BY value ORDER BY count DESC, watchSeconds DESC, bytesConsumed DESC LIMIT ?
         `).all(dimension, safeLimit);
     return rows.map(row => ({
       name: String(row.name),
-      count: Number(row.count || 0),
-      watchSeconds: Number(row.watchSeconds || 0),
-      bytesConsumed: Number(row.bytesConsumed || 0)
+      count: safeNumber(row.count || 0),
+      watchSeconds: safeNumber(row.watchSeconds || 0),
+      bytesConsumed: safeNumber(row.bytesConsumed || 0)
     }));
   }
 
@@ -695,15 +792,15 @@ function createTelemetryStore({ dbPath, now = () => new Date() }) {
     const weekUtc = getIsoWeekKeyUtc(currentDate);
     const monthUtc = getMonthKeyUtc(currentDate);
 
-    const totalsRow = db.prepare('SELECT * FROM totals WHERE id = 1').get();
+    const totalsRow = prepareRead('SELECT * FROM totals WHERE id = 1').get();
     const presence = getPresenceSummary(nowMs);
-    const todayRow = db.prepare('SELECT active_users FROM daily_stats WHERE day_utc = ?').get(todayUtc);
-    const wauRow = db.prepare("SELECT active_users FROM period_users WHERE period_type = 'week' AND period_key = ?").get(weekUtc);
-    const mauRow = db.prepare("SELECT active_users FROM period_users WHERE period_type = 'month' AND period_key = ?").get(monthUtc);
+    const todayRow = prepareRead('SELECT active_users FROM daily_stats WHERE day_utc = ?').get(todayUtc);
+    const wauRow = prepareRead("SELECT active_users FROM period_users WHERE period_type = 'week' AND period_key = ?").get(weekUtc);
+    const mauRow = prepareRead("SELECT active_users FROM period_users WHERE period_type = 'month' AND period_key = ?").get(monthUtc);
 
     const dailyRows = sinceDayUtc
-      ? db.prepare('SELECT * FROM daily_stats WHERE day_utc >= ? ORDER BY day_utc ASC').all(sinceDayUtc)
-      : db.prepare('SELECT * FROM daily_stats ORDER BY day_utc ASC').all();
+      ? prepareRead('SELECT * FROM daily_stats WHERE day_utc >= ? ORDER BY day_utc ASC').all(sinceDayUtc)
+      : prepareRead('SELECT * FROM daily_stats ORDER BY day_utc ASC').all();
 
     const byDay = new Map(dailyRows.map(row => [row.day_utc, row]));
     const dailySeries = [];
@@ -711,42 +808,42 @@ function createTelemetryStore({ dbPath, now = () => new Date() }) {
       for (let i = clampedDays - 1; i >= 0; i -= 1) {
         const key = shiftDayKey(currentDate, -i);
         const row = byDay.get(key);
-        const latCount = Number(row?.startup_latency_count || 0);
+        const latCount = safeNumber(row?.startup_latency_count || 0);
         dailySeries.push({
           dayUtc: key,
-          watchSeconds: Number(row?.watch_seconds || 0),
-          sessions: Number(row?.sessions || 0),
-          activeUsers: Number(row?.active_users || 0),
-          newUsers: Number(row?.new_users || 0),
-          bytesConsumed: Number(row?.bytes_consumed || 0),
-          crashes: Number(row?.crashes || 0),
-          playbackFailures: Number(row?.playback_failures || 0),
-          stalls: Number(row?.stall_count || 0),
-          bufferingMs: Number(row?.buffering_ms || 0),
-          droppedFrames: Number(row?.dropped_frames || 0),
-          totalVideoFrames: Number(row?.total_video_frames || 0),
-          engineFallbacks: Number(row?.engine_fallbacks || 0),
-          avgStartupLatencyMs: latCount > 0 ? Math.round(Number(row.startup_latency_sum_ms || 0) / latCount) : null
+          watchSeconds: safeNumber(row?.watch_seconds || 0),
+          sessions: safeNumber(row?.sessions || 0),
+          activeUsers: safeNumber(row?.active_users || 0),
+          newUsers: safeNumber(row?.new_users || 0),
+          bytesConsumed: safeNumber(row?.bytes_consumed || 0),
+          crashes: safeNumber(row?.crashes || 0),
+          playbackFailures: safeNumber(row?.playback_failures || 0),
+          stalls: safeNumber(row?.stall_count || 0),
+          bufferingMs: safeNumber(row?.buffering_ms || 0),
+          droppedFrames: safeNumber(row?.dropped_frames || 0),
+          totalVideoFrames: safeNumber(row?.total_video_frames || 0),
+          engineFallbacks: safeNumber(row?.engine_fallbacks || 0),
+          avgStartupLatencyMs: latCount > 0 ? Math.round(safeNumber(row.startup_latency_sum_ms || 0) / latCount) : null
         });
       }
     } else {
       for (const row of dailyRows) {
-        const latCount = Number(row.startup_latency_count || 0);
+        const latCount = safeNumber(row.startup_latency_count || 0);
         dailySeries.push({
           dayUtc: row.day_utc,
-          watchSeconds: Number(row.watch_seconds || 0),
-          sessions: Number(row.sessions || 0),
-          activeUsers: Number(row.active_users || 0),
-          newUsers: Number(row.new_users || 0),
-          bytesConsumed: Number(row.bytes_consumed || 0),
-          crashes: Number(row.crashes || 0),
-          playbackFailures: Number(row.playback_failures || 0),
-          stalls: Number(row.stall_count || 0),
-          bufferingMs: Number(row.buffering_ms || 0),
-          droppedFrames: Number(row.dropped_frames || 0),
-          totalVideoFrames: Number(row.total_video_frames || 0),
-          engineFallbacks: Number(row.engine_fallbacks || 0),
-          avgStartupLatencyMs: latCount > 0 ? Math.round(Number(row.startup_latency_sum_ms || 0) / latCount) : null
+          watchSeconds: safeNumber(row.watch_seconds || 0),
+          sessions: safeNumber(row.sessions || 0),
+          activeUsers: safeNumber(row.active_users || 0),
+          newUsers: safeNumber(row.new_users || 0),
+          bytesConsumed: safeNumber(row.bytes_consumed || 0),
+          crashes: safeNumber(row.crashes || 0),
+          playbackFailures: safeNumber(row.playback_failures || 0),
+          stalls: safeNumber(row.stall_count || 0),
+          bufferingMs: safeNumber(row.buffering_ms || 0),
+          droppedFrames: safeNumber(row.dropped_frames || 0),
+          totalVideoFrames: safeNumber(row.total_video_frames || 0),
+          engineFallbacks: safeNumber(row.engine_fallbacks || 0),
+          avgStartupLatencyMs: latCount > 0 ? Math.round(safeNumber(row.startup_latency_sum_ms || 0) / latCount) : null
         });
       }
     }
@@ -766,50 +863,50 @@ function createTelemetryStore({ dbPath, now = () => new Date() }) {
     let rangeEngineFallbacks = 0;
     let rangeFallbackSessions = 0;
     for (const row of dailyRows) {
-      rangeWatchSeconds += Number(row.watch_seconds || 0);
-      rangeSessions += Number(row.sessions || 0);
-      rangeBytes += Number(row.bytes_consumed || 0);
-      rangeCrashes += Number(row.crashes || 0);
-      rangeFailures += Number(row.playback_failures || 0);
-      rangeNewUsers += Number(row.new_users || 0);
-      rangeLatSum += Number(row.startup_latency_sum_ms || 0);
-      rangeLatCount += Number(row.startup_latency_count || 0);
-      rangeStalls += Number(row.stall_count || 0);
-      rangeBufferingMs += Number(row.buffering_ms || 0);
-      rangeDroppedFrames += Number(row.dropped_frames || 0);
-      rangeTotalVideoFrames += Number(row.total_video_frames || 0);
-      rangeEngineFallbacks += Number(row.engine_fallbacks || 0);
-      rangeFallbackSessions += Number(row.fallback_sessions || 0);
+      rangeWatchSeconds += safeNumber(row.watch_seconds || 0);
+      rangeSessions += safeNumber(row.sessions || 0);
+      rangeBytes += safeNumber(row.bytes_consumed || 0);
+      rangeCrashes += safeNumber(row.crashes || 0);
+      rangeFailures += safeNumber(row.playback_failures || 0);
+      rangeNewUsers += safeNumber(row.new_users || 0);
+      rangeLatSum += safeNumber(row.startup_latency_sum_ms || 0);
+      rangeLatCount += safeNumber(row.startup_latency_count || 0);
+      rangeStalls += safeNumber(row.stall_count || 0);
+      rangeBufferingMs += safeNumber(row.buffering_ms || 0);
+      rangeDroppedFrames += safeNumber(row.dropped_frames || 0);
+      rangeTotalVideoFrames += safeNumber(row.total_video_frames || 0);
+      rangeEngineFallbacks += safeNumber(row.engine_fallbacks || 0);
+      rangeFallbackSessions += safeNumber(row.fallback_sessions || 0);
     }
 
-    const hourlyRaw = db.prepare('SELECT local_hour, local_weekday, watch_seconds, heartbeats, sessions FROM hourly_activity').all();
+    const hourlyRaw = prepareRead('SELECT local_hour, local_weekday, watch_seconds, heartbeats, sessions FROM hourly_activity').all();
     const hourlyActivity = Array.from({ length: 24 }, (_, hour) => ({ hour, watchSeconds: 0, heartbeats: 0, sessions: 0 }));
     const weekdayActivity = Array.from({ length: 7 }, (_, weekday) => ({ weekday, watchSeconds: 0, heartbeats: 0, sessions: 0 }));
     for (const row of hourlyRaw) {
-      const h = hourlyActivity[row.local_hour];
-      const d = weekdayActivity[row.local_weekday];
+      const h = hourlyActivity[Number(row.local_hour)];
+      const d = weekdayActivity[Number(row.local_weekday)];
       if (h) {
-        h.watchSeconds += Number(row.watch_seconds || 0);
-        h.heartbeats += Number(row.heartbeats || 0);
-        h.sessions += Number(row.sessions || 0);
+        h.watchSeconds += safeNumber(row.watch_seconds || 0);
+        h.heartbeats += safeNumber(row.heartbeats || 0);
+        h.sessions += safeNumber(row.sessions || 0);
       }
       if (d) {
-        d.watchSeconds += Number(row.watch_seconds || 0);
-        d.heartbeats += Number(row.heartbeats || 0);
-        d.sessions += Number(row.sessions || 0);
+        d.watchSeconds += safeNumber(row.watch_seconds || 0);
+        d.heartbeats += safeNumber(row.heartbeats || 0);
+        d.sessions += safeNumber(row.sessions || 0);
       }
     }
     const peakHourEntry = [...hourlyActivity].sort((a, b) => (b.watchSeconds - a.watchSeconds) || (b.heartbeats - a.heartbeats))[0];
     const peakWeekdayEntry = [...weekdayActivity].sort((a, b) => (b.watchSeconds - a.watchSeconds) || (b.heartbeats - a.heartbeats))[0];
 
-    const totalWatchSeconds = Number(totalsRow?.total_watch_seconds || 0);
-    const totalSessions = Number(totalsRow?.total_sessions || 0);
-    const totalCrashes = Number(totalsRow?.total_crashes || 0);
+    const totalWatchSeconds = safeNumber(totalsRow?.total_watch_seconds || 0);
+    const totalSessions = safeNumber(totalsRow?.total_sessions || 0);
+    const totalCrashes = safeNumber(totalsRow?.total_crashes || 0);
     const crashFreeSessionRate = totalSessions > 0
       ? Math.max(0, Math.min(100, Math.round(((totalSessions - Math.min(totalSessions, totalCrashes)) / totalSessions) * 1000) / 10))
       : 100;
 
-    const recentCrashes = db.prepare(`
+    const recentCrashes = prepareRead(`
       SELECT signature, kind, name, message, stack_sample, app_version, platform, arch, count, first_seen_utc, last_seen_utc
       FROM crashes ORDER BY last_seen_utc DESC LIMIT 50
     `).all().map(row => ({
@@ -821,7 +918,7 @@ function createTelemetryStore({ dbPath, now = () => new Date() }) {
       appVersion: row.app_version,
       platform: row.platform,
       arch: row.arch,
-      count: Number(row.count || 0),
+      count: safeNumber(row.count || 0),
       firstSeenUtc: row.first_seen_utc,
       lastSeenUtc: row.last_seen_utc
     }));
@@ -834,10 +931,10 @@ function createTelemetryStore({ dbPath, now = () => new Date() }) {
         totalWatchMinutes: Math.round(totalWatchSeconds / 60),
         totalWatchHours: Math.round((totalWatchSeconds / 3600) * 10) / 10,
         totalSessions,
-        totalUsers: Number(totalsRow?.total_users || 0),
-        totalBytesConsumed: Number(totalsRow?.total_bytes || 0),
+        totalUsers: safeNumber(totalsRow?.total_users || 0),
+        totalBytesConsumed: safeNumber(totalsRow?.total_bytes || 0),
         totalCrashes,
-        totalPlaybackFailures: Number(totalsRow?.total_playback_failures || 0),
+        totalPlaybackFailures: safeNumber(totalsRow?.total_playback_failures || 0),
         crashFreeSessionRate
       },
       realtime: presence,
@@ -847,9 +944,9 @@ function createTelemetryStore({ dbPath, now = () => new Date() }) {
         bytesConsumed: rangeBytes,
         crashes: rangeCrashes,
         playbackFailures: rangeFailures,
-        dauToday: Number(todayRow?.active_users || 0),
-        wauCurrent: Number(wauRow?.active_users || 0),
-        mauCurrent: Number(mauRow?.active_users || 0),
+        dauToday: safeNumber(todayRow?.active_users || 0),
+        wauCurrent: safeNumber(wauRow?.active_users || 0),
+        mauCurrent: safeNumber(mauRow?.active_users || 0),
         newUsersInRange: rangeNewUsers,
         avgSessionSeconds: rangeSessions > 0 ? Math.round(rangeWatchSeconds / rangeSessions) : 0,
         avgStartupLatencyMs: rangeLatCount > 0 ? Math.round(rangeLatSum / rangeLatCount) : null,
@@ -909,6 +1006,31 @@ function createTelemetryStore({ dbPath, now = () => new Date() }) {
     };
   }
 
+  function ping() {
+    db.prepare('SELECT 1 AS ok').get();
+    return true;
+  }
+
+  // Writes a consistent copy of the database for rollback. Ephemeral tables (online presence
+  // tokens and 24 h duplicate-event ids) are emptied in the copy so backups never extend
+  // their retention.
+  function createSnapshot(targetPath) {
+    if (dbPath === ':memory:') throw new Error('Snapshots require a file-backed database.');
+    const resolvedTarget = path.resolve(targetPath);
+    fs.mkdirSync(path.dirname(resolvedTarget), { recursive: true });
+    const tempPath = `${resolvedTarget}.partial`;
+    fs.rmSync(tempPath, { force: true });
+    db.exec(`VACUUM INTO '${tempPath.replace(/'/g, "''")}'`);
+    const snapshotDb = new DatabaseSync(tempPath);
+    try {
+      snapshotDb.exec('DELETE FROM active_presence; DELETE FROM seen_events; VACUUM;');
+    } finally {
+      snapshotDb.close();
+    }
+    fs.renameSync(tempPath, resolvedTarget);
+    return resolvedTarget;
+  }
+
   function close() {
     db.close();
   }
@@ -921,11 +1043,25 @@ function createTelemetryStore({ dbPath, now = () => new Date() }) {
     deleteCrash,
     getPublicStats,
     getAdminOverview,
+    ping,
+    createSnapshot,
     close
   };
 }
 
 module.exports = {
   createTelemetryStore,
-  sanitizeText
+  sanitizeText,
+  limits: {
+    HEARTBEAT_INTERVAL_SECONDS,
+    HEARTBEAT_SLACK_SECONDS,
+    FIRST_HEARTBEAT_MAX_SECONDS,
+    MAX_DELTA_WATCH_SECONDS,
+    MAX_BYTES_PER_SECOND,
+    MAX_NEW_CRASH_SIGNATURES_PER_DAY,
+    MAX_CRASH_ROWS,
+    PRESENCE_TTL_MS,
+    SEEN_EVENT_TTL_MS,
+    CRASH_RETENTION_DAYS
+  }
 };

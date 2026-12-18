@@ -90,7 +90,7 @@ function createRecordingLibrary({ getDirectory, thumbnailDirectory, resolveFfmpe
       process.stdout.on('data', chunk => {
         totalBytes += chunk.length;
         if (totalBytes > MAX_RECORDING_THUMBNAIL_BYTES) {
-          try { process.kill(); } catch {}
+          try { process.kill(); } catch { /* FFmpeg already exited */ }
           fail(new Error('Recording thumbnail exceeded its size limit.'));
           return;
         }
@@ -131,7 +131,7 @@ function createRecordingLibrary({ getDirectory, thumbnailDirectory, resolveFfmpe
     try {
       const cached = await fs.promises.readFile(cachePath);
       if (cached.length > 0 && cached.length <= MAX_RECORDING_THUMBNAIL_BYTES) return cached;
-    } catch {}
+    } catch { /* No cached thumbnail: generate one below. */ }
 
     let task = recordingThumbnailTasks.get(cachePath);
     if (!task) {

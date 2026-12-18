@@ -7,25 +7,58 @@ on:
         description: Skip UI tests for an already verified commit
         type: boolean
         default: false
+      allow_replace:
+        description: Replace the assets of an existing release for this version (destructive)
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
+concurrency:
+  group: release
+  cancel-in-progress: false
+
 jobs:
   prepare:
+    # Releases are built only from main.
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    timeout-minutes: 30
+    outputs:
+      tag: ${{ steps.target.outputs.tag }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .nvmrc
           cache: npm
+      - name: Refuse to overwrite an existing release
+        id: target
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ALLOW_REPLACE: ${{ inputs.allow_replace }}
+        shell: bash
+        run: |
+          TAG="v$(node -p "require('./package.json').version")"
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 \
+            || git ls-remote --exit-code --tags "https://github.com/$GITHUB_REPOSITORY.git" "refs/tags/$TAG" >/dev/null; then
+            if [[ "$ALLOW_REPLACE" != "true" ]]; then
+              echo "::error::$TAG already exists. Bump the version, or rerun with allow_replace to replace its assets."
+              exit 1
+            fi
+            echo "::warning::$TAG exists and its assets will be replaced."
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
       - run: npm ci
       - run: npm audit --audit-level=low
       - run: npm run lint
       - run: npm test
+      - run: npm run check:notices
       - run: npm run build:renderer
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: renderer
           path: dist/
@@ -61,36 +94,42 @@ jobs:
               release/Freaky-IPTV-*-mac-x64.dmg
               release/Freaky-IPTV-*-mac-x64.zip
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 50
+    timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .nvmrc
           cache: npm
-      - uses: actions/cache@v4
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.os == 'Windows' && '~/AppData/Local/electron/Cache' || '~/Library/Caches/electron' }}
           key: electron-${{ matrix.runtime }}-${{ hashFiles('package-lock.json') }}
-      - uses: actions/cache@v4
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.os == 'Windows' && '~/AppData/Local/electron-builder/Cache' || '~/Library/Caches/electron-builder' }}
           key: electron-builder-${{ matrix.runtime }}-${{ hashFiles('package-lock.json') }}
       - run: npm ci
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: renderer
           path: dist
-      - uses: actions/cache@v4
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: 8.0.x
+      # The SDK that publishes the helpers selects the bundled .NET runtime version.
+      - name: Read .NET SDK version
+        id: dotnet
+        shell: bash
+        run: echo "sdk=$(dotnet --version)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         id: native
         with:
           path: native-runtime/${{ matrix.runtime }}
           # Bump the prefix when changing dotnet publish flags in package.json.
-          key: native-v1-${{ matrix.runtime }}-${{ hashFiles('dpapi-helper/**', 'libvlc-proxy-helper/**', 'scripts/prune-libvlc-runtime.cjs', 'scripts/prepare-macos-libvlc.cjs') }}
-      - uses: actions/setup-dotnet@v4
-        if: steps.native.outputs.cache-hit != 'true'
-        with:
-          dotnet-version: 8.0.x
+          key: native-v2-${{ matrix.runtime }}-dotnet-${{ steps.dotnet.outputs.sdk }}-${{ hashFiles('dpapi-helper/**', 'libvlc-proxy-helper/**', 'scripts/prune-libvlc-runtime.cjs', 'scripts/prepare-macos-libvlc.cjs', 'scripts/libvlc-plugins.cjs', 'scripts/collect-licenses.cjs') }}
       - name: Build native helpers
         if: steps.native.outputs.cache-hit != 'true'
         run: npm run build:native:${{ matrix.script }}
@@ -123,6 +162,7 @@ jobs:
           APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
           REQUIRE_CODE_SIGNING: ${{ vars.REQUIRE_MACOS_CODE_SIGNING == 'true' || secrets.CSC_LINK != '' || secrets.CSC_KEY_PASSWORD != '' || secrets.APPLE_API_KEY != '' || secrets.APPLE_API_KEY_ID != '' || secrets.APPLE_API_ISSUER != '' || secrets.APPLE_ID != '' || secrets.APPLE_APP_SPECIFIC_PASSWORD != '' || secrets.APPLE_TEAM_ID != '' }}
+          PACK_SCRIPT: pack:${{ matrix.script }}
         shell: bash
         run: |
           # The builder imports an empty CSC_LINK as a certificate path.
@@ -134,8 +174,8 @@ jobs:
             printf '%s\n' "$APPLE_API_KEY_P8" > "$APPLE_API_KEY"
             unset APPLE_API_KEY_P8
           fi
-          npm run pack:${{ matrix.script }}
-      - uses: actions/upload-artifact@v4
+          npm run "$PACK_SCRIPT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-${{ matrix.runtime }}
           path: ${{ matrix.artifacts }}
@@ -143,30 +183,45 @@ jobs:
           if-no-files-found: error
 
   publish:
-    needs: build
+    needs: [prepare, build]
+    # Configure required reviewers and a main-only deployment rule for this
+    # environment in the repository settings (see DISTRIBUTION.md).
+    environment: release
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: release-*
           path: release-artifacts
           merge-multiple: true
-      - name: Create or update GitHub Release
+      - name: Write checksums
+        working-directory: release-artifacts
+        run: sha256sum -- * > SHA256SUMS
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: release-artifacts/*
+      - name: Create GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          ALLOW_REPLACE: ${{ inputs.allow_replace }}
+        shell: bash
         run: |
-          cd release-artifacts
-          sha256sum * > SHA256SUMS
-          cd ..
-          VERSION=$(node -p "require('./package.json').version")
-          TAG="v$VERSION"
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" release-artifacts/* --clobber
-            gh release edit "$TAG" --title "$TAG" --notes-file RELEASE_NOTES.md
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            if [[ "$ALLOW_REPLACE" != "true" ]]; then
+              echo "::error::$TAG was created while this workflow ran. Nothing was uploaded."
+              exit 1
+            fi
+            gh release upload "$TAG" release-artifacts/* --clobber --repo "$GITHUB_REPOSITORY"
+            gh release edit "$TAG" --title "$TAG" --notes-file RELEASE_NOTES.md --repo "$GITHUB_REPOSITORY"
           else
-            gh release create "$TAG" release-artifacts/* --target "${{ github.sha }}" --title "$TAG" --notes-file RELEASE_NOTES.md
+            gh release create "$TAG" release-artifacts/* --target "$GITHUB_SHA" --title "$TAG" --notes-file RELEASE_NOTES.md --repo "$GITHUB_REPOSITORY"
           fi

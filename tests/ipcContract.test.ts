@@ -51,4 +51,20 @@ describe('Electron IPC contract', () => {
 
     assert.deepEqual([...new Set(duplicates)], [], `Duplicate IPC registrations: ${duplicates.join(', ')}`);
   });
+
+  it('delivers every push channel the preload bridge subscribes to and drops removed channels', () => {
+    const preloadSource = readProjectFile('preload.cjs');
+    const mainSource = readProjectFile('main.cjs');
+    const subscribed = new Set([
+      ...collectChannels(preloadSource, /ipcRenderer\.on\(['"]([^'"]+)['"]/g),
+      ...collectChannels(preloadSource, /subscribe\(['"]([^'"]+)['"]/g),
+    ]);
+    const hostSource = [mainSource, readProjectFile('electron/updateService.cjs')].join('\n');
+    const missing = [...subscribed].filter(channel => !new RegExp(`['"]${channel}['"]`).test(hostSource.replace(/registerTrusted(?:Handle|On)\(['"][^'"]+['"]/g, '')));
+    assert.deepEqual(missing, [], `Channels never sent by the host: ${missing.join(', ')}`);
+    for (const removed of ['get-data-directory', 'open-data-directory', 'open-release-page']) {
+      assert.doesNotMatch(preloadSource, new RegExp(removed));
+      assert.doesNotMatch(mainSource, new RegExp(removed));
+    }
+  });
 });

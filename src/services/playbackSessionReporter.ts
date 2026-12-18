@@ -8,7 +8,7 @@ export interface PlaybackSessionReporter {
   playing: (streamMode: string) => void;
   paused: () => void;
   bufferingStart: () => void;
-  stalled: () => void;
+  stalled: (continuation?: boolean) => void;
   ended: () => void;
   failure: (reason: string) => void;
 }
@@ -49,8 +49,8 @@ export function createPlaybackSessionReporter(
       if (hasStarted) emitAt({ type: 'buffering-start' });
     },
 
-    stalled() {
-      if (hasStarted) emitAt({ type: 'stalled' });
+    stalled(continuation = false) {
+      if (hasStarted) emitAt({ type: 'stalled', continuation });
     },
 
     ended() {

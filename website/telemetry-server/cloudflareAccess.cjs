@@ -43,7 +43,13 @@ function extractJwtFromRequest(req) {
       const name = part.slice(0, idx).trim();
       if (name === 'CF_Authorization') {
         const value = part.slice(idx + 1).trim();
-        if (value) return decodeURIComponent(value);
+        if (!value) continue;
+        try {
+          return decodeURIComponent(value);
+        } catch {
+          // Malformed percent-encoding: treat as no token so the request fails closed with 401.
+          return '';
+        }
       }
     }
   }
@@ -179,7 +185,7 @@ function createCloudflareAccessVerifier(options = {}) {
       return {
         ok: false,
         status: 503,
-        error: 'Cloudflare Access is not configured (set CF_ACCESS_TEAM_DOMAIN and CF_ACCESS_AUD).'
+        error: 'Admin access is not configured.'
       };
     }
     const token = extractJwtFromRequest(req);

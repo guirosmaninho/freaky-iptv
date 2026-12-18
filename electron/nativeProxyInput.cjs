@@ -63,6 +63,16 @@ async function startNativeProxyInput(sourceUrl, { listen, resolveTarget, signal,
     const header = Buffer.concat(prefix);
     const playlist = /mpegurl/i.test(mime) || /\.m3u8?$/i.test(new URL(input.finalUrl).pathname) ||
       header.subarray(0, 10).toString('utf8').replace(/^\uFEFF/, '').startsWith('#EXTM3U');
+    // DASH, HDS and Smooth Streaming manifests carry absolute segment URLs
+    // that are not rewritten here, so a native demuxer would fetch them
+    // directly. Only HLS playlists and media bodies are relayed.
+    const textStart = header.subarray(0, 64).toString('utf8').replace(/^\uFEFF/, '').trimStart();
+    if (!playlist && (/dash\+xml|f4m|vnd\.ms-sstr/i.test(mime) || /\.(?:mpd|f4m|ism|isml)$/i.test(new URL(input.finalUrl).pathname) ||
+        /^<(?:\?xml|MPD|manifest|SmoothStreamingMedia)\b/i.test(textStart))) {
+      input.destroy();
+      res.writeHead(415).end();
+      return;
+    }
     async function* body() {
       onBytes(header.length);
       yield header;

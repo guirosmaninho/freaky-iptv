@@ -1,8 +1,11 @@
 import { useI18n } from '../hooks/useI18n';
+import { formatPercent } from '../services/localeFormat';
 import React, { useEffect, useState } from 'react';
 import type { UpdateCheckResult } from '../types';
 
 const PROJECT_URL = 'https://github.com/guirosmaninho/freaky-iptv';
+// Shown only when the bridge reports no version.
+const FALLBACK_VERSION = '1.0.1';
 
 const INITIAL_UPDATE_STATE: UpdateCheckResult = {
   status: 'idle',
@@ -14,14 +17,18 @@ const INITIAL_UPDATE_STATE: UpdateCheckResult = {
 };
 
 export const AboutTab: React.FC<{ appUpdate: UpdateCheckResult | null }> = ({ appUpdate }) => {
-  const { t } = useI18n();
-  const [version, setVersion] = useState('1.0.1');
+  const { t, locale } = useI18n();
+  const [version, setVersion] = useState<string | null>(null);
   const update = appUpdate ?? INITIAL_UPDATE_STATE;
   const [isUpdateBusy, setIsUpdateBusy] = useState(false);
   const [updateError, setUpdateError] = useState('');
 
   useEffect(() => {
-    window.electron.getAppVersion().then(setVersion).catch(() => {});
+    let active = true;
+    window.electron.getAppVersion()
+      .then(value => { if (active) setVersion(value?.trim() || FALLBACK_VERSION); })
+      .catch(() => { if (active) setVersion(FALLBACK_VERSION); });
+    return () => { active = false; };
   }, []);
 
   const openExternalUrl = (event: React.MouseEvent<HTMLAnchorElement>, url: string) => {
@@ -42,12 +49,12 @@ export const AboutTab: React.FC<{ appUpdate: UpdateCheckResult | null }> = ({ ap
   };
 
   const updateAction = update.status === 'available' && update.target === 'release-page'
-    ? { label: 'Open GitHub Releases', action: () => runUpdateAction(window.electron.downloadUpdate) }
+    ? { label: t('Open GitHub Releases'), action: () => runUpdateAction(window.electron.downloadUpdate) }
     : update.status === 'available'
-      ? { label: `Download update ${update.version}`, action: () => runUpdateAction(window.electron.downloadUpdate) }
+      ? { label: t('Download update {version}', { version: update.version }), action: () => runUpdateAction(window.electron.downloadUpdate) }
       : update.status === 'downloaded'
-      ? { label: 'Restart and install', action: () => runUpdateAction(window.electron.installUpdate) }
-      : { label: update.status === 'checking' || isUpdateBusy ? 'Checking for updates…' : 'Check for updates', action: () => runUpdateAction(window.electron.checkForUpdates) };
+      ? { label: t('Restart and install'), action: () => runUpdateAction(window.electron.installUpdate) }
+      : { label: t(update.status === 'checking' || isUpdateBusy ? 'Checking for updates…' : 'Check for updates'), action: () => runUpdateAction(window.electron.checkForUpdates) };
 
   return (
     <div className="about-page animate-fade">
@@ -63,31 +70,32 @@ export const AboutTab: React.FC<{ appUpdate: UpdateCheckResult | null }> = ({ ap
 
       <div className="about-grid">
         <div className="about-card">
-          <h2 className="about-card-title">{t("Version Information")}</h2>
+          <h2 className="about-card-title">{t("Version information")}</h2>
           <div className="about-info-rows">
             <div className="about-info-row about-version-row">
-              <span className="about-info-label">{t("App Version")}</span>
+              <span className="about-info-label">{t("App version")}</span>
               <div className="about-version-actions">
-                <span className="about-info-value version-badge">{version}</span>
+                <span className="about-info-value version-badge" aria-busy={version === null}>{version ?? '…'}</span>
                 <button
                   type="button"
                   className="about-submit-button about-version-update-button"
                   onClick={updateAction.action}
                   disabled={isUpdateBusy || update.status === 'checking' || update.status === 'downloading' || update.status === 'installing'}
                 >
-                  {t(update.status === 'downloading' ? `Downloading ${update.progress}%` : update.status === 'installing' ? 'Installing…' : updateAction.label)}
+                  {update.status === 'downloading' ? t('Downloading {progress}', { progress: formatPercent(update.progress, locale) })
+                    : update.status === 'installing' ? t('Installing…') : updateAction.label}
                 </button>
               </div>
             </div>
             <div className="about-info-row">
-              <span className="about-info-label">{t("GitHub Project")}</span>
+              <span className="about-info-label">{t("GitHub project")}</span>
               <a
                 href={PROJECT_URL}
                 onClick={(event) => openExternalUrl(event, PROJECT_URL)}
                 className="about-link"
               >
                 guirosmaninho/freaky-iptv
-                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" style={{ marginLeft: '4px' }}>
+                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" style={{ marginLeft: '4px' }} aria-hidden="true">
                   <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1 2-2h6" />
                   <polyline points="15 3 21 3 21 9" />
                   <line x1="10" y1="14" x2="21" y2="3" />
@@ -95,7 +103,7 @@ export const AboutTab: React.FC<{ appUpdate: UpdateCheckResult | null }> = ({ ap
               </a>
             </div>
             <div className="about-info-row">
-              <span className="about-info-label">{t("License")}</span>
+              <span className="about-info-label">{t("Licence")}</span>
               <span className="about-info-value">{t("MIT License")}</span>
             </div>
           </div>
@@ -131,7 +139,7 @@ export const AboutTab: React.FC<{ appUpdate: UpdateCheckResult | null }> = ({ ap
       </section>
 
       <div className="about-footer">
-        <p>&copy; {new Date().getFullYear()} Freaky IPTV. {t('Released under the MIT License.')}</p>
+        <p>&copy; {new Date().getFullYear()} Freaky IPTV</p>
       </div>
     </div>
   );

@@ -7,13 +7,14 @@
   <meta name="description" content="Freaky IPTV privacy policy — 100% anonymous opt-in telemetry, zero tracking identifiers, and local-first IPTV playback.">
   <link rel="canonical" href="https://freakyiptv.guirosmaninho.com/privacy">
   <title>Privacy Policy — Freaky IPTV</title>
-  <link rel="icon" href="assets/cat.png" type="image/png">
+  <link rel="icon" href="/assets/favicon-48.png" sizes="48x48" type="image/png">
+  <link rel="apple-touch-icon" href="/assets/apple-touch-icon.png">
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
   <a class="skip-link" href="#main">Skip to content</a>
   <header class="site-header">
-    <a class="wordmark" href="/" aria-label="Freaky IPTV home"><img src="assets/cat.png" alt=""><span>FREAKY<span class="wordmark-accent">IPTV</span></span></a>
+    <a class="wordmark" href="/" aria-label="Freaky IPTV home"><picture><source type="image/avif" srcset="/assets/cat-96.avif"><img src="/assets/cat-96.webp" width="45" height="45" alt=""></picture><span>FREAKY<span class="wordmark-accent">IPTV</span></span></a>
     <nav aria-label="Main navigation"><a href="/#stats">Live stats</a><a href="/#inside">Explore</a><a href="/#features">Features</a><a href="/#questions">FAQ</a></nav>
     <a class="header-link" href="https://github.com/guirosmaninho/freaky-iptv/releases/latest">Get the app <span aria-hidden="true">↗</span></a>
   </header>
@@ -29,9 +30,11 @@
           <li><strong>Watch time &amp; data volume:</strong> incremental seconds watched and approximate bytes transferred.</li>
           <li><strong>Active usage &amp; local peak hours:</strong> local hour bucket (0–23), weekday (0–6), and boolean period flags computed locally so we can count daily/weekly/monthly active users without any user ID.</li>
           <li><strong>Live online count:</strong> an ephemeral random token generated in RAM on launch and discarded when the app closes (expired after 7 minutes on the server).</li>
+          <li><strong>Approximate country:</strong> Cloudflare derives a two-letter country code from the connection's IP address and passes it to the telemetry server with heartbeats. The server adds it to an aggregate per-day country count and does not store the IP address.</li>
+          <li><strong>Duplicate protection:</strong> every event carries a random event ID so that retried submissions are counted once. These IDs are kept for 24 hours and then deleted.</li>
           <li><strong>Player health &amp; stream quality:</strong> playback engine used (<code>native</code>, <code>hls</code>, <code>mpegts</code>, <code>mpegts-relay</code>, <code>direct</code>, <code>copy</code>, <code>hardware</code>), startup latency, buffering duration, stall counts, dropped/total video frame counts, adaptive buffer level, engine fallback counts, coarse decoded resolution tier (e.g. <code>1080p</code>), coarse frame-rate bucket (e.g. <code>50</code>, <code>60+</code>), video/audio codec families (e.g. <code>h264</code>, <code>hevc</code>, <code>aac</code>), generic quality tier (e.g. <code>FHD</code>, <code>4K</code>), viewing mode flags (timeshift, split view, fullscreen, Picture-in-Picture), and generic failure codes.</li>
           <li><strong>App environment, preferences &amp; features:</strong> app version, operating system, CPU architecture, installer type, coarse display resolution tier (e.g. <code>1080p</code>, <code>4k+</code>), language, theme, coarse library buckets (channel count, saved playlists count, favourites count), auto-refresh and history-retention buckets, boolean preferences (EPG configured, Discord RPC, live rewind buffer, autoplay last channel, collapsed sidebar), and anonymous feature usage counters (e.g. timeshift actions, split view, search used without query text, recordings, screenshots, backups, reminders, updates, navigation tabs).</li>
-          <li><strong>Crash reports (separate switch):</strong> error type and sanitized stack trace with all user paths, URLs, emails, tokens and IPs stripped before leaving your device.</li>
+          <li><strong>Crash reports (separate switch):</strong> error type, a crash group signature, and a sanitized message and stack trace with all user paths, URLs, emails, tokens and IPs stripped before leaving your device and again on the server.</li>
         </ul>
       </article>
 
@@ -42,7 +45,7 @@
           <li>Channel names, categories, stream URLs, TV programme titles, EPG IDs or search query text.</li>
           <li>Your viewing history, favourite channels, reminders or recording file names.</li>
           <li>Persistent device IDs, hardware fingerprints, cookies or cross-session user identifiers.</li>
-          <li>IP addresses (web server access logging is disabled for telemetry endpoints and IPs are never written to disk or the database).</li>
+          <li>IP addresses. They are never written to disk, the database or logs by the Freaky IPTV servers (see <a href="#infrastructure">infrastructure</a> for what Cloudflare and GitHub receive).</li>
         </ul>
       </article>
     </section>
@@ -51,8 +54,23 @@
       <h2>How anonymous user counting works without IDs</h2>
       <p>To count daily, weekly, monthly and total opted-in users without ever assigning a persistent ID, the app stores only calendar markers locally on your device (for example, whether today's date has already been counted). It sends simple boolean flags (<code>newDay</code>, <code>newWeek</code>, <code>newMonth</code>, <code>newInstall</code>) to increment aggregate counters on the server. The server cannot link sessions across days or identify any device.</p>
 
-      <h2>Infrastructure, transit &amp; retention</h2>
-      <p>Telemetry is hosted at <code>freakyiptv.guirosmaninho.com</code> behind Cloudflare Tunnel. Cloudflare processes network transit metadata (including IP addresses) in transit for routing and DDoS protection; the telemetry server itself does not log or store IP addresses. Aggregate statistics are stored indefinitely without personal identifiers. Ephemeral online presence entries expire automatically after 7 minutes. Sanitized crash groups are pruned automatically after 90 days.</p>
+      <h2 id="infrastructure">Infrastructure &amp; transit</h2>
+      <p>This website and the telemetry service are hosted at <code>freakyiptv.guirosmaninho.com</code> behind Cloudflare Tunnel. Cloudflare processes connection metadata, including IP addresses, for routing and DDoS protection under its own privacy policy, and supplies the approximate country code described above.</p>
+      <p>To limit abuse, the telemetry server keeps a salted hash of the sending IP address (or of its IPv6 /64 network) in memory only, for at most 10 minutes, to count requests per minute. The salt is random and replaced every 10 minutes; the hash is never written to disk or the database.</p>
+      <p>The web server keeps a short access log for website and API requests other than telemetry submissions: time, request method, path, status code, response size and duration. It does not record IP addresses, user agents, referrers or query strings. Telemetry submissions are not logged at all. Server logs are rotated and keep at most about 30 MB.</p>
+
+      <h2>Website requests to GitHub</h2>
+      <p>To offer the right installer for your computer, the homepage asks the GitHub API (<code>api.github.com</code>) for the latest release. Your browser connects to GitHub directly, so GitHub receives your IP address and browser details under the GitHub Privacy Statement. The result is cached in your browser's session storage for 15 minutes. Download links and the source code link also lead to GitHub. If the request is blocked, the download buttons open the GitHub releases page instead.</p>
+      <p>The homepage also loads the public community counters from this site's own <code>/api/v1/public/stats</code> endpoint about once a minute while the page is visible.</p>
+
+      <h2>Retention</h2>
+      <ul>
+        <li>Aggregate statistics (totals and per-day counts, including the per-day country counts) are kept indefinitely without personal identifiers.</li>
+        <li>Online presence tokens expire 7 minutes after the last heartbeat; closing the app removes them immediately.</li>
+        <li>Event IDs used for duplicate protection are deleted after 24 hours.</li>
+        <li>Crash groups are deleted 90 days after the most recent report in that group; a new report of the same crash extends this. The maintainer can delete a crash group earlier.</li>
+        <li>Daily backup copies of the aggregate database are kept for 14 days for recovery. Backups never contain presence tokens or event IDs, but may contain crash groups for up to 14 days after they were deleted.</li>
+      </ul>
 
       <h2>Your control</h2>
       <p>Telemetry is disabled until you explicitly choose <strong>Share anonymous statistics</strong> on first launch or enable it in <strong>Settings → Privacy</strong>. You can turn usage statistics and crash reports off independently at any time, and click <strong>Inspect sample payload</strong> in Settings to view the exact JSON structure sent by your installation.</p>

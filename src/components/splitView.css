@@ -62,7 +62,7 @@
 
 .split-view-toolbar :is(input, select, button) {
   min-height: 34px;
-  border: 1px solid var(--ui-border);
+  border: 1px solid var(--ui-control-border);
   border-radius: 7px;
   background: var(--ui-surface-1);
   color: var(--ui-text-primary);
@@ -71,6 +71,37 @@
 }
 
 .split-view-toolbar :is(input, select) { flex: 1 1 140px; min-width: 0; max-width: 100%; padding-inline: 8px; }
+.split-view-combobox { position: relative; display: flex; flex: 1 1 220px; min-width: 0; }
+.split-view-combobox > input { width: 100%; }
+.split-view-options {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  right: 0;
+  z-index: 20;
+  max-height: min(320px, 50vh);
+  overflow-y: auto;
+  border: 1px solid var(--ui-border);
+  border-radius: 8px;
+  background: var(--ui-surface-1);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.28);
+}
+.split-view-options[hidden] { display: none; }
+.split-view-options ul { margin: 0; padding: 4px; list-style: none; }
+.split-view-option {
+  padding: 7px 9px;
+  overflow: hidden;
+  border-radius: 6px;
+  font-size: 13px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.split-view-option--active { background: var(--ui-selection); }
+.split-view-option[aria-selected='true'] { color: var(--ui-accent); font-weight: 600; }
+.split-view-options-more { margin: 0; padding: 6px 12px 8px; color: var(--ui-text-secondary); font-size: 12px; }
+.split-view-result:empty { display: none; }
+.split-view-result { color: var(--ui-text-secondary); font-size: 12px; }
 .split-view-toolbar button { padding: 4px 8px; cursor: pointer; }
 .split-view-audio button { border-color: transparent; }
 .split-view-audio button[aria-pressed='true'] { background: var(--ui-accent-soft); color: var(--ui-accent); }
@@ -116,11 +147,3 @@
   transform: none;
 }
 
-@media (max-width: 520px) {
-  .player-shell--split {
-    grid-template-areas: 'toolbar' 'primary' 'companion' 'controls';
-    grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: auto repeat(2, minmax(0, 1fr)) auto;
-    gap: 6px;
-  }
-}

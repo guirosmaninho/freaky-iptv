@@ -1,6 +1,7 @@
 import { useVolumeNormalization } from '../hooks/useVolumeNormalization';
 import { useEffect, useRef, useState } from 'react';
 import { useI18n } from '../hooks/useI18n';
+import { loadHlsModule, loadMpegTsModule, playMedia, releaseMedia, type HlsPlayer, type MpegTsPlayer } from '../services/playbackMedia';
 import { getPlaybackStreamKind } from '../services/playbackStreamKind';
 import { buildHlsBufferConfig, buildMpegTsBufferConfig } from '../services/playbackStartupPolicy';
 import type { Channel } from '../types';
@@ -45,7 +46,8 @@ export function SecondaryLivePlayer({ channel, volume, muted, normalizeVolume = 
     let disposed = false;
     let hasPlayed = false;
     let deadline: number | undefined;
-    let destroyEngine: (() => void) | undefined;
+    let hls: HlsPlayer | null = null;
+    let mpegts: MpegTsPlayer | null = null;
 
     const updateStatus = (nextStatus: PlaybackStatus) => {
       if (!disposed) setView({ sourceUrl, attempt, status: nextStatus });
@@ -64,14 +66,10 @@ export function SecondaryLivePlayer({ channel, volume, muted, normalizeVolume = 
       video.removeEventListener('waiting', onWaiting);
       video.removeEventListener('error', fail);
       video.removeEventListener('ended', fail);
-      try {
-        destroyEngine?.();
-      } catch {
-        // Clear the media element even if the decoder has already shut down.
-      }
-      video.pause();
-      video.removeAttribute('src');
-      video.load();
+      // The same teardown as the primary player: engines first, then the element.
+      releaseMedia(video, hls, mpegts);
+      hls = null;
+      mpegts = null;
     };
 
     const fail = () => {
@@ -97,9 +95,9 @@ export function SecondaryLivePlayer({ channel, volume, muted, normalizeVolume = 
 
     const play = () => {
       if (disposed) return;
-      void video.play().catch((error: unknown) => {
-        if (disposed || (error instanceof DOMException && error.name === 'AbortError')) return;
-        if (error instanceof DOMException && error.name === 'NotAllowedError') {
+      void playMedia(video).then(result => {
+        if (disposed || result === 'playing' || result === 'aborted') return;
+        if (result === 'blocked') {
           clearDeadline();
           updateStatus('manual');
           return;
@@ -109,6 +107,7 @@ export function SecondaryLivePlayer({ channel, volume, muted, normalizeVolume = 
     };
 
     const playNative = () => {
+      video.crossOrigin = 'anonymous';
       video.src = sourceUrl;
       play();
     };
@@ -119,7 +118,7 @@ export function SecondaryLivePlayer({ channel, volume, muted, normalizeVolume = 
           playNative();
           return;
         case 'hls': {
-          const { default: Hls } = await import('hls.js');
+          const Hls = await loadHlsModule();
           if (disposed) return;
           if (Hls.isSupported()) {
             const player = new Hls({
@@ -128,7 +127,7 @@ export function SecondaryLivePlayer({ channel, volume, muted, normalizeVolume = 
               backBufferLength: 15,
               maxBufferSize: 32 * 1024 * 1024
             });
-            destroyEngine = () => player.destroy();
+            hls = player;
             player.on(Hls.Events.MANIFEST_PARSED, play);
             player.on(Hls.Events.ERROR, (_event, data) => {
               if (data.fatal) queueMicrotask(fail);
@@ -142,16 +141,15 @@ export function SecondaryLivePlayer({ channel, volume, muted, normalizeVolume = 
           return;
         }
         case 'mpegts': {
-          const { default: mpegts } = await import('mpegts.js');
+          const mpegtsModule = await loadMpegTsModule();
           if (disposed) return;
-          if (!mpegts.isSupported()) {
+          if (!mpegtsModule.isSupported()) {
             if (video.canPlayType('video/mp2t')) playNative();
             else fail();
             return;
           }
           // A relay or compatibility proxy may already belong to the primary player.
-          mpegts.LoggingControl.applyConfig({ enableAll: false });
-          const player = mpegts.createPlayer({ type: 'mpegts', url: sourceUrl, isLive: true }, {
+          const player = mpegtsModule.createPlayer({ type: 'mpegts', url: sourceUrl, isLive: true }, {
             ...buildMpegTsBufferConfig(0),
             enableWorker: true,
             lazyLoad: false,
@@ -160,8 +158,8 @@ export function SecondaryLivePlayer({ channel, volume, muted, normalizeVolume = 
             autoCleanupMinBackwardDuration: 15,
             fixAudioTimestampGap: true
           });
-          destroyEngine = () => player.destroy();
-          player.on(mpegts.Events.ERROR, () => queueMicrotask(fail));
+          mpegts = player;
+          player.on(mpegtsModule.Events.ERROR, () => queueMicrotask(fail));
           player.attachMediaElement(video);
           player.load();
           play();

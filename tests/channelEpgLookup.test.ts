@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { buildChannelProgramLookup } from '../src/services/channelEpgLookup';
+import { buildChannelProgramLookup, computeChannelProgramLookup } from '../src/services/channelEpgLookup';
 import type { Channel, EpgGuide, EPGProgram } from '../src/types';
 
 const channel = (id: string, name: string, tvgId: string): Channel => ({
@@ -102,4 +102,27 @@ test('uses the playlist guide name when the displayed channel label is different
   const alias = channel('alias', 'Preset 1', '');
   alias.attributes['tvg-name'] = 'PT: RTP 1 HD';
   assert.equal(buildChannelProgramLookup([alias], guide).programs.get('alias'), schedule);
+});
+
+test('reuses the latest lookup for identical inputs and recomputes for new identities', () => {
+  const channels = [channel('rtp', 'PT: RTP 1', 'RTP.pt')];
+  const mappings = { HD: 'hd' };
+  const first = buildChannelProgramLookup(channels, guide, mappings);
+  assert.equal(buildChannelProgramLookup(channels, guide, mappings), first);
+  assert.notEqual(buildChannelProgramLookup([...channels], guide, mappings), first);
+  assert.notEqual(buildChannelProgramLookup(channels, { ...guide }, mappings), first);
+  const uncached = computeChannelProgramLookup(channels, guide, mappings);
+  assert.notEqual(uncached, first);
+  assert.deepEqual([...uncached.programs], [...first.programs]);
+});
+
+test('grouped primaries are indexed once with their variants', () => {
+  const hd = channel('hd', 'PT: RTP 1 HD', 'RTP.pt');
+  const sd = channel('sd', 'PT: RTP 1 SD', '');
+  const primary: Channel = { ...hd };
+  primary.variants = [primary, sd];
+  const result = buildChannelProgramLookup([primary], guide);
+  assert.equal(result.programs.get('hd'), schedule);
+  assert.equal(result.programs.get('sd'), schedule);
+  assert.equal(result.programs.size, 2);
 });

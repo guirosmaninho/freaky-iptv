@@ -72,9 +72,11 @@ test('shows the channel name in the player while keeping the selected quality', 
     await page.getByRole('menuitemradio', { name: 'HD', exact: true }).click();
     await expect(page.getByRole('button', { name: 'Choose stream quality. Current quality: HD' })).toBeVisible();
     await expect(page.locator('.compact-channel')).toHaveText('Sport TV 1');
-    await page.getByRole('button', { name: 'Expand Player' }).click();
+    await page.getByRole('button', { name: 'Expand player', exact: true }).click();
     await expect(page.locator('.hud-title')).toHaveText('Sport TV 1');
     await clickHud(page.getByRole('button', { name: 'Choose stream quality. Current quality: HD' }));
+    await expect(page.getByRole('combobox', { name: 'Channel playback engine' })).toBeHidden();
+    await page.getByRole('button', { name: 'Advanced', exact: true }).click();
     await expect(page.getByRole('combobox', { name: 'Channel playback engine' })).toBeVisible();
     await page.getByRole('menuitemradio', { name: 'FHD', exact: true }).click();
     await expect(page.locator('.hud-channel .player-quality-current')).toHaveText('FHD');

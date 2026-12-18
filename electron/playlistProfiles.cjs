@@ -8,11 +8,14 @@ const MAX_URL_LENGTH = 8192;
 
 const isPlaylistId = id => typeof id === 'string' && /^[a-zA-Z0-9_-]{1,48}$/.test(id);
 
-function isSourceUrl(value) {
+// Local file:// sources are accepted only after the main process approved the
+// exact file the user picked or dropped (see localSources.cjs).
+function isSourceUrl(value, isApprovedLocalUrl = () => false) {
   if (typeof value !== 'string' || value.length > MAX_URL_LENGTH) return false;
   if (value === '') return true;
   try {
     const url = new URL(value);
+    if (url.protocol === 'file:') return isApprovedLocalUrl(value) === true;
     return url.protocol === 'https:' || url.protocol === 'http:';
   } catch {
     return false;
@@ -39,7 +42,7 @@ function accountMetadata(account) {
   return { status, expDate, maxConnections, activeCons, timezone };
 }
 
-function validatePlaylistSettings({ playlists, activePlaylistId }) {
+function validatePlaylistSettings({ playlists, activePlaylistId }, { isApprovedLocalUrl } = {}) {
   if (playlists === undefined && activePlaylistId === undefined) return;
   if (!Array.isArray(playlists) || playlists.length < 1 || playlists.length > MAX_PLAYLISTS) {
     throw new TypeError('Saved playlists are invalid.');
@@ -49,13 +52,13 @@ function validatePlaylistSettings({ playlists, activePlaylistId }) {
     if (!playlist || !isPlaylistId(playlist.id) || ids.has(playlist.id) ||
         typeof playlist.name !== 'string' || !playlist.name.trim() || playlist.name.length > MAX_NAME_LENGTH ||
         ![undefined, 'm3u', 'xtream'].includes(playlist.type) ||
-        !isSourceUrl(playlist.playlistUrl) || !isSourceUrl(playlist.epgUrl) ||
+        !isSourceUrl(playlist.playlistUrl, isApprovedLocalUrl) || !isSourceUrl(playlist.epgUrl, isApprovedLocalUrl) ||
         (!playlist.playlistUrl && playlists.length > 1)) {
       throw new TypeError('Saved playlist is invalid.');
     }
     if (playlist.type === 'xtream') {
       validateXtreamSource(playlist);
-      if (!playlist.playlistUrl || (playlist.epgOverride !== undefined && !isSourceUrl(playlist.epgOverride))) {
+      if (!playlist.playlistUrl || (playlist.epgOverride !== undefined && !isSourceUrl(playlist.epgOverride, isApprovedLocalUrl))) {
         throw new TypeError('Invalid Xtream source.');
       }
       accountMetadata(playlist.account);
@@ -88,24 +91,28 @@ function applyLegacyPlaylistEdit(settings, previous) {
   return { ...settings, activePlaylistId, playlists, playlistUrl, epgUrl };
 }
 
-function encodePlaylistSettings(settings, encrypt) {
+// encrypt/decrypt may be synchronous or return promises (OS credential storage).
+async function encodePlaylistSettings(settings, encrypt) {
   const { playlists, activePlaylistId } = resolvePlaylistSettings(settings);
-  const encoded = playlists.map(playlist => ({
-    Id: playlist.id,
-    Name: playlist.name,
-    PlaylistUrl: encrypt(playlist.playlistUrl),
-    EpgUrl: encrypt(playlist.epgUrl),
-    ...(playlist.type === 'm3u' && { Type: 'm3u' }),
-    ...(playlist.type === 'xtream' && {
-      Type: 'xtream',
-      ServerUrl: encrypt(playlist.serverUrl),
-      Username: encrypt(playlist.username),
-      Password: encrypt(playlist.password),
-      EpgOverride: encrypt(playlist.epgOverride ?? ''),
-      Container: playlist.container,
-      Account: accountMetadata(playlist.account)
-    })
-  }));
+  const encoded = [];
+  for (const playlist of playlists) {
+    encoded.push({
+      Id: playlist.id,
+      Name: playlist.name,
+      PlaylistUrl: await encrypt(playlist.playlistUrl),
+      EpgUrl: await encrypt(playlist.epgUrl),
+      ...(playlist.type === 'm3u' && { Type: 'm3u' }),
+      ...(playlist.type === 'xtream' && {
+        Type: 'xtream',
+        ServerUrl: await encrypt(playlist.serverUrl),
+        Username: await encrypt(playlist.username),
+        Password: await encrypt(playlist.password),
+        EpgOverride: await encrypt(playlist.epgOverride ?? ''),
+        Container: playlist.container,
+        Account: accountMetadata(playlist.account)
+      })
+    });
+  }
   const active = encoded.find(playlist => playlist.Id === activePlaylistId);
   return {
     ActivePlaylistId: activePlaylistId,
@@ -115,8 +122,8 @@ function encodePlaylistSettings(settings, encrypt) {
   };
 }
 
-function decodePlaylistSettings(data, decrypt) {
-  const decode = value => typeof value === 'string' ? decrypt(value) : '';
+async function decodePlaylistSettings(data, decrypt) {
+  const decode = async value => typeof value === 'string' ? decrypt(value) : '';
   if (Array.isArray(data.Playlists)) {
     const ids = new Set();
     const playlists = [];
@@ -126,16 +133,16 @@ function decodePlaylistSettings(data, decrypt) {
       const playlist = {
         id: entry.Id,
         name: name || `Playlist ${playlists.length + 1}`,
-        playlistUrl: decode(entry.PlaylistUrl),
-        epgUrl: decode(entry.EpgUrl)
+        playlistUrl: await decode(entry.PlaylistUrl),
+        epgUrl: await decode(entry.EpgUrl)
       };
       if (entry.Type === 'm3u') playlist.type = 'm3u';
       if (entry.Type === 'xtream') {
         playlist.type = 'xtream';
-        playlist.serverUrl = decode(entry.ServerUrl);
-        playlist.username = decode(entry.Username);
-        playlist.password = decode(entry.Password);
-        playlist.epgOverride = decode(entry.EpgOverride);
+        playlist.serverUrl = await decode(entry.ServerUrl);
+        playlist.username = await decode(entry.Username);
+        playlist.password = await decode(entry.Password);
+        playlist.epgOverride = await decode(entry.EpgOverride);
         playlist.container = entry.Container;
         if (entry.Account !== undefined) playlist.account = accountMetadata(entry.Account);
         validateXtreamSource(playlist);
@@ -146,9 +153,9 @@ function decodePlaylistSettings(data, decrypt) {
     if (playlists.length) return resolvePlaylistSettings({ playlists, activePlaylistId: data.ActivePlaylistId });
   }
   return resolvePlaylistSettings({
-    playlistUrl: decode(data.PlaylistUrl || data.playlistUrl),
-    epgUrl: decode(data.EpgUrl || data.epgUrl)
+    playlistUrl: await decode(data.PlaylistUrl || data.playlistUrl),
+    epgUrl: await decode(data.EpgUrl || data.epgUrl)
   });
 }
 
-module.exports = { LEGACY_PLAYLIST_ID, MAX_PLAYLISTS, applyLegacyPlaylistEdit, isPlaylistId, validatePlaylistSettings, encodePlaylistSettings, decodePlaylistSettings };
+module.exports = { LEGACY_PLAYLIST_ID, MAX_PLAYLISTS, applyLegacyPlaylistEdit, isPlaylistId, isSourceUrl, validatePlaylistSettings, encodePlaylistSettings, decodePlaylistSettings };
