@@ -12,6 +12,7 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { spawnSync } = require('node:child_process');
 
 const projectRoot = path.resolve(__dirname, '..');
 const RUNTIMES = ['win-x64', 'darwin-x64', 'darwin-arm64'];
@@ -23,6 +24,17 @@ const LICENSE_FILE = /^(?:licen[cs]e|copying|notice|third[-_]?party[-_]?(?:notic
 const RENDERER_PACKAGES = ['react', 'react-dom', 'scheduler', 'hls.js', 'mpegts.js', 'es6-promise', 'events', 'saxes', 'xmlchars'];
 // Build tools whose runtime helpers are injected into the renderer bundle.
 const BUNDLER_PACKAGES = ['vite', 'rolldown'];
+
+// Electron 45 downloads its binary on first use rather than on `npm ci`, so the
+// licence files in node_modules/electron/dist may not exist yet.
+function ensureElectronDist(version) {
+  const electronRoot = path.join(projectRoot, 'node_modules', 'electron');
+  const versionFile = path.join(electronRoot, 'dist', 'version');
+  const installed = fs.existsSync(versionFile) && fs.readFileSync(versionFile, 'utf8').trim().replace(/^v/, '') === version;
+  if (installed && fs.existsSync(path.join(electronRoot, 'dist', 'LICENSE'))) return;
+  const result = spawnSync(process.execPath, [path.join(electronRoot, 'install.js')], { cwd: electronRoot, stdio: 'inherit' });
+  if (result.status !== 0) throw new Error(`Could not install the Electron ${version} binary to read its licences.`);
+}
 
 function readJson(filePath) {
   return JSON.parse(fs.readFileSync(filePath, 'utf8'));
@@ -125,6 +137,7 @@ function collect(runtime) {
   copyInto(path.join(projectRoot, 'THIRD_PARTY_NOTICES.md'), OUTPUT);
 
   const electronPackage = readJson(path.join(projectRoot, 'node_modules', 'electron', 'package.json'));
+  ensureElectronDist(electronPackage.version);
   const electronDirectory = path.join(OUTPUT, 'electron');
   for (const name of ['LICENSE', 'LICENSES.chromium.html']) copyInto(path.join(projectRoot, 'node_modules', 'electron', 'dist', name), electronDirectory);
   add({ name: 'Electron and Chromium', version: electronPackage.version }, [path.join(electronDirectory, 'LICENSE'), path.join(electronDirectory, 'LICENSES.chromium.html')]);
@@ -184,7 +197,8 @@ function collect(runtime) {
   for (const entry of fs.readdirSync(nativeLicenses, { withFileTypes: true })) {
     if (!entry.isDirectory()) continue;
     const destination = path.join(OUTPUT, 'dotnet', entry.name);
-    const files = fs.readdirSync(path.join(nativeLicenses, entry.name)).map(name => {
+    // Skip sync-client duplicates such as "VERSION 2", which packaging excludes.
+    const files = fs.readdirSync(path.join(nativeLicenses, entry.name)).filter(name => !/ \d+(?:\.|$)/.test(name)).map(name => {
       copyInto(path.join(nativeLicenses, entry.name, name), destination);
       return path.join(destination, name);
     });
