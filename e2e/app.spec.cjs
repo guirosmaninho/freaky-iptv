@@ -251,13 +251,18 @@ test('zaps with arrow keys, wraps channels, and preserves full app mode', async 
     return {
       isGlassHost: element.hasAttribute('data-glass-host'),
       hasGlassCanvas: Boolean(element.querySelector(':scope > canvas[aria-hidden="true"]')),
-      backdropFilter: style.backdropFilter
+      backdropFilter: style.backdropFilter,
+      isPlain: element.classList.contains('player-shell--reduced-effects'),
+      reducedTransparency: window.matchMedia('(prefers-reduced-transparency: reduce)').matches
     };
   });
   // The compact bar sits over the app, not the video: plain CSS glass, no WebGL canvas.
+  // Reduced transparency in the system (as on some CI hosts) makes it a solid surface.
   expect(compactGlass.isGlassHost).toBe(false);
   expect(compactGlass.hasGlassCanvas).toBe(false);
-  expect(compactGlass.backdropFilter).not.toBe('none');
+  expect(compactGlass.isPlain).toBe(compactGlass.reducedTransparency);
+  if (compactGlass.reducedTransparency) expect(compactGlass.backdropFilter).toBe('none');
+  else expect(compactGlass.backdropFilter).not.toBe('none');
 
   await page.getByRole('button', { name: /Expand News One player/ }).click();
   await expect(page.locator('.player-shell')).toHaveClass(/player-shell--expanded/);

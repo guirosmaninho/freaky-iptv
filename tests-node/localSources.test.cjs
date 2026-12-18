@@ -10,7 +10,7 @@ const roots = [];
 afterEach(() => { for (const root of roots.splice(0)) fs.rmSync(root, { recursive: true, force: true }); });
 
 function setup(maxBytes = 1024) {
-  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'freaky-local-sources-')));
+  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'freaky-local-sources-')));
   roots.push(root);
   let approved = [];
   let writes = 0;
@@ -102,7 +102,7 @@ function registryWith(fileSystem, approved, maxBytes = 1024) {
 }
 
 it('refuses a file replaced between the approval check and the open', async () => {
-  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'freaky-local-swap-')));
+  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'freaky-local-swap-')));
   roots.push(root);
   const playlist = path.join(root, 'list.m3u');
   fs.writeFileSync(playlist, '#EXTM3U\n');
@@ -113,7 +113,7 @@ it('refuses a file replaced between the approval check and the open', async () =
 });
 
 it('refuses a link swapped in just before the open', { skip: process.platform === 'win32' }, async () => {
-  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'freaky-local-link-')));
+  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'freaky-local-link-')));
   roots.push(root);
   const playlist = path.join(root, 'list.m3u');
   fs.writeFileSync(playlist, '#EXTM3U\n');
@@ -124,7 +124,7 @@ it('refuses a link swapped in just before the open', { skip: process.platform ==
 });
 
 it('stops reading a file that grows past the cap after its size was checked', async () => {
-  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'freaky-local-grow-')));
+  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'freaky-local-grow-')));
   roots.push(root);
   const playlist = path.join(root, 'list.m3u');
   fs.writeFileSync(playlist, '#EXTM3U\n');

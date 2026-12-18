@@ -65,25 +65,34 @@ function quickCheck(db) {
   return check?.quick_check === 'ok';
 }
 
+// Closes the handle when setup fails: Windows cannot rename or replace a
+// database file that is still open, which recovery needs to do.
 function openDatabase(file) {
   const db = new DatabaseSync(file);
-  db.exec(`
-    PRAGMA journal_mode = WAL;
-    PRAGMA synchronous = NORMAL;
-    PRAGMA secure_delete = ON;
-    PRAGMA journal_size_limit = ${JOURNAL_SIZE_LIMIT_BYTES};
-  `);
-  db.exec(SCHEMA);
-  return db;
+  try {
+    db.exec(`
+      PRAGMA journal_mode = WAL;
+      PRAGMA synchronous = NORMAL;
+      PRAGMA secure_delete = ON;
+      PRAGMA journal_size_limit = ${JOURNAL_SIZE_LIMIT_BYTES};
+    `);
+    db.exec(SCHEMA);
+    return db;
+  } catch (error) {
+    try { db.close(); } catch { /* The handle is already unusable. */ }
+    throw error;
+  }
+}
+
+function checkCopy(file, options = {}) {
+  const copy = new DatabaseSync(file, options);
+  try { return quickCheck(copy); } finally { copy.close(); }
 }
 
 function restoreFromBackup(db) {
   if (!fs.existsSync(backupPath)) return false;
   try {
-    const backup = new DatabaseSync(backupPath, { readOnly: true });
-    const healthy = quickCheck(backup);
-    backup.close();
-    if (!healthy) return false;
+    if (!checkCopy(backupPath, { readOnly: true })) return false;
     db.prepare('ATTACH DATABASE ? AS backup').run(backupPath);
     try {
       runInTransaction(db, () => {
@@ -463,9 +472,8 @@ function createVerifiedBackup(db, now) {
   } finally {
     db.exec('DETACH DATABASE backup');
   }
-  const copy = new DatabaseSync(temporary);
-  const healthy = quickCheck(copy);
-  copy.close();
+  let healthy;
+  try { healthy = checkCopy(temporary); } catch { healthy = false; }
   if (!healthy) {
     fs.rmSync(temporary, { force: true });
     return false;

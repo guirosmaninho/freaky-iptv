@@ -101,12 +101,12 @@ describe('source text downloads', () => {
       let approved = [];
       const registry = createLocalSourceRegistry({ getApprovedPaths: () => approved, setApprovedPaths: next => { approved = next; } });
       const local = createSourceDownloader({ resolveTarget, readApprovedLocalFile: registry.readApproved, maxBytes: 1024 });
-      const guideUrl = pathToFileURL(fs.realpathSync(guide)).href;
+      const guideUrl = pathToFileURL(fs.realpathSync.native(guide)).href;
       assert.deepEqual(await local.downloadSourceText(guideUrl), { ok: false, code: 'invalid' });
       assert.equal((await registry.approve(guide, 'guide')).ok, true);
       assert.deepEqual(await local.downloadSourceText(guideUrl), { ok: true, notModified: false, text: '<tv></tv>' });
-      approved.push(fs.realpathSync(big));
-      assert.deepEqual(await local.downloadSourceText(pathToFileURL(fs.realpathSync(big)).href), { ok: false, code: 'too-large' });
+      approved.push(fs.realpathSync.native(big));
+      assert.deepEqual(await local.downloadSourceText(pathToFileURL(fs.realpathSync.native(big)).href), { ok: false, code: 'too-large' });
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
     }
