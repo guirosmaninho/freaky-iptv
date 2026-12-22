@@ -13,6 +13,15 @@ COPY --chown=root:root nginx/freaky-static-headers.conf nginx/freaky-admin-proxy
 COPY --chown=root:root --chmod=0755 nginx/40-freaky-trusted-proxies.sh /docker-entrypoint.d/
 COPY --chown=root:root *.html styles.css script.js motion.js robots.txt sitemap.xml /usr/share/nginx/html/
 COPY --chown=root:root assets/ /usr/share/nginx/html/assets/
+# Pages link CSS and JS as /file?v=<content hash>, so CDN and browser caches never pair a
+# new page with an old file. The build fails if a page links one without a version.
+RUN set -eu; \
+  cd /usr/share/nginx/html; \
+  for file in styles.css script.js motion.js; do \
+    version="$(sha256sum "$file" | cut -c1-12)"; \
+    sed -i "s|\"/$file\"|\"/$file?v=$version\"|g" *.html; \
+  done; \
+  ! grep -nE '(href|src)="/[^"?]+\.(css|js)"' *.html
 RUN chmod -R a+rX,go-w /etc/nginx/snippets /etc/nginx/conf.d/default.conf /usr/share/nginx/html
 USER 101
 

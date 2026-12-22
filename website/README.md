@@ -54,9 +54,9 @@ are pinned to exact versions and digests in the Dockerfiles.
   bridge network (`telemetry_internal`). It starts after the telemetry service
   is healthy and exposes `/healthz`. Access logs use a format without client
   addresses, user agents, referrers or query strings, and are disabled for
-  `/api/v1/telemetry/`. HTML revalidates on every request, CSS/JS after 5
-  minutes; images and fonts are cached for 30 days, so replace them under new file
-  names.
+  `/api/v1/telemetry/`. HTML revalidates on every request and links CSS/JS
+  with a content version that the Docker build adds; images and fonts are cached
+  for 30 days, so replace them under new file names.
 - `freaky-iptv-telemetry` (`node` Alpine): zero-dependency Node.js 24 server
   using built-in `node:sqlite` backed by the named volume `telemetry_data`
   (`/data`). Application files are read-only; only `/data` is writable.
