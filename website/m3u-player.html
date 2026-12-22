@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#090b12">
+  <meta name="theme-color" content="#cfd2d3">
   <meta name="description" content="Play M3U and M3U8 playlists on Windows and macOS with Freaky IPTV, a free open-source player with search, favourites and an XMLTV TV guide.">
   <meta name="robots" content="index, follow, max-image-preview:large">
   <link rel="canonical" href="https://freakyiptv.guirosmaninho.com/m3u-player">
@@ -13,11 +13,11 @@
   <meta property="og:title" content="M3U Playlist Player for Windows and macOS — Freaky IPTV">
   <meta property="og:description" content="Play M3U and M3U8 playlists on Windows and macOS with Freaky IPTV, a free open-source player with search, favourites and an XMLTV TV guide.">
   <meta property="og:url" content="https://freakyiptv.guirosmaninho.com/m3u-player">
-  <meta property="og:image" content="https://freakyiptv.guirosmaninho.com/assets/og-image.png">
+  <meta property="og:image" content="https://freakyiptv.guirosmaninho.com/assets/og-testcard.png">
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
-  <meta property="og:image:alt" content="Freaky IPTV home screen with example channels">
-  <meta name="twitter:image" content="https://freakyiptv.guirosmaninho.com/assets/og-image.png">
+  <meta property="og:image:alt" content="The Freaky IPTV cat on a television test card">
+  <meta name="twitter:image" content="https://freakyiptv.guirosmaninho.com/assets/og-testcard.png">
   <meta name="twitter:card" content="summary_large_image">
   <title>M3U Playlist Player for Windows and macOS — Freaky IPTV</title>
   <script type="application/ld+json">
@@ -25,32 +25,36 @@
   </script>
   <link rel="icon" href="/assets/favicon-48.png" sizes="48x48" type="image/png">
   <link rel="apple-touch-icon" href="/assets/apple-touch-icon.png">
+  <link rel="preload" href="/assets/fonts/anybody-latin.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="/assets/fonts/schibsted-grotesk-latin.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="/styles.css">
 </head>
 <body>
   <a class="skip-link" href="#main">Skip to content</a>
   <header class="site-header">
-    <a class="wordmark" href="/" aria-label="Freaky IPTV home"><picture><source type="image/avif" srcset="/assets/cat-96.avif"><img src="/assets/cat-96.webp" width="45" height="45" alt=""></picture><span>FREAKY<span class="wordmark-accent">IPTV</span></span></a>
-    <nav aria-label="Main navigation"><a href="/open-source-iptv-player">Open-source IPTV player</a><a href="/m3u-player">M3U player</a><a href="/xmltv-guide">XMLTV guide</a><a href="/privacy">Privacy</a></nav>
-    <a class="header-link" href="https://github.com/guirosmaninho/freaky-iptv/releases/latest">Download Freaky IPTV <span aria-hidden="true">↗</span></a>
+    <a class="wordmark" href="/" aria-label="Freaky IPTV home"><picture><source type="image/avif" srcset="/assets/cat-96.avif"><img src="/assets/cat-96.webp" width="45" height="45" alt=""></picture><span>Freaky IPTV</span></a>
+    <button class="menu-button" type="button" popovertarget="site-nav">Menu</button>
+    <nav id="site-nav" popover aria-label="Main navigation"><a href="/open-source-iptv-player">Open-source IPTV player</a><a href="/m3u-player" aria-current="page">M3U player</a><a href="/xmltv-guide">XMLTV guide</a><a href="/privacy">Privacy</a></nav>
+    <a class="header-link" href="https://github.com/guirosmaninho/freaky-iptv/releases/latest">Download</a>
   </header>
-  <main id="main" class="privacy-page section-pad">
-    <h1>M3U <span>PLAYLIST PLAYER.</span></h1>
-    <p class="privacy-lead">Add an M3U or M3U8 playlist by URL or file and Freaky IPTV turns it into a searchable channel list with favourites, groups and a TV guide.</p>
-    <section class="privacy-prose">
-      <h2>How to play an M3U playlist</h2>
-      <p>Download Freaky IPTV, open Settings, add your M3U source, then pick a channel. Large playlists stay fast because the channel list is virtualised and indexed locally.</p>
-      <h2>Supported sources</h2>
-      <p>M3U and M3U8 playlists from a URL or a local file. Add an XMLTV guide to see programme information next to each channel.</p>
-      <h2>Your playlist stays private</h2>
-      <p>Playlist and provider URLs are kept on your device and are never sent in telemetry, logs or reports.</p>
-      <h2>No content included</h2>
-      <p>Freaky IPTV does not supply playlists or channels. Use sources you have the right to access.</p>
-      <h2>Related guides</h2>
-      <p><a href="/xmltv-guide">XMLTV guide</a> · <a href="/open-source-iptv-player">Open-source IPTV player</a></p>
-      <p><a href="https://github.com/guirosmaninho/freaky-iptv/releases/latest">Download Freaky IPTV ↗</a> · <a href="https://github.com/guirosmaninho/freaky-iptv">GitHub ↗</a> · <a href="/">Home</a></p>
+  <main id="main" class="page">
+    <div class="page-head">
+      <h1>M3U playlist player</h1>
+      <p class="page-lead">Turn an M3U or M3U8 playlist into a searchable channel list.</p>
+      <div class="hero-actions"><a class="button" href="https://github.com/guirosmaninho/freaky-iptv/releases/latest">Download <span aria-hidden="true">↓</span></a><a class="text-link" href="https://github.com/guirosmaninho/freaky-iptv">GitHub</a></div>
+    </div>
+    <div class="page-screen"><picture><source type="image/avif" srcset="/assets/app-previews/live-1440.avif 1440w, /assets/app-previews/live-2880.avif 2880w" sizes="(max-width: 900px) 94vw, 88vw"><source type="image/webp" srcset="/assets/app-previews/live-1440.webp 1440w, /assets/app-previews/live-2880.webp 2880w" sizes="(max-width: 900px) 94vw, 88vw"><img src="/assets/app-previews/live-1440.webp" srcset="/assets/app-previews/live-1440.webp 1440w, /assets/app-previews/live-2880.webp 2880w" sizes="(max-width: 900px) 94vw, 88vw" width="2880" height="1800" alt="Freaky IPTV live TV screen with example channels" fetchpriority="high"></picture></div>
+    <section class="prose">
+      <h2>How to play a playlist</h2>
+      <p>Open Settings, add your M3U link or file, then pick a channel.</p>
+      <h2>TV guide</h2>
+      <p>Add an XMLTV guide to see what is on next to each channel.</p>
+      <h2>Privacy</h2>
+      <p>Playlist and provider URLs stay on your device. They are never sent in telemetry, logs or reports.</p>
+      <h2>Channels</h2>
+      <p>None are included. Use a playlist you are allowed to access.</p>
     </section>
   </main>
-  <footer class="footer section-pad"><div><a class="footer-brand" href="/">FREAKY<span>IPTV</span></a></div><div class="footer-links"><a href="/open-source-iptv-player">Open-source IPTV player</a><a href="/m3u-player">M3U player</a><a href="/xmltv-guide">XMLTV guide</a><a href="/privacy">Privacy</a><a href="https://github.com/guirosmaninho/freaky-iptv">GitHub ↗</a></div><div class="footer-bottom"><span>Freaky IPTV · Open source</span><span>Bring your own playlist</span></div></footer>
+  <footer class="footer"><nav aria-label="Footer"><a href="/privacy">Privacy</a><a href="/open-source-iptv-player">Open-source IPTV player</a><a href="/m3u-player">M3U player</a><a href="/xmltv-guide">XMLTV guide</a><a href="/pt">Português</a><a href="https://github.com/guirosmaninho/freaky-iptv">GitHub</a></nav></footer>
 </body>
 </html>

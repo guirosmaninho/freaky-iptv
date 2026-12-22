@@ -3,25 +3,27 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#090b12">
+  <meta name="theme-color" content="#cfd2d3">
   <meta name="description" content="Freaky IPTV privacy policy — 100% anonymous opt-in telemetry, zero tracking identifiers, and local-first IPTV playback.">
   <link rel="canonical" href="https://freakyiptv.guirosmaninho.com/privacy">
   <title>Privacy Policy — Freaky IPTV</title>
   <link rel="icon" href="/assets/favicon-48.png" sizes="48x48" type="image/png">
   <link rel="apple-touch-icon" href="/assets/apple-touch-icon.png">
-  <link rel="stylesheet" href="styles.css">
+  <link rel="preload" href="/assets/fonts/anybody-latin.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="/assets/fonts/schibsted-grotesk-latin.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="/styles.css">
 </head>
 <body>
   <a class="skip-link" href="#main">Skip to content</a>
   <header class="site-header">
-    <a class="wordmark" href="/" aria-label="Freaky IPTV home"><picture><source type="image/avif" srcset="/assets/cat-96.avif"><img src="/assets/cat-96.webp" width="45" height="45" alt=""></picture><span>FREAKY<span class="wordmark-accent">IPTV</span></span></a>
-    <nav aria-label="Main navigation"><a href="/#stats">Live stats</a><a href="/#inside">Explore</a><a href="/#features">Features</a><a href="/#questions">FAQ</a></nav>
-    <a class="header-link" href="https://github.com/guirosmaninho/freaky-iptv/releases/latest">Get the app <span aria-hidden="true">↗</span></a>
+    <a class="wordmark" href="/" aria-label="Freaky IPTV home"><picture><source type="image/avif" srcset="/assets/cat-96.avif"><img src="/assets/cat-96.webp" width="45" height="45" alt=""></picture><span>Freaky IPTV</span></a>
+    <button class="menu-button" type="button" popovertarget="site-nav">Menu</button>
+    <nav id="site-nav" popover aria-label="Main navigation"><a href="/#inside">Explore</a><a href="/#features">Features</a><a href="/#stats">Live stats</a><a href="/#questions">FAQ</a><a href="/privacy" aria-current="page">Privacy</a></nav>
+    <a class="header-link" href="https://github.com/guirosmaninho/freaky-iptv/releases/latest">Download</a>
   </header>
-  <main id="main" class="privacy-page section-pad">
-    <p class="section-label">Privacy first · GDPR &amp; ePrivacy aligned</p>
-    <h1>PRIVACY <span>POLICY.</span></h1>
-    <p class="privacy-lead">Freaky IPTV keeps your playlists, programme guides, viewing history, favourites and recordings on your device. Anonymous telemetry is strictly <strong>opt-in</strong> and off by default.</p>
+  <main id="main" class="page page--policy">
+    <h1>Privacy policy</h1>
+    <p class="page-lead">Freaky IPTV keeps your playlists, programme guides, viewing history, favourites and recordings on your device. Anonymous telemetry is strictly <strong>opt-in</strong> and off by default.</p>
 
     <section class="privacy-grid" aria-label="Telemetry summary">
       <article class="privacy-card">
@@ -50,7 +52,7 @@
       </article>
     </section>
 
-    <section class="privacy-prose">
+    <section class="prose">
       <h2>How anonymous user counting works without IDs</h2>
       <p>To count daily, weekly, monthly and total opted-in users without ever assigning a persistent ID, the app stores only calendar markers locally on your device (for example, whether today's date has already been counted). It sends simple boolean flags (<code>newDay</code>, <code>newWeek</code>, <code>newMonth</code>, <code>newInstall</code>) to increment aggregate counters on the server. The server cannot link sessions across days or identify any device.</p>
 
@@ -79,6 +81,6 @@
       <p>Every line of the desktop telemetry client and server code is open source under the MIT licence on <a href="https://github.com/guirosmaninho/freaky-iptv">GitHub ↗</a>. For privacy questions, open an issue or contact the maintainer via GitHub.</p>
     </section>
   </main>
-  <footer class="footer section-pad"><div><a class="footer-brand" href="/">FREAKY<span>IPTV</span></a><p>A little more you in your TV.</p></div><div class="footer-links"><a href="/#stats">Live stats</a><a href="/#inside">Explore</a><a href="/#features">Features</a><a href="/#questions">FAQ</a><a href="/privacy">Privacy</a><a href="https://github.com/guirosmaninho/freaky-iptv">GitHub ↗</a></div><div class="footer-bottom"><span>Freaky IPTV · Open source</span><span>100% anonymous opt-in telemetry</span></div></footer>
+  <footer class="footer"><nav aria-label="Footer"><a href="/privacy">Privacy</a><a href="/open-source-iptv-player">Open-source IPTV player</a><a href="/m3u-player">M3U player</a><a href="/xmltv-guide">XMLTV guide</a><a href="/pt">Português</a><a href="https://github.com/guirosmaninho/freaky-iptv">GitHub</a></nav></footer>
 </body>
 </html>

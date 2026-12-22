@@ -316,6 +316,20 @@ test('public pages reference existing modern image assets with explicit dimensio
   assert.match(fs.readFileSync(path.join(websiteDir, 'telemetry-server', 'Dockerfile'), 'utf8'), /COPY[^\n]*assets\/cat\.png \.\/admin\/cat\.png/);
 });
 
+test('the site image contains every stylesheet, script and font the pages load', () => {
+  const copied = fs.readFileSync(path.join(websiteDir, 'Dockerfile'), 'utf8').match(/^COPY [^\n]*\*\.html ([^\n]*) \/usr\/share\/nginx\/html\/$/m);
+  assert.ok(copied, 'Dockerfile copies the static files');
+  const files = copied[1].split(/\s+/);
+  for (const page of publicPages) {
+    for (const [, ref] of readPage(page).matchAll(/(?:src|href)="\/([^"/]+\.(?:css|js))"/g)) {
+      assert.ok(files.includes(ref), `${page} loads ${ref}, which the Dockerfile does not copy`);
+    }
+  }
+  for (const [, font] of readPage('styles.css').matchAll(/url\(\/(assets\/fonts\/[^)]+)\)/g)) {
+    assert.ok(fs.existsSync(path.join(websiteDir, font)), `styles.css references missing ${font}`);
+  }
+});
+
 test('hreflang alternates are reciprocal and Open Graph metadata is valid', () => {
   const alternates = (html) => Object.fromEntries(
     [...html.matchAll(/<link rel="alternate" hreflang="([^"]+)" href="([^"]+)">/g)].map(m => [m[1], m[2]])
@@ -333,7 +347,7 @@ test('hreflang alternates are reciprocal and Open Graph metadata is valid', () =
     for (const [, locale] of html.matchAll(/property="og:locale(?::alternate)?" content="([^"]+)"/g)) {
       assert.match(locale, /^[a-z]{2}_[A-Z]{2}$/, `${page}: invalid og:locale ${locale}`);
     }
-    assert.match(html, /<meta name="twitter:image" content="https:\/\/[^"]+og-image\.png">/, `${page} lacks twitter:image`);
+    assert.match(html, /<meta name="twitter:image" content="https:\/\/[^"]+og-testcard\.png">/, `${page} lacks twitter:image`);
   }
   const pt = readPage('pt.html');
   assert.match(pt, /<html lang="pt-PT">/);

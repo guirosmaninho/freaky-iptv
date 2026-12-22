@@ -186,7 +186,7 @@ function resolveDownloadPlan(target, release) {
     return { mode: 'fallback' };
   }
 
-  const versionPrefix = release.tagName ? `${release.tagName} · ` : '';
+  const version = release.tagName ? ` ${release.tagName}` : '';
 
   if (target.kind === 'direct') {
     const primaryUrl = release.downloads[target.id];
@@ -198,11 +198,11 @@ function resolveDownloadPlan(target, release) {
         primaryUrl,
         heroLabel: 'Download for Windows',
         finalLabel: 'Download for Windows',
-        headerLabel: 'Get for Windows',
+        headerLabel: 'Download',
         headerAriaLabel: 'Download Freaky IPTV for Windows',
-        metaSummary: `${versionPrefix}Windows x64 installer`,
+        metaSummary: `Windows x64${version}`,
         altLink: null,
-        allDownloadsLabel: 'All downloads (macOS, Portable)'
+        allDownloadsLabel: 'All downloads'
       };
     }
 
@@ -210,13 +210,13 @@ function resolveDownloadPlan(target, release) {
       return {
         mode: 'direct',
         primaryUrl,
-        heroLabel: 'Download for macOS (Apple Silicon)',
-        finalLabel: 'Download for macOS (Apple Silicon)',
-        headerLabel: 'Get for macOS',
+        heroLabel: 'Download for macOS',
+        finalLabel: 'Download for macOS',
+        headerLabel: 'Download',
         headerAriaLabel: 'Download Freaky IPTV for macOS (Apple Silicon)',
-        metaSummary: `${versionPrefix}macOS Apple Silicon`,
+        metaSummary: `Apple Silicon${version}`,
         altLink: release.downloads['mac-x64']
-          ? { label: 'Intel Mac', href: release.downloads['mac-x64'], arrow: '↓' }
+          ? { label: 'Intel Mac', href: release.downloads['mac-x64'] }
           : null,
         allDownloadsLabel: 'All downloads'
       };
@@ -226,13 +226,13 @@ function resolveDownloadPlan(target, release) {
       return {
         mode: 'direct',
         primaryUrl,
-        heroLabel: 'Download for macOS (Intel)',
-        finalLabel: 'Download for macOS (Intel)',
-        headerLabel: 'Get for macOS',
+        heroLabel: 'Download for macOS',
+        finalLabel: 'Download for macOS',
+        headerLabel: 'Download',
         headerAriaLabel: 'Download Freaky IPTV for macOS (Intel)',
-        metaSummary: `${versionPrefix}macOS Intel`,
+        metaSummary: `Intel${version}`,
         altLink: release.downloads['mac-arm64']
-          ? { label: 'Apple Silicon', href: release.downloads['mac-arm64'], arrow: '↓' }
+          ? { label: 'Apple Silicon', href: release.downloads['mac-arm64'] }
           : null,
         allDownloadsLabel: 'All downloads'
       };
@@ -251,10 +251,10 @@ function resolveDownloadPlan(target, release) {
       heroLabel: 'Download for Apple Silicon',
       finalLabel: 'Download for Apple Silicon',
       altButtonLabel: 'Download for Intel Mac',
-      headerLabel: 'Get for macOS',
+      headerLabel: 'Download',
       headerAriaLabel: 'Choose macOS download (Apple Silicon or Intel)',
-      metaSummary: `${versionPrefix}macOS direct installers`,
-      allDownloadsLabel: 'All downloads (Windows, ZIP)'
+      metaSummary: `macOS${version}`,
+      allDownloadsLabel: 'All downloads'
     };
   }
 
@@ -295,8 +295,8 @@ async function fetchLatestRelease(options = {}) {
 }
 
 function setLinkLabel(anchor, text, arrow) {
-  anchor.textContent = '';
-  anchor.append(document.createTextNode(`${text} `));
+  anchor.textContent = arrow ? `${text} ` : text;
+  if (!arrow) return;
   const glyph = document.createElement('span');
   glyph.setAttribute('aria-hidden', 'true');
   glyph.textContent = arrow;
@@ -311,23 +311,15 @@ function renderDownloadMeta(container, plan) {
   summary.textContent = plan.metaSummary;
   container.append(summary);
 
-  const appendLink = (label, href, arrow) => {
-    const sep = document.createElement('span');
-    sep.className = 'download-meta-sep';
-    sep.setAttribute('aria-hidden', 'true');
-    sep.textContent = '·';
-    container.append(sep);
-
+  const appendLink = (label, href) => {
     const link = document.createElement('a');
     link.href = href;
-    setLinkLabel(link, label, arrow);
+    link.textContent = label;
     container.append(link);
   };
 
-  if (plan.altLink) {
-    appendLink(plan.altLink.label, plan.altLink.href, plan.altLink.arrow);
-  }
-  appendLink(plan.allDownloadsLabel, RELEASES_PAGE_URL, '↗');
+  if (plan.altLink) appendLink(plan.altLink.label, plan.altLink.href);
+  appendLink(plan.allDownloadsLabel, RELEASES_PAGE_URL);
   container.hidden = false;
 }
 
@@ -337,7 +329,6 @@ function initDirectDownloads() {
   const finalCta = document.querySelector('[data-download-cta="final"]');
   const altButtons = document.querySelectorAll('[data-download-mac-alt]');
   const metaContainer = document.querySelector('[data-download-meta]');
-  const finalAllLink = document.querySelector('[data-download-all]');
   const dialog = document.querySelector('#mac-download-dialog');
   const arm64Choice = dialog?.querySelector('[data-mac-choice="arm64"]');
   const x64Choice = dialog?.querySelector('[data-mac-choice="x64"]');
@@ -372,7 +363,7 @@ function initDirectDownloads() {
     if (plan.mode === 'direct') {
       if (headerCta) {
         headerCta.href = plan.primaryUrl;
-        setLinkLabel(headerCta, plan.headerLabel, '↓');
+        setLinkLabel(headerCta, plan.headerLabel);
         headerCta.setAttribute('aria-label', plan.headerAriaLabel);
       }
       if (heroCta) {
@@ -387,14 +378,13 @@ function initDirectDownloads() {
         button.hidden = true;
       });
       renderDownloadMeta(metaContainer, plan);
-      if (finalAllLink) finalAllLink.hidden = false;
       return;
     }
 
     if (plan.mode === 'mac-choose') {
       if (headerCta) {
         headerCta.href = RELEASES_PAGE_URL;
-        setLinkLabel(headerCta, plan.headerLabel, '↓');
+        setLinkLabel(headerCta, plan.headerLabel);
         headerCta.setAttribute('aria-label', plan.headerAriaLabel);
         headerCta.setAttribute('aria-haspopup', 'dialog');
       }
@@ -414,7 +404,6 @@ function initDirectDownloads() {
       if (arm64Choice) arm64Choice.href = plan.arm64Url;
       if (x64Choice) x64Choice.href = plan.x64Url;
       renderDownloadMeta(metaContainer, plan);
-      if (finalAllLink) finalAllLink.hidden = false;
     }
   };
 
@@ -466,44 +455,94 @@ function initDirectDownloads() {
   });
 }
 
+// Shows a value as digit columns that roll to their number. Screen readers get plain text.
+function setRollingText(element, text) {
+  if (!element || element.dataset.value === text) return;
+  const animate = !window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  element.dataset.value = text;
+  if (!animate) {
+    element.textContent = text;
+    return;
+  }
+  const plain = document.createElement('span');
+  plain.className = 'visually-hidden';
+  plain.textContent = text;
+  const roll = document.createElement('span');
+  roll.className = 'roll';
+  roll.setAttribute('aria-hidden', 'true');
+  const columns = [];
+  for (const character of text) {
+    const column = document.createElement('span');
+    column.className = 'roll-column';
+    const digit = '0123456789'.indexOf(character);
+    const glyphs = digit < 0 ? [character === ' ' ? '\u00a0' : character] : [...'0123456789'];
+    for (const glyph of glyphs) {
+      const cell = document.createElement('i');
+      cell.textContent = glyph;
+      column.append(cell);
+    }
+    if (digit > 0) columns.push([column, digit]);
+    roll.append(column);
+  }
+  element.replaceChildren(plain, roll);
+  const observer = new IntersectionObserver(([entry]) => {
+    if (!entry.isIntersecting) return;
+    observer.disconnect();
+    columns.forEach(([column, digit], index) => {
+      column.style.transitionDelay = `${index * 60}ms`;
+      column.style.transform = `translateY(-${digit * 10}%)`;
+    });
+  }, { threshold: 0.6 });
+  observer.observe(roll);
+}
+
 if (typeof document !== 'undefined') {
-  const screens = {
-    home: { title: 'Make yourself at home.', description: 'Pick up where you left off and keep your favourites close.', alt: 'Freaky IPTV home screen with example content', count: '01 / 04' },
-    live: { title: 'Find something to watch.', description: 'Browse your channels and settle in with the ones you love.', alt: 'Freaky IPTV live TV screen with example channels', count: '02 / 04' },
-    guide: { title: 'See what’s on.', description: 'Explore your schedule and see what is coming up next.', alt: 'Freaky IPTV programme guide with example programming', count: '03 / 04' },
-    stats: { title: 'Get the bigger picture.', description: 'Look back at your viewing history and local statistics.', alt: 'Freaky IPTV statistics screen with example viewing history', count: '04 / 04' }
+  const screenAlts = {
+    home: 'Freaky IPTV home screen with example content',
+    live: 'Freaky IPTV live TV screen with example channels',
+    guide: 'Freaky IPTV programme guide with example programming',
+    stats: 'Freaky IPTV statistics screen with example viewing history'
   };
-  const buttons = document.querySelectorAll('.screen-tab');
+  const buttons = [...document.querySelectorAll('.screen-tab')];
   const screenImage = document.querySelector('#showcase-image');
-  buttons.forEach((button) => button.addEventListener('click', () => {
+  const preload = (key) => {
+    const image = new Image();
+    image.sizes = screenImage.sizes;
+    image.srcset = previewSrcset(key, 'webp');
+    return image.decode().catch(() => {});
+  };
+  const showScreen = async (button) => {
     const key = button.dataset.screen;
-    if (!PREVIEW_SCREENS.includes(key) || !screenImage) return;
-    const screen = screens[key];
+    if (!PREVIEW_SCREENS.includes(key) || !screenImage || button.classList.contains('active')) return;
     buttons.forEach((item) => { const selected = item === button; item.classList.toggle('active', selected); item.setAttribute('aria-pressed', String(selected)); });
     const picture = screenImage.closest('picture');
     picture?.querySelector('source[type="image/avif"]')?.setAttribute('srcset', previewSrcset(key, 'avif'));
     picture?.querySelector('source[type="image/webp"]')?.setAttribute('srcset', previewSrcset(key, 'webp'));
     screenImage.srcset = previewSrcset(key, 'webp');
     screenImage.src = `assets/app-previews/${key}-1440.webp`;
-    screenImage.alt = screen.alt;
-    document.querySelector('#screen-title').textContent = screen.title;
-    document.querySelector('#screen-description').textContent = screen.description;
-    document.querySelector('#screen-counter').textContent = screen.count;
-  }));
-  if ('IntersectionObserver' in window && !window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
-    document.documentElement.classList.add('js');
-    const observer = new IntersectionObserver((entries, instance) => entries.forEach((entry) => {
-      if (entry.isIntersecting) { entry.target.classList.add('visible'); instance.unobserve(entry.target); }
-    }), { threshold: 0.08 });
-    document.querySelectorAll('.reveal').forEach((item) => observer.observe(item));
-  }
-  const tickerPause = document.querySelector('.ticker-pause');
-  tickerPause?.addEventListener('click', () => {
-    const paused = tickerPause.getAttribute('aria-pressed') !== 'true';
-    tickerPause.setAttribute('aria-pressed', String(paused));
-    tickerPause.setAttribute('aria-label', paused ? 'Play moving text' : 'Pause moving text');
-    tickerPause.textContent = paused ? '▶' : 'Ⅱ';
-    tickerPause.closest('.ticker').classList.toggle('paused', paused);
+    screenImage.alt = screenAlts[key];
+    document.dispatchEvent(new CustomEvent('freaky:channel', {
+      detail: { number: buttons.indexOf(button) + 1, ready: screenImage.decode().catch(() => {}) }
+    }));
+  };
+  buttons.forEach((button, index) => {
+    button.addEventListener('click', () => showScreen(button));
+    button.addEventListener('pointerenter', () => { preload(button.dataset.screen); }, { once: true });
+    // While the remote has focus, arrows step through channels and 1 to 4 tune directly.
+    button.addEventListener('keydown', (event) => {
+      if (event.metaKey || event.ctrlKey || event.altKey) return;
+      const step = { ArrowDown: 1, ArrowRight: 1, ArrowUp: -1, ArrowLeft: -1 }[event.key];
+      const next = step ? buttons[(index + step + buttons.length) % buttons.length] : buttons[Number(event.key) - 1];
+      if (!next) return;
+      event.preventDefault();
+      next.focus();
+      showScreen(next);
+    });
+  });
+
+  const siteNav = document.querySelector('#site-nav');
+  siteNav?.addEventListener('click', (event) => {
+    if (event.target.closest('a') && siteNav.matches(':popover-open')) siteNav.hidePopover();
   });
 
   const statsSection = document.querySelector('#stats');
@@ -511,8 +550,7 @@ if (typeof document !== 'undefined') {
     const fmtInt = (n) => Math.round(Number(n) || 0).toLocaleString('en-US');
     const fmtHours = (seconds) => {
       const hrs = (Number(seconds) || 0) / 3600;
-      if (hrs >= 100) return `${Math.round(hrs).toLocaleString('en-US')} hrs`;
-      if (hrs >= 1) return `${hrs.toFixed(1)} hrs`;
+      if (hrs >= 1) return `${Math.round(hrs).toLocaleString('en-US')} hours`;
       return `${Math.round((Number(seconds) || 0) / 60).toLocaleString('en-US')} min`;
     };
     const fmtBytes = (bytes) => {
@@ -523,32 +561,29 @@ if (typeof document !== 'undefined') {
       if (value >= 1024) return `${Math.round(value / 1024)} KB`;
       return `${value} B`;
     };
-    const setText = (selector, text) => {
-      const el = document.querySelector(selector);
-      if (el) el.textContent = text;
-    };
+    const list = document.querySelector('#stats-list');
+    const offline = document.querySelector('#stats-offline');
+    const setValue = (selector, text) => setRollingText(document.querySelector(selector), text);
     const loadPublicStats = async () => {
       try {
         const res = await fetch('/api/v1/public/stats', { headers: { Accept: 'application/json' } });
-        if (!res.ok) return;
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const data = await res.json();
-        if (!data || typeof data !== 'object') return;
-        setText('#stat-watch-hours', fmtHours(data.totalWatchSeconds));
-        setText('#stat-watch-minutes', `${fmtInt(data.totalWatchMinutes)} minutes watched`);
-        setText('#stat-sessions', fmtInt(data.totalSessions));
-        setText('#stat-users', fmtInt(data.totalUsers));
-        setText('#stat-mau', data.activeMonthlyUsers > 0 ? `${fmtInt(data.activeMonthlyUsers)} active this month` : 'Zero device IDs stored');
-        setText('#stat-bytes', fmtBytes(data.totalBytesConsumed));
-        setText('#stat-online', fmtInt(data.onlineNow));
-        setText('#stat-watching-now', `${fmtInt(data.watchingNow)} watching live now`);
-        setText(
-          '#stat-watching-pill',
-          data.onlineNow > 0
-            ? `${fmtInt(data.onlineNow)} online · ${fmtInt(data.watchingNow)} watching`
-            : 'Live anonymous counters'
-        );
+        if (!data || typeof data !== 'object') throw new Error('Unexpected response');
+        setValue('#stat-watch-hours', fmtHours(data.totalWatchSeconds));
+        setValue('#stat-sessions', fmtInt(data.totalSessions));
+        setValue('#stat-users', fmtInt(data.totalUsers));
+        setValue('#stat-bytes', fmtBytes(data.totalBytesConsumed));
+        document.querySelector('#stat-online-row').hidden = !(data.onlineNow > 0);
+        setValue('#stat-online', fmtInt(data.onlineNow));
+        list.classList.add('ready');
+        list.hidden = false;
+        offline.hidden = true;
       } catch {
-        // Keep static placeholders when telemetry API is unreachable (e.g. static local preview).
+        // Keep the last numbers if there are any; otherwise say the counters are unavailable.
+        if (list.classList.contains('ready')) return;
+        list.hidden = true;
+        offline.hidden = false;
       }
     };
     createVisibilityPoller({ doc: document, task: loadPublicStats, intervalMs: PUBLIC_STATS_POLL_MS });

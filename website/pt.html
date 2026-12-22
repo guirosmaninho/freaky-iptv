@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#090b12">
+  <meta name="theme-color" content="#cfd2d3">
   <meta name="description" content="Freaky IPTV é um player de IPTV gratuito e open-source para Windows e macOS. Reproduz as tuas playlists M3U e guias XMLTV. Não inclui canais.">
   <meta name="robots" content="index, follow, max-image-preview:large">
   <link rel="canonical" href="https://freakyiptv.guirosmaninho.com/pt">
@@ -17,11 +17,11 @@
   <meta property="og:title" content="Freaky IPTV — Player IPTV gratuito e open-source para Windows e macOS">
   <meta property="og:description" content="Freaky IPTV é um player de IPTV gratuito e open-source para Windows e macOS. Reproduz as tuas playlists M3U e guias XMLTV. Não inclui canais.">
   <meta property="og:url" content="https://freakyiptv.guirosmaninho.com/pt">
-  <meta property="og:image" content="https://freakyiptv.guirosmaninho.com/assets/og-image.png">
+  <meta property="og:image" content="https://freakyiptv.guirosmaninho.com/assets/og-testcard.png">
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
-  <meta property="og:image:alt" content="Ecrã inicial do Freaky IPTV com canais de exemplo">
-  <meta name="twitter:image" content="https://freakyiptv.guirosmaninho.com/assets/og-image.png">
+  <meta property="og:image:alt" content="O gato do Freaky IPTV numa mira técnica de televisão">
+  <meta name="twitter:image" content="https://freakyiptv.guirosmaninho.com/assets/og-testcard.png">
   <meta name="twitter:card" content="summary_large_image">
   <title>Freaky IPTV — Player IPTV gratuito e open-source para Windows e macOS</title>
   <script type="application/ld+json">
@@ -29,30 +29,36 @@
   </script>
   <link rel="icon" href="/assets/favicon-48.png" sizes="48x48" type="image/png">
   <link rel="apple-touch-icon" href="/assets/apple-touch-icon.png">
+  <link rel="preload" href="/assets/fonts/anybody-latin.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="/assets/fonts/schibsted-grotesk-latin.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="/styles.css">
 </head>
 <body>
   <a class="skip-link" href="#main">Saltar para o conteúdo</a>
   <header class="site-header">
-    <a class="wordmark" href="/" aria-label="Freaky IPTV — página inicial"><picture><source type="image/avif" srcset="/assets/cat-96.avif"><img src="/assets/cat-96.webp" width="45" height="45" alt=""></picture><span>FREAKY<span class="wordmark-accent">IPTV</span></span></a>
-    <nav aria-label="Navegação principal"><a href="/pt">Início</a><a href="/open-source-iptv-player">Player IPTV open-source</a><a href="/m3u-player">Player M3U</a><a href="/privacy">Privacidade</a></nav>
-    <a class="header-link" href="https://github.com/guirosmaninho/freaky-iptv/releases/latest">Descarregar Freaky IPTV <span aria-hidden="true">↗</span></a>
+    <a class="wordmark" href="/" aria-label="Freaky IPTV, página inicial"><picture><source type="image/avif" srcset="/assets/cat-96.avif"><img src="/assets/cat-96.webp" width="45" height="45" alt=""></picture><span>Freaky IPTV</span></a>
+    <button class="menu-button" type="button" popovertarget="site-nav">Menu</button>
+    <nav id="site-nav" popover aria-label="Navegação principal"><a href="/pt" aria-current="page">Início</a><a href="/open-source-iptv-player">Player IPTV open-source</a><a href="/m3u-player">Player M3U</a><a href="/privacy">Privacidade</a></nav>
+    <a class="header-link" href="https://github.com/guirosmaninho/freaky-iptv/releases/latest">Descarregar</a>
   </header>
-  <main id="main" class="privacy-page section-pad">
-    <h1>PLAYER IPTV <span>OPEN-SOURCE.</span></h1>
-    <p class="privacy-lead">Freaky IPTV é um player de IPTV para computador, gratuito e com código aberto (licença MIT). Funciona em Windows e macOS e reproduz as playlists M3U que já tens.</p>
-    <section class="privacy-prose">
+  <main id="main" class="page">
+    <div class="page-head">
+      <h1>Player IPTV open-source</h1>
+      <p class="page-lead">Player de IPTV gratuito e de código aberto para Windows e macOS.</p>
+      <div class="hero-actions"><a class="button" href="https://github.com/guirosmaninho/freaky-iptv/releases/latest">Descarregar <span aria-hidden="true">↓</span></a><a class="text-link" href="https://github.com/guirosmaninho/freaky-iptv">GitHub</a></div>
+    </div>
+    <div class="page-screen"><picture><source type="image/avif" srcset="/assets/app-previews/home-1440.avif 1440w, /assets/app-previews/home-2880.avif 2880w" sizes="(max-width: 900px) 94vw, 88vw"><source type="image/webp" srcset="/assets/app-previews/home-1440.webp 1440w, /assets/app-previews/home-2880.webp 2880w" sizes="(max-width: 900px) 94vw, 88vw"><img src="/assets/app-previews/home-1440.webp" srcset="/assets/app-previews/home-1440.webp 1440w, /assets/app-previews/home-2880.webp 2880w" sizes="(max-width: 900px) 94vw, 88vw" width="2880" height="1800" alt="Ecrã inicial do Freaky IPTV com conteúdo de exemplo" fetchpriority="high"></picture></div>
+    <section class="prose">
       <h2>O que faz</h2>
-      <p>Reproduz playlists M3U, mostra um guia de programação XMLTV (EPG), guarda favoritos e histórico local, e suporta vista dividida, picture-in-picture, timeshift e gravações.</p>
+      <p>Reproduz playlists M3U, mostra o guia XMLTV e guarda favoritos e histórico. Inclui vista dividida, picture-in-picture, timeshift e gravações.</p>
       <h2>O que não faz</h2>
-      <p>É apenas um player. Não fornece canais, subscrições nem streams. Usa a tua própria playlist, de uma fonte a que tenhas direito de acesso.</p>
+      <p>Não fornece canais, subscrições nem streams. Usa uma playlist a que tenhas direito de acesso.</p>
       <h2>Privacidade</h2>
-      <p>Playlists, guias e histórico ficam no teu dispositivo. A telemetria anónima é opcional e vem desativada por defeito.</p>
+      <p>Playlists, guias e histórico ficam no teu dispositivo. A telemetria vem desativada.</p>
       <h2>Plataformas</h2>
-      <p>Windows x64, macOS Apple Silicon e macOS Intel. Descarrega o instalador na última versão no GitHub.</p>
-      <p><a href="https://github.com/guirosmaninho/freaky-iptv/releases/latest">Descarregar Freaky IPTV ↗</a> · <a href="https://github.com/guirosmaninho/freaky-iptv">GitHub ↗</a> · <a href="/">Início</a></p>
+      <p>Windows x64, macOS Apple Silicon e macOS Intel.</p>
     </section>
   </main>
-  <footer class="footer section-pad"><div><a class="footer-brand" href="/">FREAKY<span>IPTV</span></a></div><div class="footer-links"><a href="/pt">Início</a><a href="/open-source-iptv-player">Player IPTV open-source</a><a href="/m3u-player">Player M3U</a><a href="/privacy">Privacidade</a><a href="https://github.com/guirosmaninho/freaky-iptv">GitHub ↗</a></div><div class="footer-bottom"><span>Freaky IPTV · Open source</span><span>Traz a tua própria playlist</span></div></footer>
+  <footer class="footer"><nav aria-label="Rodapé"><a href="/privacy">Privacidade</a><a href="/m3u-player">Player M3U</a><a href="/xmltv-guide">Guia XMLTV</a><a href="/open-source-iptv-player">English</a><a href="https://github.com/guirosmaninho/freaky-iptv">GitHub</a></nav></footer>
 </body>
 </html>

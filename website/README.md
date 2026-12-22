@@ -55,7 +55,7 @@ are pinned to exact versions and digests in the Dockerfiles.
   is healthy and exposes `/healthz`. Access logs use a format without client
   addresses, user agents, referrers or query strings, and are disabled for
   `/api/v1/telemetry/`. HTML revalidates on every request, CSS/JS after 5
-  minutes and images are cached for 30 days, so replace images under new file
+  minutes; images and fonts are cached for 30 days, so replace them under new file
   names.
 - `freaky-iptv-telemetry` (`node` Alpine): zero-dependency Node.js 24 server
   using built-in `node:sqlite` backed by the named volume `telemetry_data`
@@ -126,6 +126,23 @@ the `aud`, `iss`, `exp`, and `email` claims, and fails closed if credentials are
 missing or invalid. The telemetry container therefore needs outbound HTTPS.
 
 Do not include tunnel tokens or Access AUD tags in the repository or Compose file.
+
+## Design and motion
+
+The pages are styled as a television test card. `styles.css` holds the colour,
+type and shape tokens. `script.js` covers downloads, live counters and the
+screen switcher. `motion.js` is decorative: it draws the cat from
+`assets/cat-256.webp` as scan lines, plays the channel-change static and lights
+the programme under the guide's "now" line. Pages work without it.
+
+Scroll effects use CSS scroll-driven animations. Browsers without support, narrow
+windows and `prefers-reduced-motion` get the same content in a still layout.
+The content security policy blocks inline styles, so keep styling in the
+stylesheet.
+
+Fonts are self-hosted Latin subsets of Anybody and Schibsted Grotesk (SIL Open
+Font License, texts in `assets/fonts/`). Fonts are cached for 30 days, so replace
+them under new file names. `assets/og-testcard.png` is the link preview image.
 
 ## Images
 

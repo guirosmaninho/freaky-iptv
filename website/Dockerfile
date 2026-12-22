@@ -11,7 +11,7 @@ USER root
 COPY --chown=root:root nginx.conf /etc/nginx/conf.d/default.conf
 COPY --chown=root:root nginx/freaky-static-headers.conf nginx/freaky-admin-proxy.conf /etc/nginx/snippets/
 COPY --chown=root:root --chmod=0755 nginx/40-freaky-trusted-proxies.sh /docker-entrypoint.d/
-COPY --chown=root:root *.html styles.css script.js robots.txt sitemap.xml /usr/share/nginx/html/
+COPY --chown=root:root *.html styles.css script.js motion.js robots.txt sitemap.xml /usr/share/nginx/html/
 COPY --chown=root:root assets/ /usr/share/nginx/html/assets/
 RUN chmod -R a+rX,go-w /etc/nginx/snippets /etc/nginx/conf.d/default.conf /usr/share/nginx/html
 USER 101
